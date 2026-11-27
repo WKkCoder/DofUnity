@@ -1736,6 +1736,11 @@ namespace Dnf.Client
                     }
                 }
             }
+            if (HostInputPolicy.ShouldResumeAfterMenuPick(_shell != null, _paused, open, _flow.Menu.PendingAction))
+            {
+                // 联网:先手动暂停、再开系统菜单、选了一项——选定的项要流程轮询才执行,而暂停时不轮询,所以选定时同时解除暂停
+                TogglePause();
+            }
             if (bagEvent != null)
             {
                 Debug.Log("DNF_BAG " + bagEvent + " paused=" + _paused
@@ -2212,6 +2217,18 @@ namespace Dnf.Client
                     hud.AddRange(onlineDungeon);
                 }
             }
+            List<SceneSprite> pausedLine = BuildPausedOverlay();
+            if (pausedLine != null && pausedLine.Count > 0)
+            {
+                if (hud == null)
+                {
+                    hud = pausedLine;
+                }
+                else
+                {
+                    hud.AddRange(pausedLine);
+                }
+            }
             if (hud == null)
             {
                 return menu;
@@ -2221,6 +2238,17 @@ namespace Dnf.Client
                 hud.AddRange(menu);
             }
             return hud;
+        }
+
+        /// <summary>暂停着(没有窗口或系统菜单开着)时居中偏上的一行"已暂停"(没有字体表时是 PAUSED);联网与离线都画。不暂停、窗口开着、没有流程时返回 null。</summary>
+        private List<SceneSprite> BuildPausedOverlay()
+        {
+            if (_flow == null)
+            {
+                return null;
+            }
+            bool windowOpen = _flow.Menu.Open || _flow.Bag.Open || _flow.Shop.Open || _flow.Quests.Open || _flow.Skills.Open;
+            return PausedOverlay.Visible(_paused, windowOpen) ? PausedOverlay.Build(_menuArt) : null;
         }
 
         /// <summary>
@@ -3550,9 +3578,9 @@ namespace Dnf.Client
                         {
                             // 城镇里走到 NPC 身边按空格:有任务的开任务对话窗口,只开商店的直接开商店(本项目自己的占位键位;游戏暂停由 PumpMenu 接着处理)
                         }
-                        else if (!SpaceIsBuffKey)
+                        else if (!SpaceIsBuffKey && HostInputPolicy.SpaceTogglesPause(_flow != null ? _flow.Stage : GameStage.Town, _shell != null))
                         {
-                            TogglePause();
+                            TogglePause();              // 联网下的加载画面不暂停:握手与过场照常往下走
                         }
                         break;
                     case KeyCode.P:
@@ -3729,9 +3757,9 @@ namespace Dnf.Client
                         _flow.CharacterSelect.Click(cx2, cy2);
                     }
                 }
-                else if (_touch == null)
+                else if (HostInputPolicy.ClickTogglesPause(_shell != null, _touch != null))
                 {
-                    TogglePause(); // 触摸屏上没有空格键(开着触屏操作层时有自己的暂停键,点哪里都不再暂停)
+                    TogglePause(); // 触摸屏上没有空格键(开着触屏操作层时有自己的暂停键,点哪里都不再暂停);联网下误点不暂停(会把握手的轮询一并停住)
                 }
             }
         }

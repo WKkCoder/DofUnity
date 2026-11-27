@@ -47,5 +47,42 @@ namespace Dnf.Play
             }
             return EscapeFallbackAction.Quit;
         }
+
+        /// <summary>
+        /// 鼠标左键点在没有任何界面接住的地方(兜底分支)时要不要切换暂停。离线桌面一直是"点哪里都暂停、再点继续"(老行为,不变);
+        /// 开着触屏操作层时它有自己的暂停键,点哪里都不再暂停;联网外壳下不再响应——暂停闸门在联网轮询之前,一次误点会把握手、放权的轮询一并停住。
+        /// </summary>
+        /// <param name="online">是不是联网外壳(宿主持有外壳)。</param>
+        /// <param name="touchOverlayPresent">有没有触屏操作层。</param>
+        public static bool ClickTogglesPause(bool online, bool touchOverlayPresent)
+        {
+            return !online && !touchOverlayPresent;
+        }
+
+        /// <summary>
+        /// 空格落到"暂停"这一档(没有被选择界面、对话、增益键接走)时要不要切换暂停:联网下的加载画面不暂停——
+        /// 握手与过场照常往下走,一次空格不该把它们停住;其余阶段与离线都照旧。
+        /// </summary>
+        /// <param name="stage">流程当前的阶段。</param>
+        /// <param name="online">是不是联网外壳(宿主持有外壳)。</param>
+        public static bool SpaceTogglesPause(GameStage stage, bool online)
+        {
+            return !(online && stage == GameStage.Loading);
+        }
+
+        /// <summary>
+        /// 手动暂停着(空格、P、点鼠标)又开了系统菜单、在菜单里选定了一项之后,宿主要不要同时解除暂停。
+        /// 选定的项只在流程轮询里执行,而暂停时流程不轮询:选了"继续游戏"也还停着,选了"放弃回城"或"退出"更是悬在那里。
+        /// 联网外壳下解除(窗口都关上了、有选定的项、还停着);离线演示维持老行为,不解除。
+        /// 菜单自己造成的暂停不归这里管(合上菜单时宿主本来就会恢复它);Esc 取消(没选定任何项)也不解除。
+        /// </summary>
+        /// <param name="online">是不是联网外壳(宿主持有外壳)。</param>
+        /// <param name="paused">游戏现在是不是停着。</param>
+        /// <param name="windowOpen">系统菜单、背包、商店、任务窗口、技能窗口有没有还开着的。</param>
+        /// <param name="pending">系统菜单上选定、还没被流程取走的项。</param>
+        public static bool ShouldResumeAfterMenuPick(bool online, bool paused, bool windowOpen, SystemMenuAction pending)
+        {
+            return online && paused && !windowOpen && pending != SystemMenuAction.None;
+        }
     }
 }
