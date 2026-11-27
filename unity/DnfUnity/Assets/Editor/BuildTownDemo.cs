@@ -103,9 +103,11 @@ namespace DnfUnity.Editor
                 }
                 else
                 {
-                    // 窗口默认 800×600(与原版客户端一样),可以拖大;画面按整数倍放大
-                    PlayerSettings.defaultScreenWidth = 800;
-                    PlayerSettings.defaultScreenHeight = 600;
+                    // 窗口默认 1280×960(4:3,逻辑屏 800×600 的 1.6 倍;屏幕放不下时系统会把窗口压到可见区域里),可以拖大、可以点绿色按钮全屏;
+                    // 画面等比填满窗口(TownDemo.LateUpdate 与 ScreenFit;-dnfscale int 才改回整数倍)。
+                    // 此前默认 800×600 且只取整数倍:窗口小,拖大到 2 倍以前画面不变、只多出黑边,玩起来"太小"。
+                    PlayerSettings.defaultScreenWidth = 1280;
+                    PlayerSettings.defaultScreenHeight = 960;
                     PlayerSettings.fullScreenMode = FullScreenMode.Windowed;
                     PlayerSettings.resizableWindow = true;
                 }

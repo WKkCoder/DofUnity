@@ -89,7 +89,8 @@ namespace Dnf.Client
     /// -dnfnohud 去掉左上角的文字层(手机上默认就没有)。
     /// 声音(<see cref="DnfAudio"/>,证据 E-089、E-090):战斗里有挥击、命中、角色语音、地图音乐与环境声,数据取自用户自备的 audio.xml、SoundPacks 与 Music;
     /// -dnfnosound 关闭;带 -batchmode 的无人值守运行默认静音(整条链路照跑,计数器写进日志的 DNF_AUDIO 行),-dnfsound 才出声;离屏渲染一帧不开声音。
-    /// 桌面上画面以整数倍放大并居中(留黑边),所以与原版 800×600 像素一一对应、不糊;手机、平板与开着触屏操作层时改成填满安全区的高度(倍数不是整数,像素略有不均)。
+    /// 画面按窗口等比填满并居中(四周留黑边;倍数不一定是整数,像素块略有不均,精灵是点采样不糊),手机、平板与开着触屏操作层时填满安全区;
+    /// -dnfscale int 改成只取整数倍(与原版 800×600 像素一一对应,对拍与截图用)。摆法的算式在 <see cref="ScreenFit"/>。
     /// </summary>
     public sealed partial class TownDemo : MonoBehaviour
     {
@@ -138,6 +139,7 @@ namespace Dnf.Client
         private string _heroSpec;
         private bool? _monsters;
         private bool _noDamage;
+        private ScreenFitMode _fitMode = ScreenFitMode.Fit;   // -dnfscale fit|int:桌面上逻辑屏怎么放进窗口(缺省等比填满;int 是整数倍,对拍与截图用)
         private bool _noExp;
         private int _heroLevel = 1;
         private HeroProgress _progress;
@@ -299,7 +301,7 @@ namespace Dnf.Client
             {
                 _hud = false;                  // 手机上没有 F1 键切换文字层,默认不让调试文字盖住画面
             }
-            // 黑边相机:先把整个窗口清成黑色,舞台相机只在中间的 800×600(的整数倍)视口里画
+            // 黑边相机:先把整个窗口清成黑色,舞台相机只在中间等比放大后的 800×600 视口里画(见 LateUpdate)
             var go = new GameObject("DnfBars") { hideFlags = HideFlags.HideAndDontSave };
             _bars = go.AddComponent<Camera>();
             _bars.clearFlags = CameraClearFlags.SolidColor;
@@ -358,6 +360,9 @@ namespace Dnf.Client
                         break;
                     case "-dnfnodamage":
                         _noDamage = true;
+                        break;
+                    case "-dnfscale":
+                        if (value != null && ScreenFit.TryParseMode(value, out ScreenFitMode fitMode)) { _fitMode = fitMode; i++; }
                         break;
                     case "-dnfnoexp":
                         _noExp = true;
@@ -2959,27 +2964,25 @@ namespace Dnf.Client
             {
                 return;
             }
-            // 桌面:整数倍放大(窗口不到 800×600 时按比例缩小),居中,四周留黑边,像素与原版一一对应。
-            // 手机与平板(以及开着触屏操作层时):整数倍会让画面只占屏幕高度的一半多一点,所以改成填满安全区的高度(倍数不是整数,像素会略有不均)。
+            // 桌面默认:等比填满窗口(安全区,避开刘海),居中,四周留黑边;倍数不一定是整数,像素块略有不均(精灵是点采样,不糊)。
+            // 整数倍常常只用到窗口的一小半(例:1156×904 的窗口只放 1 倍,800×600 的画面只占窗口面积的 46%),玩起来"太小"。
+            // -dnfscale int 回到整数倍(窗口不到 800×600 时按比例缩小),像素与原版一一对应,对拍与截图用;这一档不看安全区。
+            // 手机与平板(以及开着触屏操作层时)一律填满安全区。摆法的算式在 ScreenFit.Place,鼠标换算读的是同一个相机视口(TryGetCanvasPoint)。
             int w = Screen.width, h = Screen.height;
             if (w <= 0 || h <= 0)
             {
                 return;
             }
-            bool fit = _touch != null || Application.isMobilePlatform;
+            bool mobileFit = _touch != null || Application.isMobilePlatform;
+            ScreenFitMode mode = mobileFit ? ScreenFitMode.Fit : _fitMode;
             Rect region = new Rect(0f, 0f, w, h);
             Rect safe = Screen.safeArea;
-            if (fit && safe.width > 0f && safe.height > 0f)
+            if (mode == ScreenFitMode.Fit && safe.width > 0f && safe.height > 0f)
             {
                 region = safe;
             }
-            float scale = Mathf.Min(region.width / PixelScreen.Width, region.height / PixelScreen.Height);
-            if (scale >= 1f && !fit)
-            {
-                scale = Mathf.Floor(scale);
-            }
-            float vw = PixelScreen.Width * scale, vh = PixelScreen.Height * scale;
-            _view.Stage.Camera.pixelRect = new Rect(Mathf.Floor(region.x + (region.width - vw) * 0.5f), Mathf.Floor(region.y + (region.height - vh) * 0.5f), vw, vh);
+            ScreenPlacement place = ScreenFit.Place(region.x, region.y, region.width, region.height, PixelScreen.Width, PixelScreen.Height, mode);
+            _view.Stage.Camera.pixelRect = new Rect(place.X, place.Y, place.Width, place.Height);
         }
 
         private void EnsureStyles()
@@ -3776,7 +3779,7 @@ namespace Dnf.Client
 
         /// <summary>
         /// 屏幕(窗口像素,原点在左下)上的一点换算成 800×600 画布上的坐标(原点在左上);不在舞台视口里返回 false。
-        /// 舞台是整数倍放大、居中、留黑边的(<see cref="LateUpdate"/>),所以按舞台相机的视口算。
+        /// 舞台是等比放大、居中、留黑边的(<see cref="LateUpdate"/>,倍数不一定是整数),所以按舞台相机的视口算。
         /// </summary>
         private bool TryGetCanvasPoint(Vector3 screen, out int x, out int y)
         {
