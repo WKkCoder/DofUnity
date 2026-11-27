@@ -97,6 +97,7 @@ internal sealed class FakeProtocolClient : IDisposable
 {
     private readonly TcpClient _tcp;
     private readonly RecordingStream _stream;
+    private readonly List<DecodedFrame> _frames = new();
 
     private FakeProtocolClient(TcpClient tcp)
     {
@@ -118,6 +119,29 @@ internal sealed class FakeProtocolClient : IDisposable
         bool ok = await client.Session.ReceiveBootstrapAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         Assert.True(ok, "没有收到假服务端的启动包");
         return client;
+    }
+
+    /// <summary>已解出的帧(含信封内层的副本),按到达顺序;载荷是解密、解压之后的明文(会话加密补的零仍在末尾)。</summary>
+    public IReadOnlyList<DecodedFrame> Frames => _frames;
+
+    /// <summary>某个类与包号的全部帧(含信封内层副本)。</summary>
+    public List<DecodedFrame> FramesOf(PacketClass packetClass, int packetId)
+    {
+        var list = new List<DecodedFrame>();
+        foreach (DecodedFrame frame in _frames)
+        {
+            if (frame.Header.Class == packetClass && frame.Header.PacketId == packetId)
+            {
+                list.Add(frame);
+            }
+        }
+        return list;
+    }
+
+    private async Task PumpAsync(int windowMs)
+    {
+        List<DecodedFrame> got = await Session.ReceiveAsync(TimeSpan.FromMilliseconds(windowMs)).ConfigureAwait(false);
+        _frames.AddRange(got);
     }
 
     /// <summary>已收到的"外层帧"数(信封内层的副本不算)。</summary>
@@ -161,6 +185,15 @@ internal sealed class FakeProtocolClient : IDisposable
         Assert.Equal(FrameStatus.Ok, status);
     }
 
+    /// <summary>发一条命令,并等服务端推来 <paramref name="expectedNewOuterFrames"/> 个新的外层帧(超时断言失败)。</summary>
+    public async Task SendAndWaitAsync(ushort packetId, byte[] payload, int expectedNewOuterFrames, int timeoutMs = 5000)
+    {
+        int target = OuterFrames + expectedNewOuterFrames;
+        await SendAsync(packetId, payload).ConfigureAwait(false);
+        Assert.True(await WaitOuterFramesAsync(target, timeoutMs).ConfigureAwait(false),
+            "命令 1/" + packetId + " 之后没等到 " + expectedNewOuterFrames + " 个新外层帧(实际新增 " + (OuterFrames - (target - expectedNewOuterFrames)) + ")");
+    }
+
     /// <summary>登录命令:用户名决定"同账号"(假服务端在严格模式下按它认重复登录)。</summary>
     public Task LoginAsync(string userName = "player_01")
     {
@@ -186,7 +219,7 @@ internal sealed class FakeProtocolClient : IDisposable
         var watch = System.Diagnostics.Stopwatch.StartNew();
         while (OuterFrames < totalOuterFrames && watch.ElapsedMilliseconds < timeoutMs && !Session.PeerClosed)
         {
-            await Session.ReceiveAsync(TimeSpan.FromMilliseconds(40)).ConfigureAwait(false);
+            await PumpAsync(40).ConfigureAwait(false);
         }
         return OuterFrames >= totalOuterFrames;
     }
@@ -195,7 +228,7 @@ internal sealed class FakeProtocolClient : IDisposable
     public async Task<int> ReadForAsync(int windowMs)
     {
         int before = OuterFrames;
-        await Session.ReceiveAsync(TimeSpan.FromMilliseconds(windowMs)).ConfigureAwait(false);
+        await PumpAsync(windowMs).ConfigureAwait(false);
         return OuterFrames - before;
     }
 
@@ -205,7 +238,7 @@ internal sealed class FakeProtocolClient : IDisposable
         var watch = System.Diagnostics.Stopwatch.StartNew();
         while (!Session.PeerClosed && watch.ElapsedMilliseconds < timeoutMs)
         {
-            await Session.ReceiveAsync(TimeSpan.FromMilliseconds(40)).ConfigureAwait(false);
+            await PumpAsync(40).ConfigureAwait(false);
         }
         return Session.PeerClosed;
     }
