@@ -1602,6 +1602,7 @@ namespace Dnf.Client
             {
                 return;
             }
+            PumpOnlineQuit();          // 联网退出收尾(先放弃/回城再断开,S-03):暂停中也要推进,所以在暂停闸之前;没在收尾里什么也不做
             if (_onlineDungeon != null && (_onlineTown == null || _flow == null))
             {
                 DisposeOnlineDungeon();
@@ -2182,6 +2183,7 @@ namespace Dnf.Client
             List<SceneSprite> online = BuildOnlineTownOverlay();
             List<SceneSprite> onlineDungeon = BuildOnlineDungeonOverlay();
             List<SceneSprite> menu = BuildMenuOverlay();
+            menu = WithOnlineQuitOverlay(menu);      // 联网退出收尾期间叠"正在退出…"(S-03,压在最上面);没在收尾里原样
             if (hud == null)
             {
                 hud = quest;
@@ -3026,6 +3028,7 @@ namespace Dnf.Client
                     {
                         break;         // 联网外壳占着屏幕:输入由 PumpOnlineShell 读,这里不画调试文字、不响应按键(Esc 不能退出整个程序)
                     }
+                    ConsumeOnlineQuitInput(e);   // 联网退出收尾期间吃掉键盘鼠标事件(S-03),下面的输入处理看到的是已用掉的事件;没在收尾里什么也不做
                     HandleRunningInput(e);
                     if (_hud)
                     {
