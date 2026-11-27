@@ -37,6 +37,9 @@
     <Compile Include="..\..\packages\com.dnfunity.client\Runtime\OnlineItemSyncAdapter.cs" Link="Runtime\OnlineItemSyncAdapter.cs" />
     <Compile Include="..\..\packages\com.dnfunity.client\Runtime\OnlineItemLiveSync.cs" Link="Runtime\OnlineItemLiveSync.cs" />
     <Compile Include="..\..\packages\com.dnfunity.client\Runtime\OnlineAutoDriver.cs" Link="Runtime\OnlineAutoDriver.cs" />
+    <Compile Include="..\..\packages\com.dnfunity.client\Runtime\DevShotNames.cs" Link="Runtime\DevShotNames.cs" />
+    <Compile Include="..\..\packages\com.dnfunity.client\Runtime\DevShotOptions.cs" Link="Runtime\DevShotOptions.cs" />
+    <Compile Include="..\..\packages\com.dnfunity.client\Runtime\DevShotCore.cs" Link="Runtime\DevShotCore.cs" />
   </ItemGroup>
 
   <ItemGroup>
