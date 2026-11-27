@@ -100,7 +100,7 @@ public class OnlineDungeonTypesGapTextTests
     // ------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// 保护:提示种类 → 色调——等待类(进入中、放弃中)为 Wait,Info 为 Info,其余(含 None)全是 Error。
+    /// 保护:提示种类 → 色调——等待类(进入中、放弃中)为 Wait,Info 与"当前阶段不能放弃回城"为 Info,其余(含 None)全是 Error。
     /// 把每个枚举值都过一遍,避免只测其中几个。
     /// </summary>
     [Theory]
@@ -108,6 +108,7 @@ public class OnlineDungeonTypesGapTextTests
     [InlineData(DungeonSelectNoticeKind.Entering, ShellTone.Wait)]
     [InlineData(DungeonSelectNoticeKind.GivingUp, ShellTone.Wait)]
     [InlineData(DungeonSelectNoticeKind.Connecting, ShellTone.Wait)]
+    [InlineData(DungeonSelectNoticeKind.GiveUpUnavailable, ShellTone.Info)]
     [InlineData(DungeonSelectNoticeKind.Rejected, ShellTone.Error)]
     [InlineData(DungeonSelectNoticeKind.Timeout, ShellTone.Error)]
     [InlineData(DungeonSelectNoticeKind.RoomFailed, ShellTone.Error)]
@@ -128,6 +129,7 @@ public class OnlineDungeonTypesGapTextTests
     [InlineData(DungeonSelectNoticeKind.Entering, "正在请求进入联网副本…", "ENTERING ONLINE DUNGEON...")]
     [InlineData(DungeonSelectNoticeKind.GivingUp, "正在放弃副本并返回城镇…", "RETURNING TO TOWN...")]
     [InlineData(DungeonSelectNoticeKind.Connecting, "正在连接副本…", "CONNECTING TO DUNGEON...")]
+    [InlineData(DungeonSelectNoticeKind.GiveUpUnavailable, "当前阶段不能放弃回城", "CANNOT GIVE UP NOW")]
     [InlineData(DungeonSelectNoticeKind.Rejected, "服务端拒绝进入该副本", "ENTRY REJECTED BY SERVER")]
     [InlineData(DungeonSelectNoticeKind.Timeout, "等待服务端响应超时", "SERVER RESPONSE TIMED OUT")]
     [InlineData(DungeonSelectNoticeKind.RoomFailed, "无法生成联网副本房间", "FAILED TO BUILD ONLINE ROOM")]

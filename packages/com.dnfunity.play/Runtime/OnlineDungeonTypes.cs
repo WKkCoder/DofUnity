@@ -274,6 +274,12 @@ namespace Dnf.Play
 
         /// <summary>进副本有整屏加载画面时:画面停够了、握手还没出结果,叠在加载画面上的"正在连接副本…"(等待语气,不可取消)。画面还在放的时候不出现。</summary>
         Connecting = 10,
+
+        /// <summary>
+        /// 系统菜单选了"放弃回城",可联网副本不在能放弃的阶段(进图握手、放弃中、放权、等结算、结算菜单):这一选择没有任何效果,
+        /// 用这条短提示告诉玩家"不是点坏了"(信息语气,不是错误,联网自动机不会把它当失败)。
+        /// </summary>
+        GiveUpUnavailable = 11,
     }
 
     /// <summary>副本选择/进副本/回城期间的非阻塞提示状态。</summary>
@@ -301,6 +307,7 @@ namespace Dnf.Play
                     case DungeonSelectNoticeKind.Connecting:
                         return ShellTone.Wait;
                     case DungeonSelectNoticeKind.Info:
+                    case DungeonSelectNoticeKind.GiveUpUnavailable:
                         return ShellTone.Info;
                     default:
                         return ShellTone.Error;
@@ -322,6 +329,8 @@ namespace Dnf.Play
                     return hasFonts ? "正在放弃副本并返回城镇…" : "RETURNING TO TOWN...";
                 case DungeonSelectNoticeKind.Connecting:
                     return hasFonts ? "正在连接副本…" : "CONNECTING TO DUNGEON...";
+                case DungeonSelectNoticeKind.GiveUpUnavailable:
+                    return hasFonts ? "当前阶段不能放弃回城" : "CANNOT GIVE UP NOW";
                 case DungeonSelectNoticeKind.Rejected:
                     return hasFonts ? "服务端拒绝进入该副本" : "ENTRY REJECTED BY SERVER";
                 case DungeonSelectNoticeKind.Timeout:
