@@ -271,6 +271,9 @@ namespace Dnf.Play
         Aborted = 7,
         Failed = 8,
         Info = 9,
+
+        /// <summary>进副本有整屏加载画面时:画面停够了、握手还没出结果,叠在加载画面上的"正在连接副本…"(等待语气,不可取消)。画面还在放的时候不出现。</summary>
+        Connecting = 10,
     }
 
     /// <summary>副本选择/进副本/回城期间的非阻塞提示状态。</summary>
@@ -295,6 +298,7 @@ namespace Dnf.Play
                 {
                     case DungeonSelectNoticeKind.Entering:
                     case DungeonSelectNoticeKind.GivingUp:
+                    case DungeonSelectNoticeKind.Connecting:
                         return ShellTone.Wait;
                     case DungeonSelectNoticeKind.Info:
                         return ShellTone.Info;
@@ -316,6 +320,8 @@ namespace Dnf.Play
                     return hasFonts ? "正在请求进入联网副本…" : "ENTERING ONLINE DUNGEON...";
                 case DungeonSelectNoticeKind.GivingUp:
                     return hasFonts ? "正在放弃副本并返回城镇…" : "RETURNING TO TOWN...";
+                case DungeonSelectNoticeKind.Connecting:
+                    return hasFonts ? "正在连接副本…" : "CONNECTING TO DUNGEON...";
                 case DungeonSelectNoticeKind.Rejected:
                     return hasFonts ? "服务端拒绝进入该副本" : "ENTRY REJECTED BY SERVER";
                 case DungeonSelectNoticeKind.Timeout:

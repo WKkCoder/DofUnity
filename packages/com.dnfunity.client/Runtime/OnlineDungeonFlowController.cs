@@ -422,6 +422,7 @@ namespace Dnf.Client
                     break;
                 case OnlineDungeonFlowPhase.Entering:
                     PumpEntering(nowMs);
+                    ShowConnectingNoticeAfterSplash();
                     break;
                 case OnlineDungeonFlowPhase.InDungeon:
                     PumpInDungeon(nowMs);
@@ -653,6 +654,25 @@ namespace Dnf.Client
                 _combatTask = combatRunner.RunAsync(entryResult.StartMap, _options.NetLog, ct);
             }
             return entryResult;
+        }
+
+        /// <summary>
+        /// 进副本有整屏加载画面时:加载画面停够了(<see cref="SplashScreen.Finished"/>)、握手还没出结果(这一帧仍在进入阶段),
+        /// 叠一条"正在连接副本…"(M-03,慢握手时别让玩家对着静止的过场图干等;没有取消入口)。画面还在放的时候不叠——
+        /// 过场本身就是过渡(<c>A_dungeon_load_screen_replaces_the_entering_notice_instead_of_stacking_on_it</c> 保护的就是这一点)。
+        /// 握手有了结果之后这条提示随之作废:成功路径把 <c>_activeRunNotice</c> 清掉,失败路径用失败提示换掉它,收尾时 <see cref="ClearRunState"/> 清空。
+        /// </summary>
+        private void ShowConnectingNoticeAfterSplash()
+        {
+            if (_phase != OnlineDungeonFlowPhase.Entering || _activeRunNotice != null)
+            {
+                return;
+            }
+            SplashScreen splash = _flow.Splash;   // 只有 Loading 阶段才有(GameFlow.Switch 换到别的阶段时把它置空)
+            if (splash != null && splash.Finished)
+            {
+                _activeRunNotice = new DungeonSelectNotice(DungeonSelectNoticeKind.Connecting);
+            }
         }
 
         private void PumpEntering(long nowMs)
