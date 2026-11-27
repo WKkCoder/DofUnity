@@ -3658,9 +3658,10 @@ namespace Dnf.Client
                         {
                             _flow.CharacterSelect.Back();   // 结束游戏:宿主在 StepFlow 里看到结果就退出
                         }
-                        else
+                        else if (HostInputPolicy.EscapeFallback(_flow != null ? _flow.Stage : GameStage.Town, _shell != null, InSelect, InCharacterSelect)
+                            == EscapeFallbackAction.Quit)
                         {
-                            Quit();
+                            Quit();                         // 联网下的加载画面忽略 Esc(握手与过场还在走,不该一键关掉整个客户端);其余照旧
                         }
                         break;
                     // 副本结算菜单的热键(原版界面上写的是 F13 再次挑战、F11 选择其它地下城、F12 返回城镇,证据 E-091);
