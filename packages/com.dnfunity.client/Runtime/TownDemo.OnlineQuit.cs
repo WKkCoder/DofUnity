@@ -19,6 +19,7 @@ namespace Dnf.Client
     public sealed partial class TownDemo
     {
         private OnlineQuitDriver _onlineQuit;
+        private bool _onlineQuitMenuTaken;       // 系统菜单的退出已经由收尾接管(菜单标志是粘性的,之后每帧都要跳过原来的直接退出)
 
         /// <summary>退出收尾的驱动器(第一次用到时才造;读的是当前的联网副本控制器与结算控制器,所以控制器换了也跟着换)。</summary>
         private OnlineQuitDriver OnlineQuit
@@ -106,20 +107,22 @@ namespace Dnf.Client
         }
 
         /// <summary>
-        /// 系统菜单选了"退出游戏"(<c>GameFlow.QuitRequested</c> 是粘性的,收尾期间每帧都为真):在联网副本、结算、进图握手里接管,返回 true。
-        /// 接管的那一帧写一行与原来同样的 <c>DNF_FLOW quit from system menu</c>(之后的帧不重复写)。
+        /// 系统菜单选了"退出游戏"(<c>GameFlow.QuitRequested</c> 是粘性的,之后每帧都为真):在联网副本、结算、进图握手里接管,返回 true。
+        /// 接管的那一帧写一行与原来同样的 <c>DNF_FLOW quit from system menu</c>;接管之后每帧都返回 true(包括收尾走完、已经替它退出之后),
+        /// 不重复写日志、不重复退出。
         /// </summary>
         private bool DeferMenuQuit()
         {
-            bool winding = _onlineQuit != null && _onlineQuit.Active;
+            if (_onlineQuitMenuTaken)
+            {
+                return true;
+            }
             if (!BeginOnlineQuit(OnlineQuitDriver.SourceMenu, 0))
             {
                 return false;
             }
-            if (!winding)
-            {
-                Debug.Log("DNF_FLOW quit from system menu");
-            }
+            _onlineQuitMenuTaken = true;
+            Debug.Log("DNF_FLOW quit from system menu");
             return true;
         }
 

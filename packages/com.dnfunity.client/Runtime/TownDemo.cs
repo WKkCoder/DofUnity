@@ -1662,6 +1662,10 @@ namespace Dnf.Client
                 }
                 _quitAfterSeconds = -1f;
                 _quitAfterSimSeconds = -1.0;
+                if (BeginOnlineQuit(OnlineQuitDriver.SourceQuitAfter, 0))
+                {
+                    return;                              // 到点时还在联网副本、结算、进图握手里(S-03):先放弃/回城再断开,收尾结束后 PumpOnlineQuit 替它退出
+                }
                 Application.Quit(0);
             }
         }
@@ -2472,6 +2476,10 @@ namespace Dnf.Client
                 Debug.Log("DNF_FLOW quit from character select");
                 Quit();                              // 选角界面上的"结束游戏"(或 Esc):流程不动,宿主退出
                 return;
+            }
+            if (_flow.QuitRequested && DeferMenuQuit())
+            {
+                return;                              // 联网副本、结算、进图握手里选了"退出游戏"(S-03):先放弃/回城再断开,收尾结束后 PumpOnlineQuit 替它退出
             }
             if (_flow.QuitRequested)
             {
