@@ -306,6 +306,7 @@ namespace Dnf.Client
             _bars.backgroundColor = Color.black;
             _bars.cullingMask = 0;
             _bars.depth = -100;
+            DevShotCapture.AttachIfWanted(gameObject);   // 窗口内截图:-dnfshotdir / -dnfshotauto,仅开发构建与编辑器,不带参数什么也不做(见 DevShotCapture.cs)
         }
 
         private IEnumerator Start()
