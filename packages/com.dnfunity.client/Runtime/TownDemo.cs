@@ -280,6 +280,8 @@ namespace Dnf.Client
         private double _pausedAtMs;
         private bool _paused;
         private bool _hud = true;
+        private bool _hudArg;                         // -dnfhud:联网外壳下强制开调试文字层(联网下默认关,F1 随时可开关)
+        private bool _noHudArg;                       // -dnfnohud:明确关(优先于 -dnfhud)
         private TouchOverlay _touch;
         private bool _touchForced;                    // -dnftouch:桌面上也开触屏操作层(鼠标模拟一根手指)
         private string _touchScriptText;              // -dnftouchscript:按时间表替手指操作
@@ -548,6 +550,10 @@ namespace Dnf.Client
                         break;
                     case "-dnfnohud":
                         _hud = false;
+                        _noHudArg = true;
+                        break;
+                    case "-dnfhud":
+                        _hudArg = true;
                         break;
                     case "-dnffont":
                         if (value != null) { _fontArg = value; i++; }
@@ -3975,6 +3981,11 @@ namespace Dnf.Client
                     help = _flow.TownWorld is LegacyTownWorld
                         ? "Arrow keys: walk   Enter: open the dungeon map (placeholder: this legacy town has no exits)   Space: pause   F1: hide text   Esc: menu"
                         : "Arrow keys: walk (push into a map edge exit to change area; the last area's right-hand exit opens the dungeon map)   Space: pause   F1: hide text   Esc: menu";
+                }
+                if (_shell != null)
+                {
+                    // 联网下副本与加载画面的键位和离线相反(Esc 是系统菜单、加载画面不响应 Esc 与空格):换成与实际一致的说明
+                    help = HostHelpText.Online(_flow.Stage) ?? help;
                 }
             }
             string shownMap = _session != null ? _session.MapPath : InSelect ? "(dungeon select)" : InCharacterSelect ? "(character select)" : mapPath;

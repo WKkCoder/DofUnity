@@ -11,6 +11,7 @@
 #   tools/play-online-mac.sh --window WxH    窗口大小(点数),例如 1600x1200
 #   tools/play-online-mac.sh --charwrite     开放创建/删除角色(会在真服上写数据,默认关闭;每次操作都由你在界面里确认)
 #   tools/play-online-mac.sh --no-serverui   选服务器与选频道改用占位自动通过
+#   tools/play-online-mac.sh --hud           打开游戏内左上角的调试文字(默认关闭:联网下它是离线演示的键位说明;窗口里按 F1 随时开关)
 #   tools/play-online-mac.sh --app <路径>    用另一份 .app(例如拷出来的快照,重新构建时不会覆盖它)
 #   tools/play-online-mac.sh --log <文件>    日志文件(默认 out/playtest/ 下按时间命名)
 #   tools/play-online-mac.sh --netroot <目录> --netport <端口> --dirport <端口>
@@ -33,6 +34,7 @@ window="1200x900"
 fullscreen=0
 serverui=1
 charwrite=0
+hud=0
 follow=0
 dry=0
 force=0
@@ -50,11 +52,12 @@ while [ $# -gt 0 ]; do
     --fullscreen) fullscreen=1; shift ;;
     --no-serverui) serverui=0; shift ;;
     --charwrite) charwrite=1; shift ;;
+    --hud) hud=1; shift ;;
     --follow) follow=1; shift ;;
     --dry-run) dry=1; shift ;;
     --force) force=1; shift ;;
     --) shift; passthru=("$@"); break ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "不认识的参数: $1(--help 看用法)" >&2; exit 2 ;;
   esac
 done
@@ -131,6 +134,9 @@ fi
 if [ "$charwrite" -eq 1 ]; then
   args+=(-dnfallowcharwrite)
 fi
+if [ "$hud" -eq 1 ]; then
+  args+=(-dnfhud)
+fi
 if [ "$fullscreen" -ne 1 ]; then
   args+=(-screen-fullscreen 0 -screen-width "$win_w" -screen-height "$win_h")
 fi
@@ -149,7 +155,7 @@ echo "  窗口: $([ "$fullscreen" -eq 1 ] && echo 工程默认 || echo "${win_w}
 echo "  日志: ${log}"
 
 if [ "$dry" -eq 1 ]; then
-  echo "  命令形状: <播放器> -logFile <日志> -dnfdir <数据目录> -dnfonline$([ "$serverui" -eq 1 ] && echo ' -dnfserverui') -dnfnetroot <配置根>$([ -n "$netport" ] && echo ' -dnfnetport <端口>')$([ -n "$dirport" ] && echo ' -dnfdirport <端口>')$([ "$charwrite" -eq 1 ] && echo ' -dnfallowcharwrite')$([ "$fullscreen" -ne 1 ] && echo " -screen-fullscreen 0 -screen-width ${win_w} -screen-height ${win_h}")$([ "${#passthru[@]}" -gt 0 ] && echo ' <透传参数>')"
+  echo "  命令形状: <播放器> -logFile <日志> -dnfdir <数据目录> -dnfonline$([ "$serverui" -eq 1 ] && echo ' -dnfserverui') -dnfnetroot <配置根>$([ -n "$netport" ] && echo ' -dnfnetport <端口>')$([ -n "$dirport" ] && echo ' -dnfdirport <端口>')$([ "$charwrite" -eq 1 ] && echo ' -dnfallowcharwrite')$([ "$hud" -eq 1 ] && echo ' -dnfhud')$([ "$fullscreen" -ne 1 ] && echo " -screen-fullscreen 0 -screen-width ${win_w} -screen-height ${win_h}")$([ "${#passthru[@]}" -gt 0 ] && echo ' <透传参数>')"
   echo "  (--dry-run:检查通过,没有启动)"
   exit 0
 fi

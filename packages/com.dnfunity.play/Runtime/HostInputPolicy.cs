@@ -84,5 +84,30 @@ namespace Dnf.Play
         {
             return online && paused && !windowOpen && pending != SystemMenuAction.None;
         }
+
+        /// <summary>
+        /// 调试文字层(左上角那一大块英文)启动时开不开。先看参数:<c>-dnfnohud</c> 明确关,优先于一切;<c>-dnfhud</c> 明确开(联网下默认关,要看就带它;F1 随时可开关);
+        /// 都没写时:联网外壳下默认关(那块文字压在画面上,又讲的是离线演示的键位),离线桌面开、手机关(手机上没有 F1)。
+        /// </summary>
+        /// <param name="online">是不是联网外壳(宿主持有外壳)。</param>
+        /// <param name="mobilePlatform">是不是手机平台。</param>
+        /// <param name="noHudArg">命令行有没有 <c>-dnfnohud</c>。</param>
+        /// <param name="hudArg">命令行有没有 <c>-dnfhud</c>。</param>
+        public static bool HudOnAtStart(bool online, bool mobilePlatform, bool noHudArg, bool hudArg)
+        {
+            if (noHudArg)
+            {
+                return false;
+            }
+            if (hudArg)
+            {
+                return true;
+            }
+            if (online)
+            {
+                return false;
+            }
+            return !mobilePlatform;
+        }
     }
 }
