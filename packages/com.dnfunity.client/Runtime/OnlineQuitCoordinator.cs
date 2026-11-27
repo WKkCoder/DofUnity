@@ -306,7 +306,7 @@ namespace Dnf.Client
     {
         public const string Prefix = "DNF_ONLINE stage=quit";
 
-        /// <summary>开始收尾:触发来源(menu、signal、auto、quitafter)与触发那一刻联网副本控制器所处阶段。</summary>
+        /// <summary>开始收尾:触发来源(menu、window、auto、quitafter,见 <see cref="OnlineQuitDriver"/>)与触发那一刻联网副本控制器所处阶段。</summary>
         public static string Begin(string source, OnlineDungeonFlowPhase? phase)
         {
             return Prefix + " event=begin source=" + Token(source) + " phase=" + (phase.HasValue ? phase.Value.ToString() : "None");
@@ -342,6 +342,15 @@ namespace Dnf.Client
         public static string Done(OnlineQuitReason reason, long elapsedMs)
         {
             return Prefix + " event=done reason=" + ReasonToken(reason) + " elapsedMs=" + elapsedMs.ToString(CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 宿主推进收尾时捕获到异常:只写异常的类型名(不写消息,消息里可能带路径),随后宿主放弃等待、直接退出。
+        /// 不是 <c>event=fail</c>,端到端脚本不会把它当成失败。
+        /// </summary>
+        public static string Error(string kind)
+        {
+            return Prefix + " event=error kind=" + Token(kind);
         }
 
         /// <summary>原因的日志写法。</summary>

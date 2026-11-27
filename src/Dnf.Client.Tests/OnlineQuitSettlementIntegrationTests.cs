@@ -265,4 +265,43 @@ public sealed class OnlineQuitSettlementIntegrationTests
         Assert.False(snapshot.ReturnToTownEnabled);
         Assert.False(snapshot.SettlementChoicePending);
     }
+
+    // ---------- 宿主粘合 OnlineQuitDriver 与真结算控制器 ----------
+
+    [Fact]
+    public void The_driver_menu_quit_on_the_settlement_menu_chooses_return_to_town_once_and_reports_the_end()
+    {
+        using var rig = new SettleRig();
+        WireStandardServer(rig, payload => ConfirmWithNoti2(rig.Transport, payload));
+        ReachMenuReady(rig);
+        var lines = new List<string>();
+        var driver = new OnlineQuitDriver(
+            () => OnlineQuitSnapshot.From(rig.DungeonCtrl, rig.SettleCtrl),
+            step => OnlineQuitCoordinator.Execute(step, rig.DungeonCtrl, rig.SettleCtrl),
+            () => rig.NowMs,
+            lines.Add);
+
+        Assert.True(driver.TryBegin(OnlineQuitDriver.SourceMenu, 0));
+        Assert.Equal(SettlementChoice.ReturnToTown, rig.SettleCtrl.PendingChoice);
+        bool ended = false;
+        for (int i = 0; i < 1500 && !ended; i++)
+        {
+            ended = driver.Pump();
+            if (!ended)
+            {
+                rig.Step(20);
+                Thread.Sleep(2);
+            }
+        }
+
+        Assert.True(ended);
+        Assert.Equal(OnlineQuitReason.Returned, driver.Reason);
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+        Assert.Equal(new ushort[] { 72, 73, 74, 75 }, SentIds(rig));   // 一次 1/75,没有放弃(1/45)与重试
+        Assert.Equal(3, lines.Count);
+        Assert.Equal("DNF_ONLINE stage=quit event=begin source=menu phase=HoldingForSettlement", lines[0]);
+        Assert.Equal("DNF_ONLINE stage=quit event=choose choice=ReturnToTown", lines[1]);
+        Assert.StartsWith("DNF_ONLINE stage=quit event=done reason=returned elapsedMs=", lines[2]);
+        Assert.Equal(1, rig.LogSnapshot().Count(l => l == ChooseReturnByPlayer));
+    }
 }

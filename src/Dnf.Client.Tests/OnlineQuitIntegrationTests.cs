@@ -353,4 +353,95 @@ public sealed class OnlineQuitIntegrationTests
         OnlineQuitCoordinator.Execute(OnlineQuitStep.ChooseReturnToTown, null, null);
         OnlineQuitCoordinator.Execute(OnlineQuitStep.Done, null, null);
     }
+
+    // ---------- 宿主粘合 OnlineQuitDriver 与真控制器 ----------
+
+    /// <summary>宿主的接法:快照读真控制器,放弃这一步交给真控制器,时钟用场景台的逻辑时钟。</summary>
+    private static OnlineQuitDriver NewDriver(Rig rig, List<string> lines)
+    {
+        return new OnlineQuitDriver(
+            () => OnlineQuitSnapshot.From(rig.Ctrl, null),
+            step => OnlineQuitCoordinator.Execute(step, rig.Ctrl, null),
+            () => rig.NowMs,
+            lines.Add);
+    }
+
+    [Fact]
+    public void The_driver_menu_quit_in_the_dungeon_gives_up_once_and_reports_the_end_back_in_town()
+    {
+        using Rig rig = NewRig();
+        ServeRoomDungeon(rig, 2, _ => TownFrames());
+        EnterDungeon(rig);
+        var lines = new List<string>();
+        OnlineQuitDriver driver = NewDriver(rig, lines);
+
+        Assert.True(driver.TryBegin(OnlineQuitDriver.SourceMenu, 0));
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+        bool ended = false;
+        for (int i = 0; i < 4000 && !ended; i++)
+        {
+            ended = driver.Pump();
+            if (!ended)
+            {
+                StepRig(rig);
+            }
+        }
+
+        Assert.True(ended);
+        Assert.True(driver.Finished);
+        Assert.Equal(OnlineQuitReason.Returned, driver.Reason);
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+        Assert.Equal(OnlineDungeonFlowPhase.Idle, rig.Ctrl.Phase);
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Equal(3, lines.Count);
+        Assert.Equal("DNF_ONLINE stage=quit event=begin source=menu phase=InDungeon", lines[0]);
+        Assert.Equal("DNF_ONLINE stage=quit event=giveup", lines[1]);
+        Assert.StartsWith("DNF_ONLINE stage=quit event=done reason=returned elapsedMs=", lines[2]);
+        Assert.False(driver.TryBegin(OnlineQuitDriver.SourceMenu, 0));   // 菜单的退出标志是粘性的:收尾走完之后不再接管
+        Assert.Equal(1, GiveUpCommands(rig));
+    }
+
+    [Fact]
+    public void The_driver_window_quit_is_cancelled_first_and_a_second_one_forces_with_a_single_giveup()
+    {
+        using Rig rig = NewRig();
+        ServeRoomDungeon(rig, 2, _ => TownFrames());
+        EnterDungeon(rig);
+        var lines = new List<string>();
+        OnlineQuitDriver driver = NewDriver(rig, lines);
+
+        Assert.False(driver.AllowWindowQuit());   // 取消这次退出,先放弃
+        Assert.True(driver.Active);
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+        for (int i = 0; i < 3; i++)
+        {
+            StepRig(rig);
+        }
+        Assert.True(driver.AllowWindowQuit());    // 再来一次:强制放行
+
+        Assert.Equal(OnlineQuitReason.Forced, driver.Reason);
+        Assert.False(driver.Active);
+        Assert.True(driver.Finished);
+        Assert.True(SpinWait.SpinUntil(() => GiveUpCommands(rig) >= 1, TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Equal("DNF_ONLINE stage=quit event=begin source=window phase=InDungeon", lines[0]);
+        Assert.StartsWith("DNF_ONLINE stage=quit event=done reason=forced elapsedMs=", lines[lines.Count - 1]);
+    }
+
+    [Fact]
+    public void The_driver_lets_a_window_quit_straight_through_when_the_connection_is_gone_or_the_hero_is_in_town()
+    {
+        using Rig rig = NewRig();
+        ServeRoomDungeon(rig, 2, _ => TownFrames());
+        var lines = new List<string>();
+        OnlineQuitDriver driver = NewDriver(rig, lines);
+
+        Assert.True(driver.AllowWindowQuit());   // 联网城镇里(控制器空闲):不收尾
+        EnterDungeon(rig);
+        rig.Port.IsDisconnected = true;
+        Assert.True(driver.AllowWindowQuit());   // 副本里但连接已断:放弃发不出去,不等
+
+        Assert.Empty(lines);
+        Assert.Equal(0, GiveUpCommands(rig));
+    }
 }
