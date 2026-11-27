@@ -567,15 +567,10 @@ namespace Dnf.Client
             if (status.Disabled)
             {
                 WriteLog(OnlineDungeonLog.Select("blocked", clampedDiff, maxDiff, status.Kind.ToString()));
-                if (_flow.Stage == GameStage.DungeonSelect && _flow.Select != null)
-                {
-                    _flow.Select.Busy = false;
-                    _flow.Select.Notice = new DungeonSelectNotice(DungeonSelectNoticeKind.None);
-                }
-                else
-                {
-                    _flow.FailOnlineDungeonStart(entry, clampedDiff, null, "select blocked " + status.Kind);
-                }
+                // 不分阶段一律走失败回退:重建选择屏(Outcome 清零、忙标志与提示清掉),停在原条目与夹紧后的难度上。
+                // 以前在选择屏上只就地清忙标志:Select.Outcome 仍是 Enter,GameFlow.PollSelect 每帧又把同一次确认交给这里,
+                // 选择屏上的上下键、难度键、Esc 都因"已经有结果"而不响应(整屏冻住),日志每帧刷一行 blocked
+                _flow.FailOnlineDungeonStart(entry, clampedDiff, null, "select blocked " + status.Kind);
                 return;
             }
 
