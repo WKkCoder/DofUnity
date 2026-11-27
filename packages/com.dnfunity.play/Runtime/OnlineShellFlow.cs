@@ -172,7 +172,9 @@ namespace Dnf.Play
         private readonly OnlineShellStatusScreen _status;
         private readonly ChannelTarget _defaultChannel;
         private Operation _op;
-        private int _disconnectFlag;
+        private int _disconnectFlag;          // 0 没有断线通知;1 掉线(原因不明);2 被服务端踢下线(2 压过 1)
+        private const int DisconnectLost = 1;
+        private const int DisconnectKicked = 2;
         private long _now;
         private long _retryUntilMs = -1;
         private bool _shutdown;
@@ -396,10 +398,42 @@ namespace Dnf.Play
             _returnSelectIntent = true;
         }
 
-        /// <summary>连接掉线的通知(<see cref="IOnlineBackend.Disconnected"/> 订阅的就是它);可以在任何线程上调,只置标志,处理在 <see cref="Poll"/> 里。</summary>
+        /// <summary>连接掉线的通知(<see cref="IOnlineBackend.Disconnected"/> 订阅的就是它;原因不明,按 <see cref="ShellDisconnectCause.Lost"/> 算);可以在任何线程上调,只置标志,处理在 <see cref="Poll"/> 里。</summary>
         public void NotifyDisconnected()
         {
-            Interlocked.Exchange(ref _disconnectFlag, 1);
+            NotifyDisconnected(ShellDisconnectCause.Lost);
+        }
+
+        /// <summary>
+        /// 连接断开的通知,带原因:被服务端踢下线(<see cref="ShellDisconnectCause.Kicked"/>)时登录页提示"账号在别处登录",掉线提示"与服务器的连接已断开"。
+        /// 可以在任何线程上调,只置标志,处理在 <see cref="Poll"/> 里;同一帧里两种原因都来过,以"被踢"为准(不分先后)。
+        /// </summary>
+        public void NotifyDisconnected(ShellDisconnectCause cause)
+        {
+            int value = cause == ShellDisconnectCause.Kicked ? DisconnectKicked : DisconnectLost;
+            int seen = Volatile.Read(ref _disconnectFlag);
+            while (seen < value)
+            {
+                int before = Interlocked.CompareExchange(ref _disconnectFlag, value, seen);
+                if (before == seen)
+                {
+                    return;
+                }
+                seen = before;
+            }
+        }
+
+        /// <summary>
+        /// 登录页上已经挂着"连接断开"的提示时(外壳先于游戏一步发现 TCP 断了),宿主随后才从城镇通道里读到那条 0/199:
+        /// 把提示改成"账号在别处登录"。只在登录阶段、提示正是"连接断开"、原因是被踢时才改,其它情形什么也不做。主线程调用。
+        /// </summary>
+        public void RefineDisconnectNotice(ShellDisconnectCause cause)
+        {
+            if (cause != ShellDisconnectCause.Kicked || Stage != OnlineShellStage.Login || Notice == null || Notice.Kind != OnlineNoticeKind.Disconnected)
+            {
+                return;
+            }
+            SetNotice(new OnlineNotice(OnlineNoticeKind.Kicked));
         }
 
         /// <summary>宿主退出:放弃会话、取消在途请求、不再响应。可重复调用。</summary>
@@ -428,9 +462,14 @@ namespace Dnf.Play
                 return;
             }
             _now = nowMs;
-            if (Interlocked.Exchange(ref _disconnectFlag, 0) != 0 && Stage != OnlineShellStage.Login)
+            int disconnect = Interlocked.Exchange(ref _disconnectFlag, 0);
+            if (disconnect != 0 && Stage != OnlineShellStage.Login)
             {
-                GoToLogin(new OnlineNotice(OnlineNoticeKind.Disconnected), "disconnected");
+                GoToLogin(new OnlineNotice(disconnect == DisconnectKicked ? OnlineNoticeKind.Kicked : OnlineNoticeKind.Disconnected), "disconnected");
+            }
+            else if (disconnect == DisconnectKicked)
+            {
+                RefineDisconnectNotice(ShellDisconnectCause.Kicked);        // 已在登录页:踢线通知晚到一步,只改还挂着的"连接断开"提示
             }
             ProcessIntents();
             if (_op != null)
