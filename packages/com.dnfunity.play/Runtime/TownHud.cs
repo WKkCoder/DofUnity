@@ -137,7 +137,9 @@ namespace Dnf.Play
                 _vitalsLevel = progress.Level;
             }
             HudExp exp = new HudExp(progress.ExpInLevel, progress.LevelSpan, progress.Level == Leveling.MaxLevel);
-            _hud.Build(into, ref order, _vitals.Level, _vitals.HpMax, _vitals.HpMax, _vitals.MpMax, _vitals.MpMax, HudStates.IdleSkillSlots(_skills), exp,
+            // 联网的非鬼剑士(HeroProgress.IsJobFallback):技能表是鬼剑士的,不是这个职业的——底栏上不画技能图标(槽位留空),免得把鬼剑士的 A/S/D 当成他的技能
+            List<HudSkillState> skillStates = progress.IsJobFallback ? new List<HudSkillState>() : HudStates.IdleSkillSlots(_skills);
+            _hud.Build(into, ref order, _vitals.Level, _vitals.HpMax, _vitals.HpMax, _vitals.MpMax, _vitals.MpMax, skillStates, exp,
                 progress.SkillPoints, HudStates.ItemSlots(progress));
             return true;
         }

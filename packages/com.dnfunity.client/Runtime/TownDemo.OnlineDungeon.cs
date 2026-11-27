@@ -78,6 +78,10 @@ namespace Dnf.Client
             if (result.Succeeded)
             {
                 _heroInput = true;
+                if (_onlineTown?.Profile != null && !_onlineTown.Profile.CombatSupported)
+                {
+                    Debug.Log(OnlineTownLog.CombatFallback(_onlineTown.Profile));   // 非鬼剑士进副本:战斗仍按鬼剑士(界面左上角也有同一句提示)
+                }
             }
             return result;
         }
@@ -102,11 +106,25 @@ namespace Dnf.Client
             {
                 return null;
             }
-            return OnlineDungeonOverlay.Build(
+            List<SceneSprite> notice = OnlineDungeonOverlay.Build(
                 _menuArt,
                 _onlineDungeon.ActiveNotice,
                 (long)_clockMs,
                 _flow.Stage == GameStage.Town);
+            // 非鬼剑士在副本里仍按鬼剑士战斗:副本阶段左上角常驻一条"战斗暂按鬼剑士"(鬼剑士与没有档案时没有这条,下面原样返回)
+            List<SceneSprite> combat = _flow.Stage == GameStage.Dungeon
+                ? OnlineCombatNotice.Build(_menuArt, _onlineTown?.Profile, (long)_clockMs)
+                : null;
+            if (combat == null)
+            {
+                return notice;
+            }
+            if (notice == null)
+            {
+                return combat;
+            }
+            notice.AddRange(combat);
+            return notice;
         }
 
         private void PrepareOnlineDungeonForQuit()

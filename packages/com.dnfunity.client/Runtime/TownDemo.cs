@@ -2640,6 +2640,7 @@ namespace Dnf.Client
             ITownWorld townWorld = _legacyTown
                 ? new LegacyTownWorld(() => DemoHero.CreateSession(_assets, DefaultMap, DemoHero.SeriaRoom))
                 : (ITownWorld)new AtlasTownWorld(_assets, atlas, startTown, withSplashes: !_noSplash, weaponPath: () => _progress?.WeaponPath);
+            townWorld = ApplyOnlineJobLook(townWorld);   // 联网非鬼剑士:主角按服务端职业的角色脚本造(T-E);离线与鬼剑士原样返回
             bool avatarsOn = !_legacyTown && _avatars != null && _avatars.Ready;   // 老城镇只有一张图、没有装扮;装扮底座读不出来也没有
             if (avatarsOn)
             {

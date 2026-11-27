@@ -117,6 +117,7 @@ namespace Dnf.Play
     public sealed class DnfJobAvatars : ICharacterAvatars
     {
         private readonly Func<int, string, DnfCharacterAvatars> _factory;
+        private readonly Func<CharacterSlot, AvatarOutfit, AvatarOutfit> _dress;
         private readonly Dictionary<int, DnfCharacterAvatars> _byJob = new Dictionary<int, DnfCharacterAvatars>();
         private readonly HashSet<int> _reported = new HashSet<int>();
 
@@ -124,13 +125,18 @@ namespace Dnf.Play
         /// 给一个职业(职业号与它的角色脚本路径)造 <see cref="DnfCharacterAvatars"/> 的函数;为 null 时用 <see cref="JobOutfits.CreateBase"/> 造基础形象
         /// (合成数据的测试换成自己的)。每个职业只调用一次。
         /// </param>
-        public DnfJobAvatars(DnfAssets assets, Func<int, string, DnfCharacterAvatars> factory = null)
+        /// <param name="dress">
+        /// 给一个有服务端装备记录的联网角色穿装备的函数(参数是角色与它职业的基础形象,返回穿好的外观;<see cref="OnlineSlotLook.Dress"/> 就是这样一个);
+        /// 为 null 或返回基础形象本身时头像就是基础形象(老行为)。
+        /// </param>
+        public DnfJobAvatars(DnfAssets assets, Func<int, string, DnfCharacterAvatars> factory = null, Func<CharacterSlot, AvatarOutfit, AvatarOutfit> dress = null)
         {
             if (assets == null)
             {
                 throw new ArgumentNullException(nameof(assets));
             }
             _factory = factory ?? ((job, chr) => new DnfCharacterAvatars(assets, DnfCharacterAvatars.DefaultPoseTag, chr, a => JobOutfits.CreateBase(a, job)));
+            _dress = dress;
         }
 
         /// <summary>最近一次发现读不出形象的原因(职业号与原因,不含任何角色信息;同一个职业只报一次,不会每帧重新拼);没有失败是 null。</summary>
@@ -144,12 +150,28 @@ namespace Dnf.Play
             {
                 return Array.Empty<SceneSprite>();
             }
-            IReadOnlyList<SceneSprite> sprites = avatars.Pose(slot, ageMs, footX, footY);
+            IReadOnlyList<SceneSprite> sprites = DressedPose(avatars, slot, ageMs, footX, footY) ?? avatars.Pose(slot, ageMs, footX, footY);
             if (sprites.Count == 0 && avatars.Failure != null && _reported.Add(job))
             {
                 Failure = "job " + job + ": " + avatars.Failure;
             }
             return sprites;
+        }
+
+        // 联网角色带服务端装备记录且穿得上至少一件时,按穿好的外观摆;其余(没有穿装备的函数、没有记录、穿不上、读不出基础形象)返回 null,走老路径
+        private IReadOnlyList<SceneSprite> DressedPose(DnfCharacterAvatars avatars, CharacterSlot slot, long ageMs, int footX, int footY)
+        {
+            if (_dress == null || slot == null || slot.Online == null || slot.Online.Equips.Count == 0)
+            {
+                return null;
+            }
+            AvatarOutfit baseOutfit = avatars.BaseOutfit;
+            if (baseOutfit == null)
+            {
+                return null;
+            }
+            AvatarOutfit dressed = _dress(slot, baseOutfit);
+            return dressed == null || ReferenceEquals(dressed, baseOutfit) ? null : avatars.PoseWith(dressed, ageMs, footX, footY);
         }
 
         private DnfCharacterAvatars ForJob(int job)

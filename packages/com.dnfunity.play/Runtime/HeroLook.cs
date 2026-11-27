@@ -165,6 +165,50 @@ namespace Dnf.Play
             return CanShow(assets, item, cls, RequiredWeaponMotions);
         }
 
+        /// <summary>
+        /// 联网非鬼剑士在副本里仍按鬼剑士战斗:把 <paramref name="progress"/> 的战斗用武器(<see cref="HeroProgress.WeaponPath"/>,副本房间与战斗会话读它)限定为
+        /// 鬼剑士外观"穿得出来"的(<see cref="CanShow(DnfAssets, ItemInfo)"/>);服务端那把是别的职业的枪、杖、爪时副本退回起手武器,
+        /// 否则鬼剑士外观配这把武器没有图层也没有攻击框,打不到怪。城镇外观用 <see cref="HeroProgress.WornWeaponPath"/>,不受影响。
+        /// 公开签名里没有 Dnf.Game 的类型,宿主程序集可以直接调用。
+        /// </summary>
+        public static void RestrictCombatToSwordman(DnfAssets assets, HeroProgress progress)
+        {
+            if (assets == null)
+            {
+                throw new ArgumentNullException(nameof(assets));
+            }
+            if (progress == null)
+            {
+                throw new ArgumentNullException(nameof(progress));
+            }
+            progress.RestrictCombatWeapon(item => CanShow(assets, item));
+        }
+
+        /// <summary>
+        /// 联网主角按服务端职业显示外观时,下发的武器"画面上画不画得出来"(<see cref="AvatarSession"/> 的按职业模式用):读出来的是武器(<c>[weapon]</c>)、
+        /// 至少有一个图层、每个图层的图片都读得出第 0 帧(与 <see cref="AvatarWardrobe.CanShow"/> 对时装的约定一致:宁可不画,也不画缺一块的武器)。
+        /// 不要求 <see cref="RequiredWeaponMotions"/>:那是副本里鬼剑士战斗要的(没有攻击框就打不到怪),城镇里只看外观,用不到。
+        /// </summary>
+        public static bool HasShowableLayers(DnfAssets assets, AvatarItem weapon)
+        {
+            if (assets == null)
+            {
+                throw new ArgumentNullException(nameof(assets));
+            }
+            if (weapon == null || !string.Equals(weapon.EquipmentType, "[weapon]", StringComparison.OrdinalIgnoreCase) || weapon.Layers.Count == 0)
+            {
+                return false;
+            }
+            foreach (AvatarLayer layer in weapon.Layers)
+            {
+                if (layer.ImagePath == null || !assets.TryGetFrame(layer.ImagePath, 0, out _))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /// <summary>同上,职业与要检查的动作由调用方给(单测与检查命令用)。</summary>
         public static bool CanShow(DnfAssets assets, ItemInfo item, AvatarClass cls, IEnumerable<string> motions)
         {
