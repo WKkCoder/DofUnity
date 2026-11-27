@@ -1100,7 +1100,7 @@ namespace Dnf.Client
             }
             catch (Exception e)
             {
-                Debug.LogWarning("DNF_AUDIO disabled: " + e.GetType().Name + ": " + e.Message);
+                Debug.LogWarning("DNF_AUDIO disabled: " + HostFailureText.Describe(e));
                 return null;
             }
         }
@@ -1240,7 +1240,7 @@ namespace Dnf.Client
             catch (Exception e)
             {
                 _avatars = null;
-                Debug.Log("DNF_AVATAR problem " + e.GetType().Name + ": " + e.Message);
+                Debug.Log("DNF_AVATAR problem " + HostFailureText.Describe(e));
             }
         }
 
@@ -1273,7 +1273,7 @@ namespace Dnf.Client
             }
             catch (Exception e)
             {
-                Debug.Log("DNF_QUEST problem " + e.GetType().Name + ": " + e.Message);
+                Debug.Log("DNF_QUEST problem " + HostFailureText.Describe(e));
                 _questBook = null;
                 _questHud = null;
             }
@@ -1377,7 +1377,7 @@ namespace Dnf.Client
             }
             catch (IOException e)
             {
-                Debug.Log("DNF_SAVE problem backup failed: " + e.Message);
+                Debug.Log("DNF_SAVE problem backup failed: " + HostFailureText.Describe(e));
             }
         }
 
@@ -1543,7 +1543,7 @@ namespace Dnf.Client
             }
             catch (Exception e)
             {
-                Debug.LogError("DNF_TOWN_DEMO shot failed: " + e);
+                Debug.LogError("DNF_TOWN_DEMO shot failed: " + HostFailureText.Describe(e));
                 Application.Quit(1);
             }
         }
@@ -1551,7 +1551,7 @@ namespace Dnf.Client
         private void Fail(Exception e)
         {
             DisposeView();
-            Debug.LogError("DNF_TOWN_DEMO failed: " + e);
+            Debug.LogError("DNF_TOWN_DEMO failed: " + HostFailureText.Describe(e));
             if (!string.IsNullOrEmpty(_shotPath))
             {
                 Application.Quit(1);
