@@ -124,6 +124,8 @@ tools/unity-build-town.sh macos-dev
 open unity/DnfUnity/Builds/macos/DnfTownDemo.app --args -dnfdir "<含 Script.pvf 与 ImagePacks2 的目录>" -dnfonline -dnfserverui -dnfnetroot "<仓库根>"
 ```
 
+    **手动试玩的启动器**(2026-11-27,不进台账:只是把上面那条命令包起来):`tools/play-online-mac.sh` 读 `local.env` 的 `DNF_DIR`(不把它整个导出进环境)、做 5 秒的读目录预检(被 macOS「文件与文件夹」隐私设置挡住时退出码 67,不启动)、检查没有别的 `DnfTownDemo` 在跑(同一账号同时只有一个会话),再以窗口 1200x900、真界面选服务器与选频道、日志写进 `out/playtest/` 的方式启动开发构建;口令不读不打印。`--follow` 把 `DNF_ONLINE` / `DNF_NET` 脱敏行同步打印在终端;`--fullscreen` 按工程默认(全屏窗口);`--window WxH` 改窗口大小;`--charwrite` 开放创建/删除角色(会在真服写数据,默认关,每次操作都由你在界面里确认);`--app <路径>` 用拷出来的快照(重新构建不会覆盖);`--dry-run` 只检查不启动;`--netroot/--netport/--dirport` 连本地回环假服务端;`--` 之后的参数原样交给播放器(例如 `-- -dnfonlineareas off` 关闭城镇换区请求)。直接用终端或 T3 Code 启动时,读文档文件夹用的是它们已有的授权,不会再为播放器单独弹窗。
+
 ```sh
 open unity/DnfUnity/Builds/macos/DnfTownDemo.app --args -dnfdir "<含 Script.pvf 与 ImagePacks2 的目录>" -dnfnet
 open unity/DnfUnity/Builds/macos/DnfTownDemo.app --args -dnfdir "<同上>" -dnfnet -dnfnetdungeon <副本编号> <模式>
