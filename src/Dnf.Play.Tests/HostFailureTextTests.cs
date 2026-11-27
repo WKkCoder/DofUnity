@@ -84,4 +84,49 @@ public sealed class HostFailureTextTests
     {
         Assert.Equal("null", HostFailureText.Describe(null));
     }
+
+    // ------------------------------------------------------------------ 失败屏(M-06b)
+
+    [Fact]
+    public void The_online_failure_notice_is_a_fixed_chinese_text()
+    {
+        Assert.Equal("出错了:请关闭窗口重试,详情见玩家日志", HostFailureText.OnlineFailureNotice);
+    }
+
+    /// <summary>联网外壳在时,失败屏只画通用中文文案:没有异常类型名、没有英文消息,更没有消息里的路径。</summary>
+    [Fact]
+    public void Online_the_failure_screen_shows_only_the_generic_chinese_notice()
+    {
+        var e = new IOException("Could not find file '/srv/data/hero.sav'");
+
+        string text = HostFailureText.ScreenText(true, e);
+
+        Assert.Equal("出错了:请关闭窗口重试,详情见玩家日志", text);
+        Assert.DoesNotContain("IOException", text);
+        Assert.DoesNotContain("Could not find", text);
+        Assert.DoesNotContain("hero.sav", text);
+    }
+
+    /// <summary>离线演示的失败屏保持原样:"异常类型名: 消息"(给开发者看)。</summary>
+    [Fact]
+    public void Offline_the_failure_screen_keeps_the_original_type_and_message_text()
+    {
+        var e = new InvalidOperationException("Script.pvf is missing");
+
+        Assert.Equal("InvalidOperationException: Script.pvf is missing", HostFailureText.ScreenText(false, e));
+    }
+
+    [Fact]
+    public void A_null_exception_still_gives_a_screen_text_offline()
+    {
+        Assert.Equal("Error", HostFailureText.ScreenText(false, null));
+        Assert.Equal("出错了:请关闭窗口重试,详情见玩家日志", HostFailureText.ScreenText(true, null));
+    }
+
+    [Fact]
+    public void Only_the_offline_failure_screen_offers_the_game_data_directory_prompt()
+    {
+        Assert.True(HostFailureText.OffersDirectoryPrompt(false));
+        Assert.False(HostFailureText.OffersDirectoryPrompt(true));
+    }
 }

@@ -120,6 +120,7 @@ namespace Dnf.Client
 
         private State _state = State.Loading;
         private string _message = "Starting…";
+        private bool _failedOnline;        // 最近一次 Fail 发生时联网外壳在不在:在的话失败屏只画通用中文文案、不给目录输入框(M-06)
         private string _dirInput = "";
         private string _argDir;
         private string _shotPath;
@@ -1550,6 +1551,7 @@ namespace Dnf.Client
 
         private void Fail(Exception e)
         {
+            bool online = _shell != null;      // DisposeView 会把外壳清掉:先记下是不是联网(M-06)
             DisposeView();
             Debug.LogError("DNF_TOWN_DEMO failed: " + HostFailureText.Describe(e));
             if (!string.IsNullOrEmpty(_shotPath))
@@ -1558,7 +1560,8 @@ namespace Dnf.Client
                 return;
             }
             _state = State.Failed;
-            _message = e.GetType().Name + ": " + e.Message;
+            _failedOnline = online;
+            _message = HostFailureText.ScreenText(online, e);
         }
 
         private void DisposeView()
@@ -3072,7 +3075,15 @@ namespace Dnf.Client
                     break;
                 case State.NeedDirectory:
                 case State.Failed:
-                    DrawDirectoryPrompt(e);
+                    if (_state == State.Failed && !HostFailureText.OffersDirectoryPrompt(_failedOnline))
+                    {
+                        // 联网下出错:只画通用中文文案(没有"游戏数据目录"输入框,出错与目录无关);关窗口重来
+                        DrawShadowed(new Rect(20, 20, Screen.width - 40, Screen.height - 40), _message);
+                    }
+                    else
+                    {
+                        DrawDirectoryPrompt(e);
+                    }
                     break;
                 default:
                     DrawShadowed(new Rect(20, 20, Screen.width - 40, Screen.height - 40), _message);
