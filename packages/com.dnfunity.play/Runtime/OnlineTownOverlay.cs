@@ -56,16 +56,43 @@ namespace Dnf.Play
         /// <summary>
         /// 非鬼剑士且主角已按服务端职业显示外观(<see cref="OnlineHeroProfile.LookByJob"/>)时,状态条上的前缀:外观按职业画,副本里的战斗与技能暂按鬼剑士
         /// (只有外观是职业的,战斗仍是鬼剑士,不再说"暂按鬼剑士显示")。无字体时用英文短语,免得被条宽截断。
+        /// 这是技能树还没落到主角时的说法(技能还没同步,城镇底栏也是留空或鬼剑士的);技能树已落下见 <see cref="LookByJobPrefix(bool, bool)"/>。
         /// </summary>
         public static string LookByJobPrefix(bool hasFonts)
         {
+            return LookByJobPrefix(hasFonts, false);
+        }
+
+        /// <summary>
+        /// <see cref="LookByJobPrefix(bool)"/> 的完整形式:<paramref name="skillsSynced"/> 为真(<see cref="OnlineHeroProfile.SkillsSynced"/>,服务端技能树已落下)时,
+        /// 城镇底栏画的就是这个职业自己的技能(I-2 的视图簿与 I-5 的扩展行),所以只有副本战斗还是鬼剑士:"外观与城镇技能栏按职业显示,副本战斗暂按鬼剑士";
+        /// 为假时与以前一个字不差。
+        /// </summary>
+        public static string LookByJobPrefix(bool hasFonts, bool skillsSynced)
+        {
+            if (skillsSynced)
+            {
+                return hasFonts ? "外观与城镇技能栏按职业显示，副本战斗暂按鬼剑士" : "JOB LOOK AND SKILLS / SWORDMAN COMBAT";
+            }
             return hasFonts ? "外观按职业显示，副本战斗与技能暂按鬼剑士" : "JOB LOOK / SWORDMAN COMBAT";
         }
 
-        /// <summary><see cref="OnlineHeroProfile.JobFallbackMessage"/> 在 <see cref="OnlineHeroProfile.LookByJob"/> 时的整句。</summary>
+        /// <summary><see cref="OnlineHeroProfile.JobFallbackMessage"/> 在 <see cref="OnlineHeroProfile.LookByJob"/> 时的整句(技能树还没落下的说法)。</summary>
         public static string LookByJobMessage(bool hasFonts)
         {
-            return hasFonts ? LookByJobPrefix(true) : "JOB LOOK SHOWN; DUNGEON COMBAT AND SKILLS AS SWORDMAN FOR NOW";
+            return LookByJobMessage(hasFonts, false);
+        }
+
+        /// <summary><see cref="LookByJobMessage(bool)"/> 的完整形式,<paramref name="skillsSynced"/> 的含义同 <see cref="LookByJobPrefix(bool, bool)"/>。</summary>
+        public static string LookByJobMessage(bool hasFonts, bool skillsSynced)
+        {
+            if (hasFonts)
+            {
+                return LookByJobPrefix(true, skillsSynced);
+            }
+            return skillsSynced
+                ? "JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT AS SWORDMAN FOR NOW"
+                : "JOB LOOK SHOWN; DUNGEON COMBAT AND SKILLS AS SWORDMAN FOR NOW";
         }
 
         /// <summary>返回明确的未同步/职业退回说明文本。</summary>
@@ -84,7 +111,7 @@ namespace Dnf.Play
                 {
                     if (lookByJob)
                     {
-                        return LookByJobPrefix(hasFonts) + (hasFonts ? " · 道具/装备/金币未同步" : " / ITEMS EQUIPS GOLD UNSYNCED");
+                        return LookByJobPrefix(hasFonts, skillsSynced) + (hasFonts ? " · 道具/装备/金币未同步" : " / ITEMS EQUIPS GOLD UNSYNCED");
                     }
                     return hasFonts
                         ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示 · 道具/装备/金币未同步"
@@ -98,7 +125,7 @@ namespace Dnf.Play
             if (hasFonts)
             {
                 string prefix = lookByJob
-                    ? LookByJobPrefix(true)
+                    ? LookByJobPrefix(true, skillsSynced)
                     : jobFallback
                         ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示"
                         : "联机城镇";
@@ -113,7 +140,7 @@ namespace Dnf.Play
             }
             else
             {
-                string prefix = lookByJob ? LookByJobPrefix(false) : jobFallback ? "SWORDMAN FALLBACK" : "ONLINE TOWN";
+                string prefix = lookByJob ? LookByJobPrefix(false, skillsSynced) : jobFallback ? "SWORDMAN FALLBACK" : "ONLINE TOWN";
                 var parts = new List<string>(4);
                 if (!invSynced) parts.Add("ITEMS");
                 if (!eqSynced) parts.Add("EQUIPS");

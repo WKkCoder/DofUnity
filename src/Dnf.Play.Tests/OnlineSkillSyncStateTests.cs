@@ -78,8 +78,8 @@ public class OnlineSkillSyncStateTests
         OnlineHeroProfile profile = Synced(2, true, true, true, skills: true);
         profile.ApplyLookState(true);
 
-        Assert.Equal("外观按职业显示，副本战斗与技能暂按鬼剑士 · 全部已同步", OnlineTownOverlay.StatusBadgeText(profile, true));
-        Assert.Equal("JOB LOOK / SWORDMAN COMBAT / ALL SYNCED", OnlineTownOverlay.StatusBadgeText(profile, false));
+        Assert.Equal("外观与城镇技能栏按职业显示，副本战斗暂按鬼剑士 · 全部已同步", OnlineTownOverlay.StatusBadgeText(profile, true));
+        Assert.Equal("JOB LOOK AND SKILLS / SWORDMAN COMBAT / ALL SYNCED", OnlineTownOverlay.StatusBadgeText(profile, false));
     }
 
     [Fact]
