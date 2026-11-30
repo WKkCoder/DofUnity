@@ -17,6 +17,10 @@ namespace Dnf.Client
         public const ushort WornEquipSlotFirst = 10;
         public const ushort WornEquipSlotLast = 21;
 
+        /// <summary>身上穿着的时装槽(部位 0 到 9:帽子、头发、脸、上衣、裤子、鞋、胸饰、腰饰、皮肤、灵气);只管外观,不进装备栏。</summary>
+        public const ushort AvatarSlotFirst = 0;
+        public const ushort AvatarSlotLast = 9;
+
         public static OnlineItemSyncData ToPlayData(ItemSyncSnapshot snapshot, ushort? selfUid = null)
         {
             if (snapshot == null)
@@ -53,6 +57,7 @@ namespace Dnf.Client
 
             bool hasEquipData = snapshot.SelfView != null || snapshot.BodyEquip != null;
             var wornBySlot = new Dictionary<ushort, OnlineItemSlotEntry>();
+            var avatarBySlot = new Dictionary<ushort, OnlineItemSlotEntry>();
             if (snapshot.SelfView != null)
             {
                 IReadOnlyList<ItemEntry> equips = snapshot.SelfView.DetailedEquips;
@@ -62,6 +67,10 @@ namespace Dnf.Client
                     if (entry != null && IsWornEquipSlot(entry.Slot))
                     {
                         wornBySlot[entry.Slot] = ToSlotEntry(entry, isEquip: true);
+                    }
+                    else if (entry != null && IsAvatarEquipSlot(entry.Slot))
+                    {
+                        avatarBySlot[entry.Slot] = ToSlotEntry(entry, isEquip: true);
                     }
                 }
             }
@@ -74,6 +83,10 @@ namespace Dnf.Client
                     if (entry != null && IsWornEquipSlot(entry.Slot))
                     {
                         wornBySlot[entry.Slot] = ToSlotEntry(entry, isEquip: true);
+                    }
+                    else if (entry != null && IsAvatarEquipSlot(entry.Slot))
+                    {
+                        avatarBySlot[entry.Slot] = ToSlotEntry(entry, isEquip: true);
                     }
                 }
             }
@@ -92,12 +105,18 @@ namespace Dnf.Client
                 unmodeledCargoCount: snapshot.Cargo != null ? snapshot.Cargo.Count : 0,
                 unmodeledPetBagCount: snapshot.PetBag != null ? snapshot.PetBag.Count : 0,
                 unmodeledAccountCargoCount: snapshot.AccountCargo != null ? snapshot.AccountCargo.Count : 0,
-                unmodeledExpandEquipCount: CountExpandEquips(snapshot.ExpandEquips, selfUid));
+                unmodeledExpandEquipCount: CountExpandEquips(snapshot.ExpandEquips, selfUid),
+                wornAvatars: SortedEntries(avatarBySlot));
         }
 
         internal static bool IsWornEquipSlot(ushort slot)
         {
             return slot >= WornEquipSlotFirst && slot <= WornEquipSlotLast;
+        }
+
+        internal static bool IsAvatarEquipSlot(ushort slot)
+        {
+            return slot >= AvatarSlotFirst && slot <= AvatarSlotLast;
         }
 
         internal static OnlineItemSlotEntry ToSlotEntry(ItemEntry entry, bool isEquip)

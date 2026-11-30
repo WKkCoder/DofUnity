@@ -53,10 +53,26 @@ namespace Dnf.Play
             return sprites.Count == 0 ? null : sprites;
         }
 
+        /// <summary>
+        /// 非鬼剑士且主角已按服务端职业显示外观(<see cref="OnlineHeroProfile.LookByJob"/>)时,状态条上的前缀:外观按职业画,副本里的战斗与技能暂按鬼剑士
+        /// (只有外观是职业的,战斗仍是鬼剑士,不再说"暂按鬼剑士显示")。无字体时用英文短语,免得被条宽截断。
+        /// </summary>
+        public static string LookByJobPrefix(bool hasFonts)
+        {
+            return hasFonts ? "外观按职业显示，副本战斗与技能暂按鬼剑士" : "JOB LOOK / SWORDMAN COMBAT";
+        }
+
+        /// <summary><see cref="OnlineHeroProfile.JobFallbackMessage"/> 在 <see cref="OnlineHeroProfile.LookByJob"/> 时的整句。</summary>
+        public static string LookByJobMessage(bool hasFonts)
+        {
+            return hasFonts ? LookByJobPrefix(true) : "JOB LOOK SHOWN; DUNGEON COMBAT AND SKILLS AS SWORDMAN FOR NOW";
+        }
+
         /// <summary>返回明确的未同步/职业退回说明文本。</summary>
         public static string StatusBadgeText(OnlineHeroProfile profile, bool hasFonts)
         {
             bool jobFallback = profile != null && profile.JobFallback;
+            bool lookByJob = jobFallback && profile.LookByJob;
             bool invSynced = profile != null && profile.InventorySynced;
             bool eqSynced = profile != null && profile.EquipsSynced;
             bool goldSynced = profile != null && profile.GoldSynced;
@@ -66,6 +82,10 @@ namespace Dnf.Play
             {
                 if (jobFallback)
                 {
+                    if (lookByJob)
+                    {
+                        return LookByJobPrefix(hasFonts) + (hasFonts ? " · 道具/装备/金币未同步" : " / ITEMS EQUIPS GOLD UNSYNCED");
+                    }
                     return hasFonts
                         ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示 · 道具/装备/金币未同步"
                         : "SWORDMAN FALLBACK / ITEMS EQUIPS GOLD UNSYNCED";
@@ -77,9 +97,11 @@ namespace Dnf.Play
 
             if (hasFonts)
             {
-                string prefix = jobFallback
-                    ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示"
-                    : "联机城镇";
+                string prefix = lookByJob
+                    ? LookByJobPrefix(true)
+                    : jobFallback
+                        ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示"
+                        : "联机城镇";
                 var parts = new List<string>(4);
                 if (!invSynced) parts.Add("道具");
                 if (!eqSynced) parts.Add("装备");
@@ -91,7 +113,7 @@ namespace Dnf.Play
             }
             else
             {
-                string prefix = jobFallback ? "SWORDMAN FALLBACK" : "ONLINE TOWN";
+                string prefix = lookByJob ? LookByJobPrefix(false) : jobFallback ? "SWORDMAN FALLBACK" : "ONLINE TOWN";
                 var parts = new List<string>(4);
                 if (!invSynced) parts.Add("ITEMS");
                 if (!eqSynced) parts.Add("EQUIPS");
