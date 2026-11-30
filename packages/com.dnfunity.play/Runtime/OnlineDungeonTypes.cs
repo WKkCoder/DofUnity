@@ -798,7 +798,12 @@ namespace Dnf.Play
                 + " rooms=" + N(rooms);
         }
 
-        public static string Leave(string reason, int reported, int dropped, int rooms, string resultParse = null, string rewardParse = null)
+        /// <summary>
+        /// 离开副本日志行。<paramref name="confirmed"/> 与 <paramref name="belief"/> 是统一离开过程追加的两个字段(只追加在行尾,
+        /// 缺省不输出,所以不传它们的调用方与既有测试看到的行字节不变):<c>confirmed=true|false|na</c>(服务端是否确认了回城)、
+        /// <c>belief=none|maybe|in</c>(决定离开时宿主对"服务端把我放在副本里吗"的信念),取值见 <see cref="DungeonLeaveTokens"/>。
+        /// </summary>
+        public static string Leave(string reason, int reported, int dropped, int rooms, string resultParse = null, string rewardParse = null, string confirmed = null, string belief = null)
         {
             string line = Prefix + " event=leave reason=" + Token(reason)
                 + " reported=" + N(reported)
@@ -811,6 +816,14 @@ namespace Dnf.Play
             if (!string.IsNullOrEmpty(rewardParse))
             {
                 line += " reward=" + Token(rewardParse);
+            }
+            if (!string.IsNullOrEmpty(confirmed))
+            {
+                line += " confirmed=" + Token(confirmed);
+            }
+            if (!string.IsNullOrEmpty(belief))
+            {
+                line += " belief=" + Token(belief);
             }
             return line;
         }
