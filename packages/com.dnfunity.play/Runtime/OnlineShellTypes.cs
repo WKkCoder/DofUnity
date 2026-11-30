@@ -171,6 +171,12 @@ namespace Dnf.Play
 
         /// <summary>服务端发来 0/199(典型:同账号在别处登录)把这条连接踢下线。排在最后,免得挪动既有类别的数值。</summary>
         Kicked,
+
+        /// <summary>
+        /// 本端决定离开副本、发了 1/45 却在有限时间里没等到服务端的回城串:不能当作已回城,也不能当作没事,
+        /// 只能关掉连接、回登录页,让玩家重新登录(服务端按断线清理收尾)。排在 <see cref="Kicked"/> 之后,免得挪动既有类别的数值。
+        /// </summary>
+        LeaveUnconfirmed,
     }
 
     /// <summary>
@@ -184,6 +190,12 @@ namespace Dnf.Play
 
         /// <summary>被服务端踢下线(0/199):提示"账号在别处登录"。</summary>
         Kicked = 1,
+
+        /// <summary>
+        /// 本端离开副本没有得到服务端确认(发了 1/45,有限时间内没等到回城串):连接由外壳关掉,登录页提示"服务端未确认离开副本"。
+        /// 排在 <see cref="Kicked"/> 之后;同一帧里几种原因都来过,优先级是被踢 &gt; 离开未确认 &gt; 掉线。
+        /// </summary>
+        LeaveUnconfirmed = 2,
     }
 
     /// <summary>提示类别的短码与性质。</summary>
@@ -217,6 +229,7 @@ namespace Dnf.Play
                 case OnlineNoticeKind.Cancelled: return "cancelled";
                 case OnlineNoticeKind.Unexpected: return "unexpected";
                 case OnlineNoticeKind.Kicked: return "kicked";
+                case OnlineNoticeKind.LeaveUnconfirmed: return "leave_unconfirmed";
                 default: return "none";
             }
         }
