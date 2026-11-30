@@ -129,6 +129,12 @@ if [ -z "$log" ]; then
 else
   mkdir -p "$(dirname "$log")"
 fi
+# Unity 播放器不按启动时的当前目录解析相对的 -logFile(日志会落到 .app 所在目录下的同名相对路径里,本脚本的跟随与收尾汇总都读不到);
+# 所以交给播放器和本脚本读日志用的一律是绝对路径,界面上仍显示相对仓库根的原样路径。
+case "$log" in
+  /*) log_abs="$log" ;;
+  *) log_abs="$ROOT/$log" ;;
+esac
 
 # 截图目录:与默认日志同一个时间戳(自定义了 --log 就取现在的时间)。目录由播放器自己创建,这里只给路径
 shotdir=""
@@ -137,7 +143,7 @@ if [ "$shots" -ge 1 ]; then
   shotdir="out/playtest/shots-${ts}"
 fi
 
-args=(-logFile "$log" -dnfdir "$dnf_dir" -dnfonline)
+args=(-logFile "$log_abs" -dnfdir "$dnf_dir" -dnfonline)
 if [ "$serverui" -eq 1 ]; then
   args+=(-dnfserverui)
 fi
@@ -204,7 +210,7 @@ set +e
 if [ "$follow" -eq 1 ]; then
   "$bin" "${args[@]}" &
   player_pid="$!"
-  python3 - "$log" "$player_pid" <<'PY' &
+  python3 - "$log_abs" "$player_pid" <<'PY' &
 import os, sys, time
 path, pid = sys.argv[1], int(sys.argv[2])
 def alive():
@@ -245,13 +251,13 @@ fi
 set -e
 
 echo "== 播放器已退出,退出码 ${rc} =="
-if [ -f "$log" ]; then
+if [ -f "$log_abs" ]; then
   echo "最后几条 DNF_ONLINE 行(脱敏):"
-  grep -E '^DNF_ONLINE ' "$log" | tail -n 12 || true
+  grep -E '^DNF_ONLINE ' "$log_abs" | tail -n 12 || true
 fi
-if [ "$shots" -ge 1 ] && [ -f "$log" ]; then
-  shots_saved="$(grep -c '^DNF_SHOT saved=' "$log" || true)"
+if [ "$shots" -ge 1 ] && [ -f "$log_abs" ]; then
+  shots_saved="$(grep -c '^DNF_SHOT saved=' "$log_abs" || true)"
   echo "截图:已保存 ${shots_saved} 张,目录 ${shotdir}/;最后几条 DNF_SHOT 行(只含文件名、尺寸与阶段):"
-  grep -E '^DNF_SHOT ' "$log" | tail -n 8 || true
+  grep -E '^DNF_SHOT ' "$log_abs" | tail -n 8 || true
 fi
 exit "$rc"
