@@ -518,6 +518,7 @@ public sealed class OnlineAutoDriverEnteringGapTests
     [InlineData(DungeonSelectNoticeKind.Entering, ShellTone.Wait, false)]
     [InlineData(DungeonSelectNoticeKind.GivingUp, ShellTone.Wait, false)]
     [InlineData(DungeonSelectNoticeKind.Info, ShellTone.Info, false)]
+    [InlineData(DungeonSelectNoticeKind.GiveUpUnavailable, ShellTone.Info, false)]    // M-08:"当前阶段不能放弃回城"是信息提示,自动机不能把它当成败
     public void Only_an_error_toned_notice_on_the_dungeon_controller_fails_the_town_stage(DungeonSelectNoticeKind kind, ShellTone tone, bool fails)
     {
         // 进副本控制器的瞬时提示(返城后短暂提示)由控制器自己的私有字段持有;这里直接放一条不到期的,代表"回城时带着这样一条提示"。

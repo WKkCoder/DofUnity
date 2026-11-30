@@ -207,14 +207,18 @@ namespace Dnf.Client
             if ((_coordinator.IsKicked || _coordinator.IsLost) && !_exiting && !_disconnectLogged)
             {
                 _disconnectLogged = true;
+                ShellDisconnectCause cause = SettleDisconnectCause(nowMs);
                 _log?.Invoke(_coordinator.IsKicked
                     ? OnlineTownLog.Disconnect("kicked", _coordinator.KickReasonCode)
                     : OnlineTownLog.Disconnect("connection_lost"));
-                _host.Flow.NotifyDisconnected();
+                _host.Flow.NotifyDisconnected(cause);
             }
         }
 
-        /// <summary>当外壳抢先一步切回登录页(例如 TCP 先断触发了 <c>OnlineShellHost.Tick</c>),清收并写断线日志。</summary>
+        /// <summary>
+        /// 当外壳抢先一步切回登录页(例如 TCP 先断触发了 <c>OnlineShellHost.Tick</c>),清收并写断线日志;
+        /// 清收时读到被踢(<c>0/199</c>)的话,把登录页上已经挂着的"连接断开"提示改成"账号在别处登录"。
+        /// </summary>
         public void FlushDisconnectBeforeDispose(long nowMs)
         {
             if (_disposed || _exiting || _disconnectLogged)
@@ -223,9 +227,29 @@ namespace Dnf.Client
             }
             _coordinator.Poll(nowMs);
             _disconnectLogged = true;
+            ShellDisconnectCause cause = SettleDisconnectCause(nowMs);
             _log?.Invoke(_coordinator.IsKicked
                 ? OnlineTownLog.Disconnect("kicked", _coordinator.KickReasonCode)
                 : OnlineTownLog.Disconnect("connection_lost"));
+            _host.Flow.RefineDisconnectNotice(cause);
+        }
+
+        /// <summary>
+        /// 断线时分清"被踢"与"掉线"。服务端先推 <c>0/199</c> 再关连接,主线程第一次看到的常常是"连接断了"的标志与排在队里的 <c>0/199</c> 同时在:
+        /// 通道先处理断线标志、那条 <c>0/199</c> 要再收一次才读到,所以连接已断而还没读到踢线时再收一次,把断线之前就到了的 <c>0/199</c> 记成"被踢"。
+        /// 原因码 8 是保活连续超时(服务端 <c>TimerCheckConn</c>,台账 E-420):对玩家只是连接断了,不是被别处登录挤掉,仍按掉线提示;其它原因码按被踢。
+        /// </summary>
+        private ShellDisconnectCause SettleDisconnectCause(long nowMs)
+        {
+            if (_coordinator.IsLost && !_coordinator.IsKicked)
+            {
+                _coordinator.Poll(nowMs);
+            }
+            if (_coordinator.IsKicked && _coordinator.KickReasonCode != SessionLifecyclePayloads.HeartbeatTimeoutReason)
+            {
+                return ShellDisconnectCause.Kicked;
+            }
+            return ShellDisconnectCause.Lost;
         }
 
         /// <summary>系统菜单选择了"回选角":立即退订城镇通道,让外壳重连当前频道并取回新角色表。</summary>

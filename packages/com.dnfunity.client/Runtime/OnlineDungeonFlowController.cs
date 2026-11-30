@@ -324,6 +324,12 @@ namespace Dnf.Client
         private DungeonSelectNotice _transientNotice;
         private DungeonSelectNotice _activeRunNotice;
 
+        // M-08:"当前阶段不能放弃回城"是对哪个阶段说的。阶段一变(握手完了、结算选完、回了城镇)这句话就不成立,ActiveNotice 不再返回它
+        private OnlineDungeonFlowPhase _giveUpHintPhase;
+
+        // 最近一次 Poll 的时刻:RequestGiveUpDungeon 没有时间参数,瞬时提示的到期时刻从它起算(宿主每帧在流程轮询之前先轮询控制器,所以不会旧)
+        private long _lastPollMs;
+
         /// <summary>进副本结算就绪(且已完成 <c>LeaveExclusiveReceiveAsync</c> 恢复正常收发)后触发,供 <c>r18-settleui</c> 接手。</summary>
         public event Action<OnlineDungeonSettlementReady> SettlementStarted;
 
@@ -340,7 +346,10 @@ namespace Dnf.Client
         public int EnterExclusiveCount { get; private set; }
         public int LeaveExclusiveCount { get; private set; }
 
-        /// <summary>当前需要由宿主叠层渲染的进出副本提示(如 Loading 降级时的 Entering 提示、GivingUp 提示、返城后短暂提示)。</summary>
+        /// <summary>
+        /// 当前需要由宿主叠层渲染的进出副本提示(如 Loading 降级时的 Entering 提示、GivingUp 提示、返城后短暂提示)。
+        /// 进行中的提示压过瞬时提示;"当前阶段不能放弃回城"(<see cref="DungeonSelectNoticeKind.GiveUpUnavailable"/>)只在它出现时所处的阶段里返回。
+        /// </summary>
         public DungeonSelectNotice ActiveNotice
         {
             get
@@ -351,6 +360,10 @@ namespace Dnf.Client
                 }
                 if (_transientNotice != null && _transientNotice.Kind != DungeonSelectNoticeKind.None)
                 {
+                    if (_transientNotice.Kind == DungeonSelectNoticeKind.GiveUpUnavailable && _phase != _giveUpHintPhase)
+                    {
+                        return null;
+                    }
                     return _transientNotice;
                 }
                 return null;
@@ -415,6 +428,7 @@ namespace Dnf.Client
                 return;
             }
 
+            _lastPollMs = nowMs;
             if (_transientNotice != null && _transientNotice.ExpiresAtMs > 0 && nowMs >= _transientNotice.ExpiresAtMs)
             {
                 _transientNotice = null;
@@ -429,6 +443,7 @@ namespace Dnf.Client
                     break;
                 case OnlineDungeonFlowPhase.Entering:
                     PumpEntering(nowMs);
+                    ShowConnectingNoticeAfterSplash();
                     break;
                 case OnlineDungeonFlowPhase.InDungeon:
                     PumpInDungeon(nowMs);
@@ -465,7 +480,11 @@ namespace Dnf.Client
             }
         }
 
-        /// <summary>系统菜单"放弃回城"在联网副本里直接触发的入口(同 <see cref="GameFlow.OnlineGiveUpDungeon"/>)。</summary>
+        /// <summary>
+        /// 系统菜单"放弃回城"在联网副本里直接触发的入口(同 <see cref="GameFlow.OnlineGiveUpDungeon"/>)。
+        /// 只有 <see cref="OnlineDungeonFlowPhase.InDungeon"/> 才真放弃;其余阶段(进图握手、放弃中、放权、等结算、结算菜单)不动流程、
+        /// 不发命令、不换阶段,只挂一条"当前阶段不能放弃回城"的短提示(M-08,<see cref="DungeonSelectNoticeKind.GiveUpUnavailable"/>)。
+        /// </summary>
         public void RequestGiveUpDungeon()
         {
             if (_disposed)
@@ -474,11 +493,26 @@ namespace Dnf.Client
             }
             if (_phase != OnlineDungeonFlowPhase.InDungeon || _combatRunner == null)
             {
+                ShowGiveUpUnavailableHint();
                 return;
             }
             _combatRunner.PostGiveUp();
             _phase = OnlineDungeonFlowPhase.GivingUp;
             _activeRunNotice = new DungeonSelectNotice(DungeonSelectNoticeKind.GivingUp);
+        }
+
+        /// <summary>
+        /// "放弃回城"被阶段挡下时给玩家一句交代(只改提示,不碰流程)。没有联网副本在跑(空闲)时没有"阶段"可言,不提示;
+        /// 进行中的提示(请求进入、放弃中)照常压在上面,这条在它们之下,阶段一变就不再出现。
+        /// </summary>
+        private void ShowGiveUpUnavailableHint()
+        {
+            if (_phase == OnlineDungeonFlowPhase.Idle)
+            {
+                return;
+            }
+            SetTransientTownNotice(DungeonSelectNoticeKind.GiveUpUnavailable, _lastPollMs);
+            _giveUpHintPhase = _phase;
         }
 
         /// <summary>退出前中止正在跑的联网异步任务并有限等待收敛,防止无主异常或退出卡死。</summary>
@@ -574,15 +608,10 @@ namespace Dnf.Client
             if (status.Disabled)
             {
                 WriteLog(OnlineDungeonLog.Select("blocked", clampedDiff, maxDiff, status.Kind.ToString()));
-                if (_flow.Stage == GameStage.DungeonSelect && _flow.Select != null)
-                {
-                    _flow.Select.Busy = false;
-                    _flow.Select.Notice = new DungeonSelectNotice(DungeonSelectNoticeKind.None);
-                }
-                else
-                {
-                    _flow.FailOnlineDungeonStart(entry, clampedDiff, null, "select blocked " + status.Kind);
-                }
+                // 不分阶段一律走失败回退:重建选择屏(Outcome 清零、忙标志与提示清掉),停在原条目与夹紧后的难度上。
+                // 以前在选择屏上只就地清忙标志:Select.Outcome 仍是 Enter,GameFlow.PollSelect 每帧又把同一次确认交给这里,
+                // 选择屏上的上下键、难度键、Esc 都因"已经有结果"而不响应(整屏冻住),日志每帧刷一行 blocked
+                _flow.FailOnlineDungeonStart(entry, clampedDiff, null, "select blocked " + status.Kind);
                 return;
             }
 
@@ -665,6 +694,25 @@ namespace Dnf.Client
                 _combatTask = combatRunner.RunAsync(entryResult.StartMap, _options.NetLog, ct);
             }
             return entryResult;
+        }
+
+        /// <summary>
+        /// 进副本有整屏加载画面时:加载画面停够了(<see cref="SplashScreen.Finished"/>)、握手还没出结果(这一帧仍在进入阶段),
+        /// 叠一条"正在连接副本…"(M-03,慢握手时别让玩家对着静止的过场图干等;没有取消入口)。画面还在放的时候不叠——
+        /// 过场本身就是过渡(<c>A_dungeon_load_screen_replaces_the_entering_notice_instead_of_stacking_on_it</c> 保护的就是这一点)。
+        /// 握手有了结果之后这条提示随之作废:成功路径把 <c>_activeRunNotice</c> 清掉,失败路径用失败提示换掉它,收尾时 <see cref="ClearRunState"/> 清空。
+        /// </summary>
+        private void ShowConnectingNoticeAfterSplash()
+        {
+            if (_phase != OnlineDungeonFlowPhase.Entering || _activeRunNotice != null)
+            {
+                return;
+            }
+            SplashScreen splash = _flow.Splash;   // 只有 Loading 阶段才有(GameFlow.Switch 换到别的阶段时把它置空)
+            if (splash != null && splash.Finished)
+            {
+                _activeRunNotice = new DungeonSelectNotice(DungeonSelectNoticeKind.Connecting);
+            }
         }
 
         private void PumpEntering(long nowMs)

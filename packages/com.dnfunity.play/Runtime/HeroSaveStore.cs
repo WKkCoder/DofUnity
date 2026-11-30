@@ -48,7 +48,7 @@ namespace Dnf.Play
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                note = "读存档失败:" + e.Message;
+                note = "读存档失败:" + HostFailureText.Describe(e);
                 return null;
             }
             if (HeroSave.TryParse(text, out HeroSave save, out string error))
@@ -66,7 +66,7 @@ namespace Dnf.Play
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                note += "(复制失败:" + e.Message + ")";
+                note += "(复制失败:" + HostFailureText.Describe(e) + ")";
             }
             return null;
         }
@@ -108,7 +108,7 @@ namespace Dnf.Play
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                error = "写存档失败:" + e.Message;
+                error = "写存档失败:" + HostFailureText.Describe(e);
                 return false;
             }
         }
