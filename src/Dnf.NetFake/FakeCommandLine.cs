@@ -4,7 +4,8 @@ namespace Dnf.NetFake;
 
 /// <summary>
 /// <c>dnf-netfake</c> 命令行的解析结果(从 <c>Program</c> 里拆出来,好单测选项与环境变量的解析)。
-/// 解析规则与拆出之前一致;新增的只有 <c>--strict</c>、<c>--load-timeout-seconds</c>、<c>--keepalive-seconds</c> 与环境变量 <c>DNF_NETFAKE_STRICT=1</c>。
+/// 解析规则与拆出之前一致;新增的只有 <c>--strict</c>、<c>--load-timeout-seconds</c>、<c>--keepalive-seconds</c>、环境变量 <c>DNF_NETFAKE_STRICT=1</c>,
+/// 以及严格模式的两个故障旋钮 <c>--eplp-reject-code</c>、<c>--withhold-return-string</c>(没开严格模式时被接受但不生效,与两个时长选项一致)。
 /// </summary>
 public sealed class FakeCommandLine
 {
@@ -34,6 +35,12 @@ public sealed class FakeCommandLine
 
     /// <summary>严格模式的保活间隔(秒,1 到 86400,缺省 300)。</summary>
     public int KeepaliveSeconds { get; private set; } = 300;
+
+    /// <summary>严格模式的 1/75 专用拒绝码(<c>--eplp-reject-code</c>,1 到 255;没给为 null = 不拒绝)。</summary>
+    public byte? EplpRejectCode { get; private set; }
+
+    /// <summary>严格模式的"扣住回城串"旋钮(<c>--withhold-return-string</c>)。</summary>
+    public bool WithholdReturnString { get; private set; }
 
     /// <summary>是 <c>-h</c> 或 <c>--help</c>。</summary>
     public bool Help { get; private set; }
@@ -122,6 +129,16 @@ public sealed class FakeCommandLine
                         i++;
                         break;
                     }
+                case "--eplp-reject-code":
+                    {
+                        if (next == null || !int.TryParse(next, NumberStyles.None, CultureInfo.InvariantCulture, out int code) || code < 1 || code > 255) return false;
+                        cl.EplpRejectCode = (byte)code;
+                        i++;
+                        break;
+                    }
+                case "--withhold-return-string":
+                    cl.WithholdReturnString = true;
+                    break;
                 case "-h":
                 case "--help":
                     cl.Help = true;
@@ -153,6 +170,8 @@ public sealed class FakeCommandLine
             scenario.Strict.Enabled = true;
             scenario.Strict.LoadTimeout = TimeSpan.FromSeconds(LoadTimeoutSeconds);
             scenario.Strict.KeepaliveInterval = TimeSpan.FromSeconds(KeepaliveSeconds);
+            scenario.Strict.EplpRejectCode = EplpRejectCode;
+            scenario.Strict.WithholdReturnString = WithholdReturnString;
         }
         if (!scenario.Permissions.Exists(p => p.DungeonId == DungeonId))
         {

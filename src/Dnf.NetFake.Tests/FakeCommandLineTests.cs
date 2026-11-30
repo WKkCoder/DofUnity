@@ -132,6 +132,68 @@ public sealed class FakeCommandLineTests
     }
 
     [Fact]
+    public void The_two_fault_knobs_are_off_by_default()
+    {
+        FakeCommandLine cl = Parse(null, "--strict");
+
+        Assert.Null(cl.EplpRejectCode);
+        Assert.False(cl.WithholdReturnString);
+        FakeChannelScenario scenario = cl.ToScenario();
+        Assert.Null(scenario.Strict.EplpRejectCode);
+        Assert.False(scenario.Strict.WithholdReturnString);
+    }
+
+    [Fact]
+    public void The_two_fault_knobs_are_read_and_flow_into_the_strict_scenario()
+    {
+        FakeCommandLine cl = Parse(null, "--strict", "--eplp-reject-code", "133", "--withhold-return-string");
+
+        Assert.Equal((byte)133, cl.EplpRejectCode);
+        Assert.True(cl.WithholdReturnString);
+        FakeChannelScenario scenario = cl.ToScenario();
+        Assert.True(scenario.Strict.Enabled);
+        Assert.Equal((byte)133, scenario.Strict.EplpRejectCode);
+        Assert.True(scenario.Strict.WithholdReturnString);
+    }
+
+    [Fact]
+    public void The_fault_knobs_without_strict_are_accepted_but_not_applied()
+    {
+        FakeCommandLine cl = Parse(null, "--eplp-reject-code", "8", "--withhold-return-string");
+
+        Assert.False(cl.Strict);
+        FakeChannelScenario scenario = cl.ToScenario();
+        Assert.False(scenario.Strict.Enabled);
+        Assert.Null(scenario.Strict.EplpRejectCode);
+        Assert.False(scenario.Strict.WithholdReturnString);
+    }
+
+    [Fact]
+    public void The_reject_code_limits_are_accepted()
+    {
+        Assert.Equal((byte)1, Parse(null, "--eplp-reject-code", "1").EplpRejectCode);
+        Assert.Equal((byte)255, Parse(null, "--eplp-reject-code", "255").EplpRejectCode);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("256")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("1.5")]
+    [InlineData("")]
+    public void An_out_of_range_or_malformed_reject_code_is_rejected(string value)
+    {
+        AssertRejected(null, "--eplp-reject-code", value);
+    }
+
+    [Fact]
+    public void The_reject_code_option_missing_its_value_is_rejected()
+    {
+        AssertRejected(null, "--eplp-reject-code");
+    }
+
+    [Fact]
     public void The_existing_options_still_parse_as_before()
     {
         FakeCommandLine cl = Parse(null,

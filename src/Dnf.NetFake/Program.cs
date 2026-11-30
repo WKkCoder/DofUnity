@@ -38,7 +38,10 @@ internal static class Program
         if (commandLine.Strict)
         {
             // 先于就绪行与就绪文件:连接进来之后的严格日志行不会排到这一行前面
-            Console.WriteLine("DNF_NETFAKE strict on load_timeout_s=" + commandLine.LoadTimeoutSeconds + " keepalive_s=" + commandLine.KeepaliveSeconds);
+            // 两个故障旋钮没给就不出现:默认的严格模式启动行字节不变
+            string knobs = (commandLine.EplpRejectCode.HasValue ? " eplp_reject_code=" + commandLine.EplpRejectCode.Value : string.Empty)
+                + (commandLine.WithholdReturnString ? " withhold_return_string=on" : string.Empty);
+            Console.WriteLine("DNF_NETFAKE strict on load_timeout_s=" + commandLine.LoadTimeoutSeconds + " keepalive_s=" + commandLine.KeepaliveSeconds + knobs);
         }
 
         string readyText =
@@ -67,7 +70,7 @@ internal static class Program
 
     private static int Usage()
     {
-        Console.WriteLine("用法: dnf-netfake [--ready-file <路径>] [--write-dev-root <目录>] [--fault none|auth_fail|select_refused|mid_disconnect|settle_incomplete|malformed_reply] [--return-signal area|noti2] [--rooms 1..8] [--monsters 1..16] [--dungeon-id <u16>] [--channel-name <名>] [--strict] [--load-timeout-seconds <1..86400>] [--keepalive-seconds <1..86400>]  (严格模式也可用环境变量 DNF_NETFAKE_STRICT=1 打开)");
+        Console.WriteLine("用法: dnf-netfake [--ready-file <路径>] [--write-dev-root <目录>] [--fault none|auth_fail|select_refused|mid_disconnect|settle_incomplete|malformed_reply] [--return-signal area|noti2] [--rooms 1..8] [--monsters 1..16] [--dungeon-id <u16>] [--channel-name <名>] [--strict] [--load-timeout-seconds <1..86400>] [--keepalive-seconds <1..86400>] [--eplp-reject-code <1..255>] [--withhold-return-string]  (严格模式也可用环境变量 DNF_NETFAKE_STRICT=1 打开;--eplp-reject-code 让结算菜单命令 1/75 被拒、回 3 字节失败应答 [0, 码, 命令],--withhold-return-string 让回城命令(1/45、执行类 1/75)被受理但不推回城通知;这两个只在严格模式生效)");
         return 64;
     }
 }
