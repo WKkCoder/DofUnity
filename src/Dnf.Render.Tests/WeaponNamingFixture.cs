@@ -54,9 +54,16 @@ internal sealed class WeaponNamingFixture : IDisposable
     // 换装部件:层名 coat_a → 换装目录下 coat/ 里的 pt_coat0105a.img
     public static readonly Equ Coat = new("avatar/coat/coat.equ", "[coat avatar]", 1, 5, (500, "coat_a"));
 
+    // 换装部件,层名恰好以 at_ 开头:不是武器,at_ 不是要取掉的前缀,"at" 就是部件名(换装目录下 at/ 里的 pt_at0105coat_a.img)
+    public static readonly Equ AtNamedPart = new("avatar/coat/atcoat.equ", "[coat avatar]", 1, 5, (500, "at_coat_a"));
+
+    // 武器,层名以 at 开头但后面不是下划线:不是 AT 职业的前缀,整个名字都是种类(atstaff0010b.img)
+    public static readonly Equ AtWithoutUnderscoreWeapon = new("weapon/staff/atstaff.equ", "[weapon]", 0, 10, (100, "atstaffb"));
+
     public static readonly IReadOnlyList<Equ> AllEqu = new[]
     {
         PlainWeapon, PrefixedWeapon, BothWeapon, AtPrefixedWeapon, AtPlainWeapon, MissingWeapon, DigitWeapon, OddWeapon, Coat,
+        AtNamedPart, AtWithoutUnderscoreWeapon,
     };
 
     /// <summary>放进图包的图片路径。</summary>
@@ -68,6 +75,7 @@ internal sealed class WeaponNamingFixture : IDisposable
         Staff("pt_staff0006b.img"), Staff("pt_staff0006c.img"),
         Staff("staff0007c.img"),
         Staff("pt_staff0009b1.img"),
+        Staff("atstaff0010b.img"),
         AvatarImageRoot + "/skin/pt_body0000.img",
         AvatarImageRoot + "/coat/pt_coat0105a.img",
     };

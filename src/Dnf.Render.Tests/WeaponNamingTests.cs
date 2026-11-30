@@ -108,6 +108,26 @@ public class WeaponNamingTests
     }
 
     [Fact]
+    public void AnAvatarPartLayerThatStartsWithAtIsStillAPartPathAndNotAWeaponLayer()
+    {
+        using var fx = new WeaponNamingFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+
+        // at_ 只对武器层名取掉;换装部件的层名 at_coat_a 是"部件 at、后缀 coat_a",照旧按换装部件的路径规则算(A×100+B = 105)
+        Assert.Equal(new[] { WeaponNamingFixture.AvatarImageRoot + "/at/pt_at0105coat_a.img" }, Paths(assets, Class(assets), WeaponNamingFixture.AtNamedPart));
+    }
+
+    [Fact]
+    public void AWeaponLayerThatStartsWithAtButHasNoUnderscoreKeepsItsWholeName()
+    {
+        using var fx = new WeaponNamingFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+
+        // 只有"at_"才是 AT 职业的前缀;"atstaff"整个都是种类名
+        Assert.Equal(new[] { Staff("atstaff0010b.img") }, Paths(assets, Class(assets), WeaponNamingFixture.AtWithoutUnderscoreWeapon));
+    }
+
+    [Fact]
     public void AnUnderscoreInANonAtWeaponLayerNameStillMeansAnAvatarPartPath()
     {
         using var fx = new WeaponNamingFixture();
