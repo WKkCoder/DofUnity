@@ -559,6 +559,50 @@ namespace Dnf.Render
         public double MoveAnimationRate { get; set; } = DefaultMoveAnimationRate;
         public double AttackAnimationRate { get; set; } = DefaultAttackAnimationRate;
 
+        private HoldFramePolicy _holdFramePolicy;
+
+        /// <summary>
+        /// 攻击动画里"定住帧"的放行策略(神枪手线 G-1;缺省 null = 老行为:延时多长就停多长,剑魂与离线路径的时间轴一字不变)。
+        /// 非空时,三类攻击动画(普攻各段、奔跑攻击、空中攻击)里延时不短于策略阈值的帧改按策略的放行毫秒数算:枪手的普攻动画最后一帧写着约 10 秒的停留
+        /// (占位,由游戏逻辑决定何时放行),不换的话一击要锁住主角 10 秒多。换的是这几条时间轴本身,所以一击的时长、取帧与攻击框所在的帧都跟着变。
+        /// 受击、倒地与跳跃阶段本来就按 <see cref="HoldDelayMs"/> 识别停留帧并由逻辑放行,不受影响。可以随时换回 null。放行毫秒数是占位(见 <see cref="Dnf.Render.HoldFramePolicy"/>)。
+        /// </summary>
+        public HoldFramePolicy HoldFramePolicy
+        {
+            get { return _holdFramePolicy; }
+            set
+            {
+                if (ReferenceEquals(_holdFramePolicy, value))
+                {
+                    return;
+                }
+                _holdFramePolicy = value;
+                RebuildAttackTimelines();
+            }
+        }
+
+        /// <summary>按当前的定住帧策略重建三类攻击动画的时间轴(策略为 null 就是不带策略的原时间轴);还没载入的动作不动。</summary>
+        private void RebuildAttackTimelines()
+        {
+            for (int i = 0; i < _attacks.Length; i++)
+            {
+                _attackTimelines[i] = TimelineUnderPolicy(_attacks[i]);
+            }
+            if (_dashAttack != null)
+            {
+                _dashAttackTimeline = TimelineUnderPolicy(_dashAttack);
+            }
+            if (_jumpAttack != null)
+            {
+                _jumpAttackTimeline = TimelineUnderPolicy(_jumpAttack);
+            }
+        }
+
+        private AniTimeline TimelineUnderPolicy(AniFile ani)
+        {
+            return _holdFramePolicy == null ? new AniTimeline(ani) : new AniTimeline(ani, _holdFramePolicy.ThresholdMs, _holdFramePolicy.ReleaseMs);
+        }
+
         /// <summary>离地高度(像素;0 在地面上)。画面上的位置往上抬这么多,深度排序仍按 <see cref="Y"/>。</summary>
         public double Z { get; private set; }
 
@@ -2375,6 +2419,10 @@ namespace Dnf.Render
             {
                 _attackTimelines[i] = new AniTimeline(_attacks[i]);
             }
+            if (_holdFramePolicy != null)
+            {
+                RebuildAttackTimelines();     // 先设了定住帧策略、后载入动作:新载入的时间轴也按策略算(G-1)
+            }
         }
 
         /// <summary>读 .chr 的 [dash motion] 与 [dashattack motion](相对角色脚本所在目录)。缺哪个,对应的操作就不生效。</summary>
@@ -2383,6 +2431,10 @@ namespace Dnf.Render
             ScriptLine[] doc = ReadChr(assets, chrPath);
             LoadMotion(assets, chrPath, doc, "[dash motion]", out _dash, out _dashPath, out _dashTimeline);
             LoadMotion(assets, chrPath, doc, "[dashattack motion]", out _dashAttack, out _dashAttackPath, out _dashAttackTimeline);
+            if (_holdFramePolicy != null)
+            {
+                RebuildAttackTimelines();     // 同 LoadAttackMotions(G-1)
+            }
         }
 
         /// <summary>
@@ -2682,6 +2734,10 @@ namespace Dnf.Render
                         break;
                     }
                 }
+            }
+            if (_holdFramePolicy != null)
+            {
+                RebuildAttackTimelines();     // 同 LoadAttackMotions(G-1)
             }
         }
 

@@ -80,6 +80,44 @@ namespace Dnf.Render
             Loops = ani.Loops;
         }
 
+        /// <summary>
+        /// 与 <see cref="AniTimeline(AniFile)"/> 相同,只是延时不短于 <paramref name="holdThresholdMs"/> 的帧("定住帧")一律按 <paramref name="holdReleaseMs"/> 毫秒算(神枪手线 G-1,见 <see cref="HoldFramePolicy"/>)。
+        /// 枪手的普攻动画最后一帧写着约 10 秒的停留(占位,由游戏逻辑决定何时放行),不换的话一击的时长就是 10 秒多;换了之后总时长、取帧与攻击框所在的帧都跟着这个时间轴走。
+        /// 延时没写或不是正数的帧时长仍是 0。
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">阈值不是正数,或放行毫秒数为负。</exception>
+        public AniTimeline(AniFile ani, int holdThresholdMs, int holdReleaseMs)
+        {
+            if (ani == null)
+            {
+                throw new ArgumentNullException(nameof(ani));
+            }
+            if (holdThresholdMs <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(holdThresholdMs), holdThresholdMs, "定住帧的阈值必须是正数");
+            }
+            if (holdReleaseMs < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(holdReleaseMs), holdReleaseMs, "定住帧的放行毫秒数不得为负");
+            }
+            _ani = ani;
+            FrameCount = ani.Frames.Length;
+            _starts = new long[FrameCount];
+            _ends = new long[FrameCount];
+            long t = 0;
+            for (int i = 0; i < FrameCount; i++)
+            {
+                _starts[i] = t;
+                if (ani.Frames[i].TryGetDelayMs(out int ms) && ms > 0)
+                {
+                    t += ms >= holdThresholdMs ? holdReleaseMs : ms;
+                }
+                _ends[i] = t;
+            }
+            TotalMilliseconds = t;
+            Loops = ani.Loops;
+        }
+
         /// <summary>第 <paramref name="frame"/> 帧自己的时长(毫秒);帧号越界或没有时长属性为 0。</summary>
         public long FrameLengthMs(int frame)
         {
