@@ -124,6 +124,8 @@ namespace Dnf.Client
                 {
                     CreateAvatars();
                 }
+                // I-6:这一局副本战斗按职业档案打(与 JobCombatForRun / 建房同一个判断)时,状态条把"副本战斗暂按鬼剑士"改说"副本战斗为近战占位";只影响文案
+                _onlineTown.Profile.ApplyJobCombatState(JobCombatGate.Select(_jobCombat, progress.OnlineJob) != JobCombatGate.None);
             }
             return progress;
         }

@@ -77,6 +77,20 @@ namespace Dnf.Play
             return hasFonts ? "外观按职业显示，副本战斗与技能暂按鬼剑士" : "JOB LOOK / SWORDMAN COMBAT";
         }
 
+        /// <summary>
+        /// <see cref="LookByJobPrefix(bool, bool)"/> 再加一个条件(I-6):<paramref name="jobCombat"/> 为真(<see cref="OnlineHeroProfile.JobCombat"/>,这一局副本战斗按职业档案打)
+        /// 且技能树已落下(<paramref name="skillsSynced"/>)时,城镇与副本底栏画的都是这个职业自己的技能,副本战斗是近战占位(不再是鬼剑士的):
+        /// "外观与城镇技能栏按职业显示,副本战斗为近战占位"(无字体 "JOB LOOK AND SKILLS / MELEE PLACEHOLDER COMBAT");其余组合与两个参数的形式一个字不差。
+        /// </summary>
+        public static string LookByJobPrefix(bool hasFonts, bool skillsSynced, bool jobCombat)
+        {
+            if (skillsSynced && jobCombat)
+            {
+                return hasFonts ? "外观与城镇技能栏按职业显示，副本战斗为近战占位" : "JOB LOOK AND SKILLS / MELEE PLACEHOLDER COMBAT";
+            }
+            return LookByJobPrefix(hasFonts, skillsSynced);
+        }
+
         /// <summary><see cref="OnlineHeroProfile.JobFallbackMessage"/> 在 <see cref="OnlineHeroProfile.LookByJob"/> 时的整句(技能树还没落下的说法)。</summary>
         public static string LookByJobMessage(bool hasFonts)
         {
@@ -95,6 +109,16 @@ namespace Dnf.Play
                 : "JOB LOOK SHOWN; DUNGEON COMBAT AND SKILLS AS SWORDMAN FOR NOW";
         }
 
+        /// <summary><see cref="LookByJobMessage(bool, bool)"/> 再加 <paramref name="jobCombat"/>(含义同 <see cref="LookByJobPrefix(bool, bool, bool)"/>):技能树已落下且按职业档案战斗时改说近战占位,其余组合不变。</summary>
+        public static string LookByJobMessage(bool hasFonts, bool skillsSynced, bool jobCombat)
+        {
+            if (skillsSynced && jobCombat)
+            {
+                return hasFonts ? LookByJobPrefix(true, true, true) : "JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT IS A MELEE PLACEHOLDER";
+            }
+            return LookByJobMessage(hasFonts, skillsSynced);
+        }
+
         /// <summary>返回明确的未同步/职业退回说明文本。</summary>
         public static string StatusBadgeText(OnlineHeroProfile profile, bool hasFonts)
         {
@@ -104,6 +128,7 @@ namespace Dnf.Play
             bool eqSynced = profile != null && profile.EquipsSynced;
             bool goldSynced = profile != null && profile.GoldSynced;
             bool skillsSynced = profile != null && profile.SkillsSynced;
+            bool jobCombat = profile != null && profile.JobCombat;
 
             if (!invSynced && !eqSynced && !goldSynced)
             {
@@ -111,7 +136,7 @@ namespace Dnf.Play
                 {
                     if (lookByJob)
                     {
-                        return LookByJobPrefix(hasFonts, skillsSynced) + (hasFonts ? " · 道具/装备/金币未同步" : " / ITEMS EQUIPS GOLD UNSYNCED");
+                        return LookByJobPrefix(hasFonts, skillsSynced, jobCombat) + (hasFonts ? " · 道具/装备/金币未同步" : " / ITEMS EQUIPS GOLD UNSYNCED");
                     }
                     return hasFonts
                         ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示 · 道具/装备/金币未同步"
@@ -125,7 +150,7 @@ namespace Dnf.Play
             if (hasFonts)
             {
                 string prefix = lookByJob
-                    ? LookByJobPrefix(true, skillsSynced)
+                    ? LookByJobPrefix(true, skillsSynced, jobCombat)
                     : jobFallback
                         ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示"
                         : "联机城镇";
@@ -140,7 +165,7 @@ namespace Dnf.Play
             }
             else
             {
-                string prefix = lookByJob ? LookByJobPrefix(false, skillsSynced) : jobFallback ? "SWORDMAN FALLBACK" : "ONLINE TOWN";
+                string prefix = lookByJob ? LookByJobPrefix(false, skillsSynced, jobCombat) : jobFallback ? "SWORDMAN FALLBACK" : "ONLINE TOWN";
                 var parts = new List<string>(4);
                 if (!invSynced) parts.Add("ITEMS");
                 if (!eqSynced) parts.Add("EQUIPS");
