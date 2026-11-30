@@ -14,15 +14,27 @@ namespace Dnf.Client.Tests;
 /// 一份合成的 PVF 资源(I-2 数据流测试用):职业 0 有主动技能 201 到 204(203 最高 5 级,其余 10 级)与被动 211(最高 5 级)、212(最高 3 级),
 /// 职业 2 有主动技能 231 到 233(233 最高 6 级)与被动 241(最高 5 级)。技能号全是编的(≤ 255,能进技能下行包的 u8),与原版无关。
 /// 角色列表里只有职业 0 的角色脚本(与 <see cref="OnlineItemSyncAdapterTests.SyntheticBindAssets"/> 一样),所以职业 2 的主角能建技能视图,但底栏没有他的角色脚本(底栏测试在 Play 层)。
+/// 也可以传自己的目录(<c>(职业号, 目录名, 技能们)</c>,技能是 <c>(技能号, 是否主动, 最高级)</c>),真服形状测试用它造四十多个技能的目录。
 /// </summary>
 internal sealed class SyntheticSkillAssets : IDisposable
 {
+    private static readonly (int Job, string Folder, (int Id, bool Active, int Max)[] Skills)[] DefaultCatalogs =
+    {
+        (0, "swordman", new[] { (201, true, 10), (202, true, 10), (203, true, 5), (204, true, 10), (211, false, 5), (212, false, 3) }),
+        (2, "gunner", new[] { (231, true, 10), (232, true, 10), (233, true, 6), (241, false, 5) }),
+    };
+
     private readonly string _root;
     private readonly List<string> _strings = new List<string>();
     private readonly Dictionary<string, int> _index = new Dictionary<string, int>(StringComparer.Ordinal);
     private readonly List<TestData.PvfFileSpec> _files = new List<TestData.PvfFileSpec>();
 
     public SyntheticSkillAssets(bool skillLists = true)
+        : this(skillLists ? DefaultCatalogs : null)
+    {
+    }
+
+    public SyntheticSkillAssets(IReadOnlyList<(int Job, string Folder, (int Id, bool Active, int Max)[] Skills)> catalogs)
     {
         _root = Path.Combine(Path.GetTempPath(), "dnf-clientskills-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(_root, "ImagePacks2"));
@@ -39,23 +51,23 @@ internal sealed class SyntheticSkillAssets : IDisposable
         AddTokens("character/swordman/test.chr",
             ((byte)TokenType.Tag, Intern("[job]")),
             ((byte)TokenType.String, Intern("[swordman]")));
-        if (skillLists)
+        if (catalogs != null && catalogs.Count > 0)
         {
-            AddTokens(GameData.SkillListPath,
-                ((byte)TokenType.Int, 0), ((byte)TokenType.String, Intern("swordman.lst")),
-                ((byte)TokenType.Int, 2), ((byte)TokenType.String, Intern("gunner.lst")));
-            AddSkillList("skill/swordman.lst", "swordman", new[] { 201, 202, 203, 204, 211, 212 });
-            AddSkillList("skill/gunner.lst", "gunner", new[] { 231, 232, 233, 241 });
-            AddSkill("skill/swordman/s201.skl", true, 10);
-            AddSkill("skill/swordman/s202.skl", true, 10);
-            AddSkill("skill/swordman/s203.skl", true, 5);
-            AddSkill("skill/swordman/s204.skl", true, 10);
-            AddSkill("skill/swordman/s211.skl", false, 5);
-            AddSkill("skill/swordman/s212.skl", false, 3);
-            AddSkill("skill/gunner/s231.skl", true, 10);
-            AddSkill("skill/gunner/s232.skl", true, 10);
-            AddSkill("skill/gunner/s233.skl", true, 6);
-            AddSkill("skill/gunner/s241.skl", false, 5);
+            var master = new List<(byte Type, int Value)>();
+            foreach (var catalog in catalogs)
+            {
+                master.Add(((byte)TokenType.Int, catalog.Job));
+                master.Add(((byte)TokenType.String, Intern(catalog.Folder + ".lst")));
+            }
+            AddTokens(GameData.SkillListPath, master.ToArray());
+            foreach (var catalog in catalogs)
+            {
+                AddSkillList("skill/" + catalog.Folder + ".lst", catalog.Folder, catalog.Skills.Select(skill => skill.Id).ToArray());
+                foreach (var skill in catalog.Skills)
+                {
+                    AddSkill("skill/" + catalog.Folder + "/s" + skill.Id + ".skl", skill.Active, skill.Max);
+                }
+            }
         }
 
         byte[][] rawStrings = _strings.Select(s => Encoding.Latin1.GetBytes(s)).ToArray();
@@ -139,7 +151,7 @@ public sealed class OnlineSkillFlowTests
         SynthSkillWire.Entry(0, 231, 4), SynthSkillWire.Entry(1, 232, 1), SynthSkillWire.Entry(5, 233, 6),
         SynthSkillWire.Entry(100, 241, 2));
 
-    private static TownHostRig Rig(SkillSyncSnapshot skills, int slot = 0)
+    internal static TownHostRig Rig(SkillSyncSnapshot skills, int slot = 0)
     {
         var rig = new TownHostRig(_ =>
             new OnlineSelectReport(true, false, null, OnlineTownHostTests.SelectPayload(1203, 1), null, null, null, skills));
@@ -147,10 +159,10 @@ public sealed class OnlineSkillFlowTests
         return rig;
     }
 
-    private static OnlineTownController Controller(TownHostRig rig) =>
+    internal static OnlineTownController Controller(TownHostRig rig) =>
         OnlineTownController.Create(rig.Host, OnlineTownHostTests.BuildAtlas(), log: rig.Log);
 
-    private static string[] SkillLines(TownHostRig rig) => rig.TownLines().Where(l => l.Contains(" event=skills")).ToArray();
+    internal static string[] SkillLines(TownHostRig rig) => rig.TownLines().Where(l => l.Contains(" event=skills")).ToArray();
 
     private static OnlineSelectCharacterResult SelectResultWithSkills(
         bool entered, bool mayTryAnotherSlot, int slot, SelectCharacterResult selectCharacter, SkillSyncSnapshot skillSync)
