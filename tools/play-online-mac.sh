@@ -13,7 +13,7 @@
 #   tools/play-online-mac.sh --shots         开窗口内截图:游戏里按 F10 或 Ctrl+Shift+O(Mac 功能键要加 Fn)把整个窗口存成 PNG,目录 out/playtest/shots-<时间戳>/
 #   tools/play-online-mac.sh --shots-auto    在 --shots 之外,每出现新阶段约 0.5 秒后自动截一张(一次运行最多 300 张,其中自动的最多 100 张)
 #   tools/play-online-mac.sh --no-serverui   选服务器与选频道改用占位自动通过
-#   tools/play-online-mac.sh --hud           打开游戏内左上角的调试文字(默认关闭:联网下它是离线演示的键位说明;窗口里按 F1 随时开关)
+#   tools/play-online-mac.sh --hud           打开游戏内左上角的调试文字(主角坐标、战斗与音频计数、键位提示;联网下默认关闭,窗口里按 F1 随时开关)
 #   tools/play-online-mac.sh --app <路径>    用另一份 .app(例如拷出来的快照,重新构建时不会覆盖它)
 #   tools/play-online-mac.sh --log <文件>    日志文件(默认 out/playtest/ 下按时间命名)
 #   tools/play-online-mac.sh --netroot <目录> --netport <端口> --dirport <端口>
