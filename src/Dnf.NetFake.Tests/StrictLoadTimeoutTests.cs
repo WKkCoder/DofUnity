@@ -205,6 +205,32 @@ public sealed class StrictLoadTimeoutTests
     }
 
     [Fact]
+    public async Task Giving_up_cancels_the_timer_itself_and_leaves_no_dead_callback_behind()
+    {
+        using var rig = new StrictRig();
+        FakeProtocolClient client = await rig.DungeonAsync();
+        Assert.Equal(2, rig.Clock.PendingCount);   // 装载超时 + 保活
+
+        await client.SendAndWaitAsync(45, null, 5);
+
+        Assert.Equal(1, rig.Clock.PendingCount);   // 只剩保活:装载超时被撤掉了,不是留着一个到点才发现"副本已不在"的空回调
+    }
+
+    [Fact]
+    public async Task Returning_to_town_from_the_settlement_menu_cancels_the_timer_itself()
+    {
+        using var rig = new StrictRig(StrictRig.Corridor(1));
+        FakeProtocolClient client = await rig.DungeonAsync();
+        await rig.KillAllAsync(client, new[] { 9100, 9101 }, clearNoticeAtEnd: true);
+        await client.SendAndWaitAsync(49, OnlineCombatPayloads.BuildSettlement(), 2);
+        Assert.Equal(2, rig.Clock.PendingCount);   // 装载超时 + 保活
+
+        await client.SendAndWaitAsync(75, new byte[] { 1, 2 }, 3);
+
+        Assert.Equal(1, rig.Clock.PendingCount);   // 只剩保活
+    }
+
+    [Fact]
     public async Task A_kicked_user_can_enter_the_dungeon_again_and_gets_a_fresh_timer()
     {
         using var rig = new StrictRig();
