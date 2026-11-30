@@ -11,7 +11,7 @@ namespace Dnf.Net.Tests;
 /// </summary>
 public sealed class SkillSyncParserTests
 {
-    /// <summary>读不通的 0/19:只有一个字节。</summary>
+    /// <summary>读不通的 0/19:只有一个字节(载荷原样进帧,不补零,所以确实读不通)。</summary>
     private static DecodedFrame Broken()
     {
         return Noti19Raw(new byte[] { 0x3c });

@@ -162,6 +162,15 @@ namespace Dnf.Net.Session
             GameClientSession session, IDisposable connection, int framesSeen, int secondLayerMismatches,
             TownEntrySnapshot snapshot, DungeonPermissionSnapshot dungeonPermissions,
             SelectCharacterResult selectCharacter, ItemSyncSnapshot itemSync)
+            : this(stage, failure, loginFailureCode, slot, session, connection, framesSeen, secondLayerMismatches,
+                snapshot, dungeonPermissions, selectCharacter, itemSync, null)
+        {
+        }
+
+        internal OnlineEntryResult(OnlineStage stage, OnlineFailure failure, byte? loginFailureCode, int slot,
+            GameClientSession session, IDisposable connection, int framesSeen, int secondLayerMismatches,
+            TownEntrySnapshot snapshot, DungeonPermissionSnapshot dungeonPermissions,
+            SelectCharacterResult selectCharacter, ItemSyncSnapshot itemSync, SkillSyncSnapshot skillSync)
         {
             Stage = stage;
             Failure = failure;
@@ -175,6 +184,7 @@ namespace Dnf.Net.Session
             DungeonPermissions = dungeonPermissions;
             SelectCharacter = selectCharacter;
             ItemSync = itemSync;
+            SkillSync = skillSync;
         }
 
         /// <summary>停在的阶段(成功为 <see cref="OnlineStage.Done"/>)。</summary>
@@ -203,15 +213,15 @@ namespace Dnf.Net.Session
 
         /// <summary>
         /// 进城回程明文帧的只读快照(没进城为 null;进城后永不为 null,字段缺口见 <see cref="TownEntrySnapshot"/>)。
-        /// 喂给解析器的帧是城镇阶段收到的全部帧,各一遍:登录回包窗口、登录后拉角色列表的窗口(应答若被封进信封,会话层拆开后的内层帧也在其中)、
-        /// 选角窗口、尾窗口;进副本阶段的帧不在其中。
+        /// 喂给解析器的帧是进城时收到的这几个窗口里的帧,各一遍:登录回包窗口(最多 8 帧)、登录后拉角色列表的窗口(最多 12 帧;应答若被封进信封,会话层拆开后的内层帧也在其中)、
+        /// 进城那一槽的选角窗口(最多 64 帧)、紧随其后的尾窗口。没进城的槽(先试了别的槽被拒)的选角窗口、尾窗口之后才到的帧、进副本阶段的帧都不在其中。
         /// 只是附加信息:不影响阶段与失败判定。
         /// </summary>
         public TownEntrySnapshot Snapshot { get; }
 
         /// <summary>
         /// 进城回程里副本许可通知(类 0、包号 5)合并出的许可档位表(没进城、或进城窗口里一个 (0,5) 帧也没有为 null;含义与"没有条目"的区别见 <see cref="DungeonPermissionSnapshot"/>)。
-        /// 喂给合并的帧与 <see cref="Snapshot"/> 是同一批(城镇阶段收到的全部帧,各一遍;应答被封进信封的,会话层拆开后的内层帧在其中),进副本阶段的帧不在其中。
+        /// 喂给合并的帧与 <see cref="Snapshot"/> 是同一批(窗口范围见 <see cref="Snapshot"/>,各一遍;应答被封进信封的,会话层拆开后的内层帧在其中),进副本阶段的帧不在其中。
         /// 只是附加信息:不影响阶段与失败判定;入口(<see cref="OnlineDungeonEntry"/>)目前不看它,要不要据此把关由后续线决定。
         /// </summary>
         public DungeonPermissionSnapshot DungeonPermissions { get; }
@@ -226,12 +236,22 @@ namespace Dnf.Net.Session
 
         /// <summary>
         /// 进城回程里物品下行包归约出的只读快照(没进城为 null;进城后永不为 null,没有任何物品帧时为空快照)。
-        /// 喂给解析器的帧与 <see cref="Snapshot"/> 是同一批(城镇阶段收到的全部帧,各一遍),进副本阶段的帧不在其中。
+        /// 喂给解析器的帧与 <see cref="Snapshot"/> 是同一批(窗口范围见 <see cref="Snapshot"/>,各一遍),进副本阶段的帧不在其中。
         /// 解析时不传物品类型回调(<see cref="IItemKindResolver"/> 为 null):宠物栏与身上装备增量里需要判定的条目会计入
         /// <see cref="ItemSyncSnapshot.FramesKindUnresolved"/>,这是探测阶段的预期行为,不是错误。
         /// 只是附加信息:不影响阶段与失败判定。
         /// </summary>
         public ItemSyncSnapshot ItemSync { get; }
+
+        /// <summary>
+        /// 进城回程里技能下行包(类 0、包号 19)的只读快照(没进城、或用不带这个参数的旧构造器造出来的结果为 null;进城后永不为 null)。
+        /// 这批帧里一个 0/19 也没有时是 <see cref="SkillSyncOutcome.NotReceived"/> 的空快照,收到了但读不通时是 <see cref="SkillSyncOutcome.ParseFailed"/>,
+        /// 两者用 <see cref="SkillSyncSnapshot.Outcome"/> 区分;同一批帧里最后一个读通的 0/19 为准。
+        /// 喂给解析器的帧与 <see cref="Snapshot"/>、<see cref="ItemSync"/> 是同一批(窗口范围见 <see cref="Snapshot"/>:登录窗口、角色列表窗口、进城那一槽的选角窗口、尾窗口),
+        /// 没进城的槽的窗口帧、尾窗口之后才到的帧与进副本阶段的帧不在其中。
+        /// 只是附加信息:不影响阶段与失败判定。
+        /// </summary>
+        public SkillSyncSnapshot SkillSync { get; }
 
         /// <summary>关闭连接与会话。</summary>
         public void Dispose()
@@ -385,8 +405,10 @@ namespace Dnf.Net.Session
             // 不传物品类型回调(kindResolver 为 null):宠物栏与身上装备增量里需要类型判定的条目会计入 FramesKindUnresolved,这是探测阶段的预期行为;
             // 空列表或没有物品帧时产生空的 ItemSyncSnapshot(Fail 路径传 null)。
             ItemSyncSnapshot itemSync = ItemSyncParser.Parse(entryFrames, kindResolver: null);
+            // 技能下行包(0/19)与物品包同一批帧;没有 0/19 时是 NotReceived 的空快照,不是 null(Fail 路径才是 null)。
+            SkillSyncSnapshot skillSync = SkillSyncParser.Parse(entryFrames);
             return new OnlineTownSelection(new OnlineEntryResult(OnlineStage.Done, OnlineFailure.None, null, slot,
-                session, connection, session.Events.Count, session.SecondLayerMismatches, snapshot, permissions, selectResult, itemSync), false);
+                session, connection, session.Events.Count, session.SecondLayerMismatches, snapshot, permissions, selectResult, itemSync, skillSync), false);
         }
 
         /// <summary>本机出口地址按小端 u32 取(登录请求里要带);不是 IPv4 或取不到就是 0。</summary>

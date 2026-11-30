@@ -166,6 +166,9 @@ namespace Dnf.Net.Session
         public TownEntrySnapshot Snapshot => EntryResult.Snapshot;
         public DungeonPermissionSnapshot DungeonPermissions => EntryResult.DungeonPermissions;
         public ItemSyncSnapshot ItemSync => EntryResult?.ItemSync;
+
+        /// <summary>进城那一槽的技能下行包(0/19)快照;没进城为 null,口径见 <see cref="OnlineEntryResult.SkillSync"/>。</summary>
+        public SkillSyncSnapshot SkillSync => EntryResult?.SkillSync;
         internal OnlineEntryResult EntryResult { get; }
     }
 
@@ -757,7 +760,7 @@ namespace Dnf.Net.Session
             OnlineEntryResult result = new OnlineEntryResult(outcome.Stage, outcome.Failure, outcome.LoginFailureCode,
                 outcome.Slot, outcome.Entered ? link?.Session : null, link?.Connection, outcome.FramesSeen,
                 outcome.SecondLayerMismatches, outcome.Snapshot, outcome.DungeonPermissions, outcome.SelectCharacter,
-                outcome.ItemSync);
+                outcome.ItemSync, outcome.SkillSync);
             _detached = true;
             _restoreHeartbeatOnLeave = false;
             _currentLinkAuthenticated = false;

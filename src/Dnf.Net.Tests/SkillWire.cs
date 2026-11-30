@@ -60,6 +60,15 @@ internal static class SkillWire
         return Body(Block(60, entries), Block(60, entries));
     }
 
+    /// <summary>
+    /// 一个怎么补零都读不通的正文:PvE 块声明 255 个条目,后面一个条目也没有(补零最多十几个字节,放不下 255 个条目)。
+    /// 走会话加密的帧载荷会被补零到块长,所以别用"只有一两个字节"的载荷当读不通的样本:补零之后它可能恰好是个合法的空包。
+    /// </summary>
+    public static byte[] BrokenBody()
+    {
+        return new NoticePayloadBuilder().U16(5).U8(255).ToArray();
+    }
+
     /// <summary>在正文后追加 4 字节包尾(合成的非零值,解析器不核对)。</summary>
     public static byte[] WithTail(byte[] body)
     {
