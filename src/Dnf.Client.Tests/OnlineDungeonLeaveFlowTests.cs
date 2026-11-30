@@ -285,6 +285,45 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
     }
 
+    [Fact]
+    public void A_leave_only_run_whose_1_45_send_blows_up_is_not_started_again_so_the_1_45_is_attempted_once_and_the_leave_ends_unconfirmed()
+    {
+        // 保护:1/16 被拒(信念 In,此时没有战斗跑器)→ 控制器直接起只离开的跑器;它发 1/45 时发送抛了异常,这一次以 Faulted 收场、没有 GiveUpSent 事件。
+        // "战斗跑器没来得及发就收场、补发一次"只属于战斗跑器那一路;只离开的跑器本来就是那一次,不能因为它没发出去就再起第二个、再发一条 1/45
+        // (1/45 整个过程只试一次,绝不重发)。没等到回城判据 → 未确认收场:通知宿主"离开未确认"一次。
+        int attempts = 0;
+        int unconfirmed = 0;
+        using var rig = new Rig(o => o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed));
+        rig.Port.SetResponder((cls, id, _) =>
+        {
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId)
+            {
+                return LoadingFrames();
+            }
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.SelectDungeonPacketId)
+            {
+                return new[] { Rejection(OnlineDungeonEntry.SelectDungeonPacketId, 14) };
+            }
+            if (cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId)
+            {
+                Interlocked.Increment(ref attempts);
+                throw new InvalidOperationException("发 1/45 时发送出了意外");
+            }
+            return Array.Empty<CombatKit.ServerFrame>();
+        });
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, Volatile.Read(ref attempts));
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Contains(P + "event=leave reason=Rejected reported=0 dropped=0 rooms=0 confirmed=false belief=in", rig.Logs());
+        Assert.Equal(1, rig.Logs().Count(l => l.Contains("event=leave", StringComparison.Ordinal)));
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
