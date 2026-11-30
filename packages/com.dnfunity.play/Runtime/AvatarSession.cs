@@ -409,7 +409,8 @@ namespace Dnf.Play
             {
                 return;
             }
-            string want = Progress.WornWeaponPath;
+            // 按职业显示时看服务端穿的那把(含紧凑记录起步的);鬼剑士老路只认装备栏里的(与 AlignWeapon 同一个来源),所以对账也用它
+            string want = _look != null ? Progress.WornWeaponPath : Progress.WeaponPath;
             OnlineWeaponLook weapon = want == null
                 ? OnlineWeaponLook.None
                 : HeroLook.SameEquipPath(want, HeroLook.WeaponPathOf(_wardrobe.Base)) ? OnlineWeaponLook.Shown : OnlineWeaponLook.Skipped;

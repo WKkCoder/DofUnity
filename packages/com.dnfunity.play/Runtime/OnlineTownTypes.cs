@@ -91,7 +91,8 @@ namespace Dnf.Play
             int? serverVillage,
             OnlineTownSnapshotCheck snapshotCheck,
             int? dungeonPermissionCount,
-            bool isSyncedSession = true)
+            bool isSyncedSession = true,
+            IEnumerable<OnlineItemSlotEntry> appearanceSeed = null)
         {
             Slot = slot;
             CharacterUid = characterUid;
@@ -111,6 +112,9 @@ namespace Dnf.Play
             JobFallback = job != SwordmanJobId;
             LookSupported = JobLook.IsSupported(job);
             CombatSupported = job == SwordmanJobId;
+            AppearanceSeed = appearanceSeed == null
+                ? Array.AsReadOnly(new OnlineItemSlotEntry[0])
+                : new List<OnlineItemSlotEntry>(appearanceSeed).AsReadOnly();
         }
 
         public int Slot { get; }
@@ -124,6 +128,14 @@ namespace Dnf.Play
         public string Name { get; }
         public string ClassName { get; }
         public int AppearanceEquipCount { get; }
+
+        /// <summary>
+        /// 选中角色在角色列表里的紧凑装备记录里与外观有关的部分(槽 0 到 9 时装、槽 10 武器,编号不为 0 的,按记录顺序;称号等其它槽不要):
+        /// 城镇外观的起点(<see cref="HeroProgress.SeedOnlineLook"/>)。它在进城前就有、不依赖进城后"自己的详细视图"能不能解开(T-D 的降险办法)。
+        /// 只是物品编号与槽号,不含名字与路径。
+        /// </summary>
+        public IReadOnlyList<OnlineItemSlotEntry> AppearanceSeed { get; }
+
         public int? ServerVillage { get; }
         public OnlineTownSnapshotCheck SnapshotCheck { get; }
         public int? DungeonPermissionCount { get; }
@@ -210,6 +222,18 @@ namespace Dnf.Play
             int awakening = (entry.GrowTypeByte >> 4) & 0x07;
             string className = source.ClassName(entry.Job, growType, awakening)
                 ?? OnlineCharacterRoster.PlaceholderClassName(entry.Job, growType, awakening);
+            var seed = new List<OnlineItemSlotEntry>();
+            if (entry.Equips != null)
+            {
+                foreach (OnlineCharacterEquip equip in entry.Equips)
+                {
+                    // 槽号等于部位号:0 到 9 是时装、10 是武器(E-411);编号 0 是空槽;11 是称号等,与外观无关
+                    if (equip != null && equip.ItemId != 0 && equip.Slot <= EquipmentParts.Weapon)
+                    {
+                        seed.Add(new OnlineItemSlotEntry(equip.Slot, equip.ItemId));
+                    }
+                }
+            }
             return new OnlineHeroProfile(
                 slot,
                 entry.Uid,
@@ -225,7 +249,8 @@ namespace Dnf.Play
                 serverVillage,
                 snapshotCheck,
                 dungeonPermissionCount,
-                isSyncedSession);
+                isSyncedSession,
+                seed);
         }
 
         /// <summary>按原始选中条目字段核对进城快照中的基础槽位/等级/职业/一转信息。</summary>

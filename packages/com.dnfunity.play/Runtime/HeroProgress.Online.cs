@@ -32,8 +32,55 @@ namespace Dnf.Play
         /// <summary>
         /// 服务端穿着的武器的脚本路径(规范化的小写 PVF 路径),不受 <see cref="RestrictCombatWeapon"/> 限制;没穿武器返回 null。
         /// 联网按职业显示外观时,城镇里主角的外观用它(<see cref="AvatarSession"/>);没有装筛子时与 <see cref="WeaponPath"/> 完全相同。
+        /// 还没收到过装备数据(<see cref="ApplyOnlineItems"/> 带装备数据的包)时,用角色列表紧凑记录里的那把(<see cref="SeedOnlineLook"/>),只做外观。
         /// </summary>
-        public string WornWeaponPath => Worn.Get(EquipmentParts.Weapon)?.Path;
+        public string WornWeaponPath => Worn.Get(EquipmentParts.Weapon)?.Path ?? (_equipDataSeen ? null : _seedWeapon?.Path);
+
+        private ItemInfo _seedWeapon;
+        private bool _equipDataSeen;
+
+        /// <summary>
+        /// 城镇外观的起点(T-D 的降险办法:外观不依赖进城后"自己的详细视图"能不能解开):选中角色在角色列表里的紧凑记录(槽 0 到 9 时装、槽 10 武器)。
+        /// 只管外观:时装记进 <see cref="OnlineAvatarItems"/>(与 <see cref="ApplyOnlineItems"/> 写的是同一份清单),武器只让 <see cref="WornWeaponPath"/> 有值,
+        /// 不进装备栏(<see cref="Worn"/>)、不影响属性与副本战斗用的 <see cref="WeaponPath"/>。编号查不到、不是装备或部位对不上的件整件忽略;同一槽后一条为准。
+        /// 一旦 <see cref="ApplyOnlineItems"/> 收到带装备数据的包(自己的视图或身上装备增量),就以那个包为准、这里的起点作废;
+        /// 此后再调用本方法什么也不做。只给联网主角用。返回记下的件数。
+        /// </summary>
+        public int SeedOnlineLook(IEnumerable<OnlineItemSlotEntry> entries)
+        {
+            if (!_isOnline)
+            {
+                throw new InvalidOperationException("只有联网主角才能设置外观的起点");
+            }
+            if (entries == null || _equipDataSeen)
+            {
+                return 0;
+            }
+            var avatars = new List<OnlineItemSlotEntry>();
+            ItemInfo weapon = null;
+            int unknownItemCount = 0;
+            int invalidEquipSlotCount = 0;
+            foreach (OnlineItemSlotEntry entry in entries)
+            {
+                if (entry == null)
+                {
+                    continue;
+                }
+                if (entry.Slot != EquipmentParts.Weapon)
+                {
+                    avatars.Add(entry);
+                    continue;
+                }
+                ItemInfo info = LookupOnlineItem(entry.ItemCode);
+                if (info != null && info.IsEquipment && info.Part == EquipmentParts.Weapon)
+                {
+                    weapon = info;
+                }
+            }
+            int applied = ApplyOnlineAvatars(avatars, ref unknownItemCount, ref invalidEquipSlotCount);
+            _seedWeapon = weapon;
+            return applied + (weapon != null ? 1 : 0);
+        }
 
         /// <summary>
         /// 给"战斗用的武器"装一个筛子:装上之后,<see cref="WeaponPath"/>(副本里的战斗会话、副本房间读它)在服务端那把武器不合筛子(<paramref name="canFight"/> 返回 false 或抛异常)时返回 null,
@@ -121,6 +168,7 @@ namespace Dnf.Play
             progress.Job = chr.Job;
             progress.IsJobFallback = fallback;
             progress.AttachSkills(SkillCatalog.Load(data, chr.Job), chr.Tags.Lines, grantTotalPoints: true);
+            progress.SeedOnlineLook(profile.AppearanceSeed);   // 外观先以角色列表里的紧凑记录起步;进城后收到装备数据再以它为准(T-D)
             return progress;
         }
 
@@ -244,6 +292,8 @@ namespace Dnf.Play
             if (data.HasEquipData)
             {
                 equipsSynced = true;
+                _equipDataSeen = true;   // 装备数据到了,以它为准:角色列表紧凑记录的起点作废(SeedOnlineLook)
+                _seedWeapon = null;
                 var desired = new ItemInfo[EquipmentSlots.Count];
                 IReadOnlyList<OnlineItemSlotEntry> wornEquips = data.WornEquips;
                 for (int i = 0; i < wornEquips.Count; i++)
