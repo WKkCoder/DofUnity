@@ -1,0 +1,892 @@
+using System.Diagnostics;
+using System.Globalization;
+using Dnf.Data;
+using Dnf.Game;
+using Dnf.Play;
+using Dnf.Render;
+using Dnf.Script;
+
+namespace Dnf.Cli.Analysis;
+
+/// <summary>
+/// gunner-check:神枪手线 G-1(联网枪手与女枪手进副本,按自己的职业档案打"近身击倒"普攻)的本机数据核对与无头战斗检查。两个子命令:
+/// <list type="bullet">
+/// <item><c>profile</c>:枪手(职业 2)与女枪手(职业 5)各走一遍——档案(<see cref="JobCombatProfile.For"/>)的字段与已有的职业表(<see cref="DnfCharacterTitles"/>、
+/// <see cref="EquipRules"/>、<see cref="JobOutfits"/>)一致;角色脚本读得出,[attack motion] 与 [attack info] 各 2 段;基础外观(<see cref="JobCombatProfile.CreateBaseOutfit"/>)有图层、不缺图、不带武器;
+/// 语音表里的标签在 audio.xml 里都有、都解析得到文件;攻击动画定住帧放行策略前后,每一击(两段普攻、冲刺攻击、空中攻击)的时长是多少毫秒
+/// (并且推进主角时实际挥完的时刻与时间表一致);宿主选择函数(<see cref="JobCombatGate.Select"/>)的真值表。</item>
+/// <item><c>combat</c>:用档案造副本房间会话(<see cref="DemoCombat.CreateJobSession"/>,与联网副本宿主同一个入口),每个职业四段:
+/// ① 自动机(<see cref="DungeonBot.NextInRoom"/>)打 <c>--seconds</c>(默认 60)秒:至少命中一次、没有异常、攻击动画没有在同一帧上停留超过 <see cref="StallLimitMs"/> 毫秒、连招打到过第二段,
+/// 主角每挨一次没被挡下的打,就恰好有一条受击(或死亡)语音;② 动作巡礼(房间里没有怪):普攻、起跳、空中攻击、奔跑与冲刺攻击、六个技能键(魔法耗尽时、冷却中、正常放)逐个走到,
+/// 起跳与落地放通用音效;③ 把主角的生命压到 1 再让自动机打,挨一下就倒,恰好一条死亡语音;④ 同样压到 1、房间里没有怪,挂一个必中的出血,被持续伤害打死,恰好一条死亡语音。
+/// 四段合起来:声音提示里没有鬼剑士专属的语音标签(起跳与落地两个通用音效不算)。</item>
+/// </list>
+/// 只输出个数、毫秒数与通过与否;不输出路径、标签名、编号与数值内容(件数与毫秒数来自本机的数据,只在终端看,不要抄进入库的文件)。
+/// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击、枪手技能与真实成长。
+/// 任何一项不满足以退出码 1 结束。
+/// </summary>
+internal static class GunnerCheck
+{
+    /// <summary>"卡住"的判定线(毫秒):攻击动画在同一帧上停留超过它就算卡住(枪手普攻动画的最后一帧写着很长的延时,不放行就会把主角定住好几秒)。</summary>
+    internal const double StallLimitMs = 1000.0;
+
+    /// <summary><c>combat</c> 缺省模拟多少秒。</summary>
+    private const double DefaultCombatSeconds = 60.0;
+
+    /// <summary>挑房间时最多看副本房间池里的前多少张普通房间。</summary>
+    private const int MaxRoomScan = 24;
+
+    /// <summary>推进主角测"实际挥完"时,最多推多少毫秒(不带策略的老时间轴要停十来秒)。</summary>
+    private const int SwingProbeLimitMs = 60000;
+
+    /// <summary>推进测得的挥完时刻与时间表允许的差(毫秒):按 10 毫秒一步推进,起手那一步也计入。</summary>
+    private const int SwingProbeSlackMs = 20;
+
+    /// <summary>动作巡礼里每个动作最多等多少毫秒(等主角回到站立)。</summary>
+    private const double TourWaitLimitMs = 6000.0;
+
+    private static readonly int[] Jobs = { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob };
+
+    private static readonly SkillKeys[] SkillSlots = { SkillKeys.A, SkillKeys.S, SkillKeys.D, SkillKeys.F, SkillKeys.G, SkillKeys.H };
+
+    /// <summary>鬼剑士专属的语音标签:枪手的会话里一个也不该出现(起跳与落地的 <see cref="SwordmanVoice.JumpStart"/>、<see cref="SwordmanVoice.JumpEnd"/> 是通用音效,不在其中)。</summary>
+    private static readonly HashSet<string> SwordmanOnlyVoices = new(StringComparer.OrdinalIgnoreCase)
+    {
+        SwordmanVoice.JumpAttack, SwordmanVoice.Attack, SwordmanVoice.Hurt, SwordmanVoice.Die, SwordmanVoice.Jump, SwordmanVoice.Backstep,
+        SwordmanVoice.Thrust, SwordmanVoice.NoMana, SwordmanVoice.CoolTime, SwordmanVoice.CommandPet, SwordmanVoice.Throw, SwordmanVoice.UpperSlash,
+        SwordmanVoice.AirSword,
+    };
+
+    private sealed class Tally
+    {
+        public int Checks;
+        public int Failures;
+
+        public void Check(bool ok, string what)
+        {
+            Checks++;
+            if (!ok)
+            {
+                Failures++;
+                Console.WriteLine("  [失败] " + what);
+            }
+        }
+    }
+
+    public static int Run(DnfLocation loc, Options opts, IReadOnlyList<string> positional)
+    {
+        string sub = positional.Count == 1 ? positional[0] : string.Empty;
+        if (sub != "profile" && sub != "combat")
+        {
+            throw new UserError("gunner-check 需要一个子命令: profile|combat");
+        }
+        if (opts.JobFilter >= 0 && !JobCombatProfile.IsGunner(opts.JobFilter))
+        {
+            throw new UserError("gunner-check 的 --only-job 只能是 2(枪手)或 5(女枪手)");
+        }
+
+        var watch = Stopwatch.StartNew();
+        var tally = new Tally();
+        using DnfAssets assets = DnfAssets.Open(loc.DnfDir);
+        if (sub == "profile")
+        {
+            RunProfile(loc, assets, opts, tally);
+        }
+        else
+        {
+            RunCombat(loc, assets, opts, tally);
+        }
+        Console.WriteLine("核对 " + tally.Checks + " 项,失败 " + tally.Failures + " 项(用时 " + watch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " 秒)");
+        Console.WriteLine(tally.Failures == 0 ? "全部通过" : "有 " + tally.Failures + " 项失败");
+        return tally.Failures == 0 ? 0 : 1;
+    }
+
+    private static bool Wanted(Options opts, int job)
+    {
+        return opts.JobFilter < 0 || opts.JobFilter == job;
+    }
+
+    private static string Ms(double value)
+    {
+        return ((long)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
+    }
+
+    // ------------------------------------------------------------------ profile
+
+    private static void RunProfile(DnfLocation loc, DnfAssets assets, Options opts, Tally tally)
+    {
+        var data = new GameData(new PvfScriptSource(assets.Pvf));
+        using SoundLibrary lib = SoundLibrary.Open(loc.DnfDir);
+        tally.Check(lib.HasCatalog, "数据目录里没有 audio.xml,语音标签没法核对");
+        CheckGate(tally);
+        foreach (int job in Jobs)
+        {
+            if (Wanted(opts, job))
+            {
+                CheckProfile(assets, data, lib, job, tally);
+            }
+        }
+    }
+
+    /// <summary>宿主选择函数的真值表(纯逻辑,与数据无关):开关开且职业 2 或 5 才走新路径,其余一律走旧路径。</summary>
+    private static void CheckGate(Tally tally)
+    {
+        bool ok = JobCombatGate.Select(true, JobCombatProfile.GunnerJob) == JobCombatProfile.GunnerJob
+            && JobCombatGate.Select(true, JobCombatProfile.FemaleGunnerJob) == JobCombatProfile.FemaleGunnerJob
+            && JobCombatGate.Select(true, EquipRules.SwordmanJob) == JobCombatGate.None
+            && JobCombatGate.Select(true, 1) == JobCombatGate.None
+            && JobCombatGate.Select(true, EquipRules.JobCount - 1) == JobCombatGate.None
+            && JobCombatGate.Select(false, JobCombatProfile.GunnerJob) == JobCombatGate.None
+            && JobCombatGate.Select(false, JobCombatProfile.FemaleGunnerJob) == JobCombatGate.None
+            && JobCombatGate.Select(false, EquipRules.SwordmanJob) == JobCombatGate.None;
+        tally.Check(ok, "宿主选择函数的真值表不对");
+        Console.WriteLine("宿主选择函数:开关开且职业 2 或 5 才走新路径,其余走旧路径" + (ok ? "(符合)" : "(不符)"));
+    }
+
+    private static void CheckProfile(DnfAssets assets, GameData data, SoundLibrary lib, int job, Tally tally)
+    {
+        string name = "职业 " + job;
+        Console.WriteLine(name + ":");
+        JobCombatProfile? profile = JobCombatProfile.For(job);
+        tally.Check(profile != null, name + " 没有战斗档案");
+        if (profile == null)
+        {
+            return;
+        }
+
+        // 1. 档案的字段取自已有的职业表,不重算
+        bool fields = profile.Job == job
+            && string.Equals(profile.ChrPath, DnfCharacterTitles.ChrPathOf(job), StringComparison.Ordinal)
+            && string.Equals(profile.JobTag, EquipRules.JobTag(job), StringComparison.Ordinal)
+            && string.Equals(profile.EquipRoot, JobOutfits.EquipRootOf(job), StringComparison.Ordinal)
+            && profile.CombatEnabled;
+        tally.Check(fields, name + " 档案的字段与职业表(DnfCharacterTitles、EquipRules、JobOutfits)不一致");
+        bool shape = profile.StarterWeapon == null && profile.HoldFramePolicy != null && ReferenceEquals(profile.Voice, JobVoice.Gunner);
+        tally.Check(shape, name + " 档案不是枪手形态(没有起手武器、有放行策略、用枪手语音表)");
+        Console.WriteLine("  档案:字段与职业表一致 " + (fields ? "是" : "否") + ",无起手武器 " + (profile.StarterWeapon == null ? "是" : "否")
+            + ",放行策略 " + (profile.HoldFramePolicy != null ? "有(阈值 " + profile.HoldFramePolicy.ThresholdMs + " 毫秒,放行 " + profile.HoldFramePolicy.ReleaseMs + " 毫秒,占位)" : "无"));
+
+        // 2. 角色脚本:character.lst 找得到、与档案是同一份、两段普攻与两份攻击信息
+        CharacterDef? chr = data.GetCharacter(job);
+        tally.Check(chr != null, name + " 的角色脚本读不出");
+        if (chr != null)
+        {
+            bool same = string.Equals(chr.Path, profile.ChrPath, StringComparison.OrdinalIgnoreCase);
+            bool tagOk = string.Equals(chr.JobTag, profile.JobTag, StringComparison.OrdinalIgnoreCase);
+            tally.Check(same, name + " 角色目录(character.lst)给的角色脚本与档案的不是同一份");
+            tally.Check(tagOk, name + " 角色脚本的 [job] 与档案的职业标签不一致");
+            tally.Check(chr.AttackMotions.Length == 2, name + " 的 [attack motion] 是 " + chr.AttackMotions.Length + " 段,不是 2 段");
+            tally.Check(chr.AttackInfos.Length == chr.AttackMotions.Length, name + " 的 [attack info] 是 " + chr.AttackInfos.Length + " 项,与 [attack motion] 的 "
+                + chr.AttackMotions.Length + " 段不同");
+            Console.WriteLine("  角色脚本:读得出,与档案同一份 " + (same ? "是" : "否") + ",[job] 与档案标签一致 " + (tagOk ? "是" : "否")
+                + ",[attack motion] " + chr.AttackMotions.Length + " 段,[attack info] " + chr.AttackInfos.Length + " 项");
+        }
+
+        // 3. 基础外观:有图层、不缺图、不带武器
+        AvatarOutfit? outfit = profile.CreateBaseOutfit(assets);
+        tally.Check(outfit != null, name + " 的基础外观读不出");
+        if (outfit == null)
+        {
+            return;
+        }
+        int missing = 0;
+        foreach (AvatarLayer layer in outfit.Layers)
+        {
+            if (layer.ImagePath == null || !assets.TryGetFrame(layer.ImagePath, 0, out _))
+            {
+                missing++;
+            }
+        }
+        bool armed = HeroLook.WeaponPathOf(outfit) != null;
+        Console.WriteLine("  基础外观:件数 " + outfit.Items.Count + ",图层 " + outfit.Layers.Count + ",缺图 " + missing + ",带武器 " + (armed ? "是" : "否"));
+        tally.Check(outfit.Layers.Count > 0, name + " 的基础外观没有图层");
+        tally.Check(missing == 0, name + " 的基础外观缺 " + missing + " 张图");
+        tally.Check(!armed, name + " 的基础外观带了武器");
+
+        // 4. 语音表
+        CheckVoices(lib, profile.Voice, name, tally);
+
+        // 5. 放行策略前后的一击时长,并推进主角核对"实际挥完"与时间表一致
+        var area = new List<WorldRect>();
+        TownHero before = TownHero.Create(assets, profile.ChrPath, outfit, area, 300, 100, false, TownHero.DungeonRestTag);
+        TownHero after = TownHero.Create(assets, profile.ChrPath, outfit, area, 300, 100, false, TownHero.DungeonRestTag);
+        tally.Check(before.HoldFramePolicy == null, name + " 的主角缺省就带了放行策略(不该)");
+        after.HoldFramePolicy = profile.HoldFramePolicy;
+        tally.Check(before.AttackCount == 2 && after.AttackCount == 2, name + " 的主角连招不是 2 段(" + before.AttackCount + ")");
+        Swings b = Measure(before);
+        Swings a = Measure(after);
+        PrintSwings(b, a);
+        bool shorter = false;
+        bool neverLonger = true;
+        for (int i = 0; i < a.Stages.Length && i < b.Stages.Length; i++)
+        {
+            shorter |= a.Stages[i] < b.Stages[i];
+            neverLonger &= a.Stages[i] <= b.Stages[i];
+        }
+        tally.Check(neverLonger && a.Dash <= b.Dash && a.JumpAttack <= b.JumpAttack, name + " 的放行策略让某个动作变长了");
+        tally.Check(shorter, name + " 的放行策略对这份数据没有起作用(没有一段普攻变短)");
+        int steppedBefore = MsUntilSwingEnds(before, SwingProbeLimitMs);
+        int steppedAfter = MsUntilSwingEnds(after, SwingProbeLimitMs);
+        Console.WriteLine("  推进主角实测第 1 段挥完(毫秒,不带策略 → 带策略):" + steppedBefore + " → " + steppedAfter);
+        if (b.Stages.Length > 0)
+        {
+            tally.Check(Math.Abs(steppedBefore - b.Stages[0]) <= SwingProbeSlackMs, name + " 不带策略时实际挥完的时刻与时间表对不上");
+            tally.Check(Math.Abs(steppedAfter - a.Stages[0]) <= SwingProbeSlackMs, name + " 带策略时实际挥完的时刻与时间表对不上");
+        }
+    }
+
+    private static void CheckVoices(SoundLibrary lib, JobVoice voice, string name, Tally tally)
+    {
+        int filled = 0;
+        int found = 0;
+        int playable = 0;
+        foreach (string? tag in voice.All())
+        {
+            if (tag == null)
+            {
+                continue;
+            }
+            filled++;
+            if (!lib.HasCatalog || !lib.Catalog.Contains(tag))
+            {
+                continue;
+            }
+            found++;
+            if (lib.Catalog.CollectFiles(tag).Any(lib.Exists))
+            {
+                playable++;
+            }
+        }
+        Console.WriteLine("  语音表:" + filled + " 项有标签(共 " + voice.All().Length + " 项,其余静音);audio.xml 里有 " + found + " 项,解析得到文件的 " + playable + " 项");
+        tally.Check(filled > 0 && filled == voice.FilledCount, name + " 语音表的有标签项数对不上");
+        tally.Check(found == filled, name + " 语音表里有 " + (filled - found) + " 个标签 audio.xml 里没有");
+        tally.Check(playable == filled, name + " 语音表里有 " + (filled - playable) + " 个标签解析不到存在的文件");
+    }
+
+    private sealed class Swings
+    {
+        public double[] Stages = Array.Empty<double>();
+        public double Dash;
+        public double JumpAttack;
+    }
+
+    private static Swings Measure(TownHero hero)
+    {
+        var s = new Swings { Stages = new double[hero.AttackCount] };
+        for (int i = 0; i < s.Stages.Length; i++)
+        {
+            s.Stages[i] = hero.AttackDurationMs(i);
+        }
+        s.Dash = hero.DashAttackDurationMs;
+        s.JumpAttack = hero.JumpAttackDurationMs;
+        return s;
+    }
+
+    private static void PrintSwings(Swings before, Swings after)
+    {
+        var parts = new List<string>();
+        for (int i = 0; i < after.Stages.Length && i < before.Stages.Length; i++)
+        {
+            parts.Add("第 " + (i + 1) + " 段 " + Ms(before.Stages[i]) + " → " + Ms(after.Stages[i]));
+        }
+        parts.Add("冲刺攻击 " + Ms(before.Dash) + " → " + Ms(after.Dash));
+        parts.Add("空中攻击 " + Ms(before.JumpAttack) + " → " + Ms(after.JumpAttack));
+        Console.WriteLine("  一击时长(毫秒,不带策略 → 带策略):" + string.Join(",", parts));
+    }
+
+    /// <summary>按下攻击键、再每 10 毫秒推进一步不按键,直到这一击挥完;返回经过的毫秒数(起手那一步的 10 毫秒也计入)。</summary>
+    private static int MsUntilSwingEnds(TownHero hero, int limitMs)
+    {
+        hero.Update(10, 0, 0, true);
+        int elapsed = 10;
+        while (hero.IsAttacking && elapsed < limitMs)
+        {
+            hero.Update(10, 0, 0);
+            elapsed += 10;
+        }
+        return elapsed;
+    }
+
+    // ------------------------------------------------------------------ combat
+
+    /// <summary>声音提示的统计:全部提示数、主角自己放的鬼剑士专属语音(串音)、枪手受击与死亡语音、通用的起跳与落地音效。怪物放的(<see cref="SoundCue.Owner"/> 非 0)只计总数。</summary>
+    private sealed class CueTally
+    {
+        public long Cues;
+        public int Leaks;
+        public int HurtCues;
+        public int DieCues;
+        public int JumpStartCues;
+        public int JumpEndCues;
+        public readonly HashSet<string> HeroKeys = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Add(SoundCue cue)
+        {
+            Cues++;
+            if (cue.Owner != 0)
+            {
+                return;
+            }
+            HeroKeys.Add(cue.Key);
+            if (SwordmanOnlyVoices.Contains(cue.Key))
+            {
+                Leaks++;
+            }
+            if (cue.Kind == SoundCueKind.Voice)
+            {
+                if (string.Equals(cue.Key, JobVoice.GunnerHurt, StringComparison.OrdinalIgnoreCase))
+                {
+                    HurtCues++;
+                }
+                else if (string.Equals(cue.Key, JobVoice.GunnerDie, StringComparison.OrdinalIgnoreCase))
+                {
+                    DieCues++;
+                }
+            }
+            else if (cue.Kind == SoundCueKind.Effect)
+            {
+                if (string.Equals(cue.Key, SwordmanVoice.JumpStart, StringComparison.OrdinalIgnoreCase))
+                {
+                    JumpStartCues++;
+                }
+                else if (string.Equals(cue.Key, SwordmanVoice.JumpEnd, StringComparison.OrdinalIgnoreCase))
+                {
+                    JumpEndCues++;
+                }
+            }
+        }
+    }
+
+    private sealed class CombatRun
+    {
+        public double SimulatedMs;
+        public bool Cleared;
+        public int MaxStage;
+        public double LongestHoldMs;
+        public readonly CueTally Cues = new();
+        public string? Exception;
+    }
+
+    private static void RunCombat(DnfLocation loc, DnfAssets assets, Options opts, Tally tally)
+    {
+        double seconds = opts.SecondsGiven ? opts.Seconds : DefaultCombatSeconds;
+        string? mapPath = PickRoom(assets, opts.Dungeon, out int monsters);
+        tally.Check(mapPath != null, "副本的房间池里挑不出带怪的普通房间");
+        if (mapPath == null)
+        {
+            return;
+        }
+        Console.WriteLine("房间:怪物 " + monsters + " 只;自动机最多打 " + seconds.ToString("F0", CultureInfo.InvariantCulture) + " 秒,种子 " + opts.Seed
+            + ",怪物" + (opts.NoDamage ? "不还手" : "还手") + "(主角的面板与生命取自本地默认主角的一级进度,枪手的成长还没接)");
+        using SoundLibrary lib = SoundLibrary.Open(loc.DnfDir);
+        foreach (int job in Jobs)
+        {
+            if (Wanted(opts, job))
+            {
+                CombatJob(assets, lib, mapPath, job, seconds, opts, tally);
+            }
+        }
+    }
+
+    /// <summary>从副本的房间池里挑一张房间地图:前 <see cref="MaxRoomScan"/> 张普通房间(不是首领、不是假首领)里怪最多的(并列取先出现的)。</summary>
+    private static string? PickRoom(DnfAssets assets, string dungeon, out int monsterCount)
+    {
+        monsterCount = 0;
+        DungeonRoomPool pool = DungeonRoomPool.ReadFor(assets, dungeon);
+        string? best = null;
+        int scanned = 0;
+        foreach (RoomCandidate room in pool.Rooms)
+        {
+            if (room.IsBoss || room.IsDummy)
+            {
+                continue;
+            }
+            if (scanned++ >= MaxRoomScan)
+            {
+                break;
+            }
+            int count = 0;
+            try
+            {
+                RoomMap? map = RoomMap.Read(assets, room.MapPath);
+                count = map?.Monsters.Count ?? 0;
+            }
+            catch (DnfFormatException)
+            {
+                count = 0;
+            }
+            if (count > monsterCount)
+            {
+                monsterCount = count;
+                best = room.MapPath;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>用职业档案造一个房间会话;<paramref name="withMonsters"/> 为假时房间里一只怪也没有(动作巡礼用)。造不出返回 null,异常交给调用方。</summary>
+    private static RoomCombatSession? CreateSession(DnfAssets assets, string mapPath, int job, Options opts, bool withMonsters, bool heroVitals)
+    {
+        Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>>? plan = withMonsters ? null : (_ => Array.Empty<RoomMonsterSpawn>());
+        return DemoCombat.CreateJobSession(assets, mapPath, job, opts.Seed, heroVitals, ExpCheck.ProgressFor(assets, opts), plan);
+    }
+
+    private static void CombatJob(DnfAssets assets, SoundLibrary lib, string mapPath, int job, double seconds, Options opts, Tally tally)
+    {
+        string name = "职业 " + job;
+        Console.WriteLine(name + ":");
+        JobCombatProfile? profile = JobCombatProfile.For(job);
+        tally.Check(profile != null, name + " 没有战斗档案");
+        if (profile == null)
+        {
+            return;
+        }
+
+        // ① 自动机打 --seconds 秒
+        RoomCombatSession? session;
+        try
+        {
+            session = CreateSession(assets, mapPath, job, opts, true, !opts.NoDamage);
+        }
+        catch (Exception e)
+        {
+            tally.Check(false, name + " 造会话抛了 " + e.GetType().Name);
+            return;
+        }
+        tally.Check(session != null, name + " 造不出会话(基础外观读不出)");
+        if (session == null)
+        {
+            return;
+        }
+        tally.Check(session.CombatJob == job, name + " 的会话没有按这个职业的档案造");
+        TownHero hero = session.Hero;
+        tally.Check(hero.AttackCount == 2, name + " 会话里主角的连招不是 2 段(" + hero.AttackCount + ")");
+        tally.Check(hero.HoldFramePolicy != null && hero.HoldFramePolicy.Equals(profile.HoldFramePolicy), name + " 会话里的主角没有带档案的放行策略");
+        Console.WriteLine("  会话:怪物 " + session.Monsters.Count + " 只,主角连招 " + hero.AttackCount + " 段,生命 " + (session.Vitals != null ? "有" : "无")
+            + ",语音表 " + profile.Voice.FilledCount + " 项有标签");
+
+        // 放行策略前后的一击时长:同一个主角摘下策略量一遍,再装回去(时间轴随策略即时重建)
+        Swings withPolicy = Measure(hero);
+        HoldFramePolicy? policy = hero.HoldFramePolicy;
+        hero.HoldFramePolicy = null;
+        Swings without = Measure(hero);
+        hero.HoldFramePolicy = policy;
+        PrintSwings(without, withPolicy);
+        tally.Check(Measure(hero).Stages.SequenceEqual(withPolicy.Stages), name + " 装回策略之后一击时长没有恢复");
+
+        CombatRun run = Fight(session, seconds, false);
+        int expectedVoices = session.HeroHits - session.GuardBlocks;
+        Console.WriteLine("  ① 自动机 " + (run.SimulatedMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture) + " 秒" + (run.Cleared ? "(房间清空后停)" : string.Empty)
+            + ":命中 " + session.Hits + ",击杀 " + session.Kills + ",主角被打 " + session.HeroHits + " 次(挡下 " + session.GuardBlocks + " 次)," + (session.HeroDead ? "主角倒下" : "主角活着"));
+        Console.WriteLine("     普攻打到过第 " + (run.MaxStage + 1) + " 段,攻击动画单帧最长停留 " + Ms(run.LongestHoldMs) + " 毫秒(判卡住的线 " + Ms(StallLimitMs) + " 毫秒)");
+        Console.WriteLine("     声音提示 " + run.Cues.Cues + " 条:主角受击语音 " + run.Cues.HurtCues + " 条、死亡语音 " + run.Cues.DieCues + " 条(应有 " + expectedVoices
+            + " 条),鬼剑士专属语音 " + run.Cues.Leaks + " 条;主角自己放的不同标签 " + run.Cues.HeroKeys.Count + " 种,audio.xml 里有 "
+            + run.Cues.HeroKeys.Count(k => lib.HasCatalog && lib.Catalog.Contains(k)) + " 种");
+
+        tally.Check(run.Exception == null, name + " 战斗中抛了 " + run.Exception);
+        tally.Check(session.Hits >= 1, name + " 一次命中也没有");
+        tally.Check(run.LongestHoldMs <= StallLimitMs, name + " 攻击动画在同一帧上停了 " + Ms(run.LongestHoldMs) + " 毫秒,超过 " + Ms(StallLimitMs));
+        tally.Check(run.MaxStage >= 1, name + " 连招一直没打到第二段");
+        tally.Check(run.Cues.Leaks == 0, name + " 的声音提示里出现了 " + run.Cues.Leaks + " 条鬼剑士专属语音");
+        tally.Check(session.HeroHits >= 1, name + " 主角一次也没被打到,受击语音这一项没有被检验(换种子、房间或副本再试)");
+        int voices = run.Cues.HurtCues + run.Cues.DieCues;
+        tally.Check(run.Cues.DieCues <= 1 && voices >= expectedVoices && voices <= expectedVoices + 1,
+            name + " 受击与死亡语音的条数(" + voices + ")与没被挡下的受击次数(" + expectedVoices + ")对不上");
+        tally.Check(run.Cues.DieCues == (session.HeroDead ? 1 : 0), name + " 死亡语音的条数与主角倒没倒下对不上");
+
+        // ② 动作巡礼(没有怪、有生命与魔法)
+        TourPhase(assets, mapPath, job, opts, tally, name);
+
+        // ③ 生命压到 1 再打:挨一下就倒
+        DeathPhase(assets, mapPath, job, seconds, opts, tally, name);
+    }
+
+    /// <summary>让自动机打 <paramref name="seconds"/> 秒(房间里的怪都死了就提前停;<paramref name="stopOnDeath"/> 时主角倒下也停),逐步收集声音提示与攻击动画的停留。</summary>
+    private static CombatRun Fight(RoomCombatSession session, double seconds, bool stopOnDeath)
+    {
+        var run = new CombatRun();
+        var bot = new DungeonBot(false);
+        var scratch = new List<SoundCue>();
+        TownHero hero = session.Hero;
+        double limit = seconds * 1000.0;
+        double step = CombatScript.StepMs;
+        var holdKey = (Motion: HeroMotion.Rest, Stage: -1, Frame: -1);
+        double holdMs = 0;
+        try
+        {
+            while (run.SimulatedMs < limit)
+            {
+                bool attack = bot.NextInRoom(session, out int dirX, out int dirY);
+                session.Update(step, dirX, dirY, attack, false);
+                run.SimulatedMs += step;
+
+                if (hero.IsAttacking)
+                {
+                    var key = (hero.Motion, hero.AttackStage, hero.CurrentFrame);
+                    holdMs = key == holdKey ? holdMs + step : step;
+                    holdKey = key;
+                    run.LongestHoldMs = Math.Max(run.LongestHoldMs, holdMs);
+                    if (hero.Motion == HeroMotion.Attack)
+                    {
+                        run.MaxStage = Math.Max(run.MaxStage, hero.AttackStage);
+                    }
+                }
+                else
+                {
+                    holdKey = (HeroMotion.Rest, -1, -1);
+                    holdMs = 0;
+                }
+
+                scratch.Clear();
+                session.DrainSounds(scratch);
+                foreach (SoundCue cue in scratch)
+                {
+                    run.Cues.Add(cue);
+                }
+
+                if (session.AliveCount == 0)
+                {
+                    run.Cleared = true;
+                    break;
+                }
+                if (stopOnDeath && session.HeroDead)
+                {
+                    break;
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            run.Exception = e.GetType().Name;
+        }
+        return run;
+    }
+
+    // ------------------------------------------------------------------ 动作巡礼
+
+    private sealed class TourRun
+    {
+        public bool Normal;
+        public bool Jumped;
+        public bool JumpAttacked;
+        public bool Ran;
+        public bool DashAttacked;
+        public bool BackStepped;
+        public int Casts;
+        public int Cooldowns;
+        public int NoMps;
+        public int NotBound;
+        public int NotImplemented;
+        public int Busy;
+        public readonly List<string> Trail = new();
+        public readonly CueTally Cues = new();
+        public string? Exception;
+    }
+
+    /// <summary>
+    /// 按固定顺序把主角能做的动作走一遍(房间里没有怪,没有任何外来的打断):普攻、起跳、空中攻击、奔跑与冲刺攻击;
+    /// 魔法耗尽时按六个技能键(没绑的是"没绑",绑了但魔法不够的是"魔法不够")、魔法回满后各按一次、紧接着再按一次(冷却中)。
+    /// 目的不是看动作好不好看,而是让会话里每个发声点(起跳、落地、后跳、普攻、冲刺攻击、空中攻击、魔法不够、冷却中)真的被走到,统计里有没有串进鬼剑士的语音。
+    /// </summary>
+    private sealed class TourDriver
+    {
+        private readonly RoomCombatSession _session;
+        private readonly TownHero _hero;
+        private readonly List<SoundCue> _scratch = new();
+
+        public TourDriver(RoomCombatSession session)
+        {
+            _session = session;
+            _hero = session.Hero;
+            Run = new TourRun();
+        }
+
+        public TourRun Run { get; }
+
+        public bool Free => _hero.Motion == HeroMotion.Rest || _hero.Motion == HeroMotion.Move;
+
+        public void Step(int dirX = 0, bool attack = false, bool jump = false, SkillKeys skills = SkillKeys.None)
+        {
+            _session.Update(CombatScript.StepMs, dirX, 0, attack, jump, skills);
+            switch (_hero.Motion)
+            {
+                case HeroMotion.Attack:
+                    Run.Normal = true;
+                    break;
+                case HeroMotion.Jump:
+                    Run.Jumped = true;
+                    Run.BackStepped |= _hero.IsBackStep;
+                    break;
+                case HeroMotion.JumpAttack:
+                    Run.JumpAttacked = true;
+                    break;
+                case HeroMotion.Dash:
+                    Run.Ran = true;
+                    break;
+                case HeroMotion.DashAttack:
+                    Run.DashAttacked = true;
+                    break;
+            }
+            _scratch.Clear();
+            _session.DrainSounds(_scratch);
+            foreach (SoundCue cue in _scratch)
+            {
+                Run.Cues.Add(cue);
+            }
+        }
+
+        public void Idle(double ms)
+        {
+            for (double t = 0; t < ms; t += CombatScript.StepMs)
+            {
+                Step();
+            }
+        }
+
+        public void IdleUntilFree(double limitMs)
+        {
+            for (double t = 0; !Free && t < limitMs; t += CombatScript.StepMs)
+            {
+                Step();
+            }
+        }
+
+        /// <summary>按一下技能键,记下这一次的结果,再等主角回到站立。</summary>
+        public void Press(SkillKeys key)
+        {
+            Step(skills: key);
+            Run.Trail.Add(_session.Skills.LastCastResult.ToString());
+            switch (_session.Skills.LastCastResult)
+            {
+                case SkillCastResult.Cast:
+                    Run.Casts++;
+                    break;
+                case SkillCastResult.Cooldown:
+                    Run.Cooldowns++;
+                    break;
+                case SkillCastResult.NoMp:
+                    Run.NoMps++;
+                    break;
+                case SkillCastResult.NotBound:
+                    Run.NotBound++;
+                    break;
+                case SkillCastResult.NotImplemented:
+                    Run.NotImplemented++;
+                    break;
+                default:
+                    Run.Busy++;
+                    break;
+            }
+            IdleUntilFree(TourWaitLimitMs);
+        }
+    }
+
+    private static void TourPhase(DnfAssets assets, string mapPath, int job, Options opts, Tally tally, string name)
+    {
+        RoomCombatSession? session;
+        try
+        {
+            session = CreateSession(assets, mapPath, job, opts, false, true);
+        }
+        catch (Exception e)
+        {
+            tally.Check(false, name + " 动作巡礼造会话抛了 " + e.GetType().Name);
+            return;
+        }
+        tally.Check(session != null && session.Vitals != null, name + " 动作巡礼造不出带生命魔法的会话");
+        if (session == null || session.Vitals == null)
+        {
+            return;
+        }
+
+        var d = new TourDriver(session);
+        try
+        {
+            d.Idle(500);                                                     // 站稳
+            d.Step(attack: true);                                            // 普攻
+            d.IdleUntilFree(TourWaitLimitMs);
+            d.Idle(300);
+            d.Step(jump: true);                                              // 起跳、落地
+            d.IdleUntilFree(TourWaitLimitMs);
+            d.Idle(300);
+            d.Step(jump: true);                                              // 空中攻击:升空之后按攻击键
+            for (int i = 0; i < 120 && session.Hero.Motion != HeroMotion.JumpAttack; i++)
+            {
+                d.Step(attack: i > 12);
+            }
+            d.IdleUntilFree(TourWaitLimitMs);
+            d.Idle(300);
+            for (int i = 0; i < 3; i++)                                      // 双击右方向键:按、松、按
+            {
+                d.Step(dirX: 1);
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                d.Step();
+            }
+            for (int i = 0; i < 90 && session.Hero.Motion != HeroMotion.Dash; i++)
+            {
+                d.Step(dirX: 1);
+            }
+            for (int i = 0; i < 12; i++)
+            {
+                d.Step(dirX: 1);
+            }
+            d.Step(dirX: 1, attack: true);                                   // 奔跑中挥击
+            d.IdleUntilFree(TourWaitLimitMs);
+            d.Idle(300);
+
+            session.Vitals.TrySpendMp(session.Vitals.Mp);                    // 魔法耗尽:绑了的技能放不出,是"魔法不够"
+            foreach (SkillKeys key in SkillSlots)
+            {
+                d.Idle(200);
+                d.Press(key);
+            }
+            session.Vitals.Restore();                                        // 魔法回满:各按一次,再紧接着按一次(冷却中)
+            foreach (SkillKeys key in SkillSlots)
+            {
+                d.Idle(200);
+                d.Press(key);
+                d.Press(key);
+            }
+            d.Idle(300);
+        }
+        catch (Exception e)
+        {
+            d.Run.Exception = e.GetType().Name;
+        }
+
+        TourRun run = d.Run;
+        // 技能槽的事实:绑了键的、放得出的(这一版只有基类共享的五个)、其中带冷却的与耗魔法的——决定"冷却中""魔法不够""后跳"这几个发声点对这个职业走不走得到
+        int bound = 0;
+        int castable = 0;
+        int withCooldown = 0;
+        int withMp = 0;
+        bool hasBackStep = false;
+        foreach (HeroSkillSlot slot in session.Skills.Slots)
+        {
+            if (slot.Position < 0)
+            {
+                continue;
+            }
+            bound++;
+            if (!HeroSkills.IsImplemented(job, slot.SkillId))
+            {
+                continue;
+            }
+            castable++;
+            withCooldown += slot.CooldownMs > 0 ? 1 : 0;
+            withMp += slot.ConsumeMp > 0 ? 1 : 0;
+            hasBackStep |= slot.SkillId == SkillIds.BackStep;
+        }
+        Console.WriteLine("  ② 动作巡礼:普攻 " + Yn(run.Normal) + ",起跳 " + Yn(run.Jumped) + ",空中攻击 " + Yn(run.JumpAttacked) + ",奔跑 " + Yn(run.Ran) + ",冲刺攻击 "
+            + Yn(run.DashAttacked) + ",后跳 " + Yn(run.BackStepped));
+        Console.WriteLine("     技能槽 " + session.Skills.Slots.Count + " 个:绑了键 " + bound + ",其中放得出 " + castable + "(带冷却 " + withCooldown + "、耗魔法 " + withMp
+            + ",含后跳 " + Yn(hasBackStep) + ")");
+        Console.WriteLine("     六个技能键共按 " + run.Trail.Count + " 次:放出 " + run.Casts + ",冷却中 " + run.Cooldowns + ",魔法不够 " + run.NoMps + ",没绑 " + run.NotBound + ",没实现 "
+            + run.NotImplemented + ",不能放 " + run.Busy + ";起跳音效 " + run.Cues.JumpStartCues + " 条,落地音效 " + run.Cues.JumpEndCues + " 条,鬼剑士专属语音 " + run.Cues.Leaks + " 条");
+        tally.Check(run.Exception == null, name + " 动作巡礼中抛了 " + run.Exception);
+        tally.Check(run.Normal && run.Jumped && run.JumpAttacked && run.DashAttacked, name + " 动作巡礼没有把普攻、起跳、空中攻击、冲刺攻击都走到");
+        tally.Check(run.Cues.JumpStartCues >= 1 && run.Cues.JumpEndCues >= 1, name + " 起跳与落地的通用音效没有放");
+        tally.Check(run.Cues.Leaks == 0, name + " 动作巡礼的声音提示里出现了 " + run.Cues.Leaks + " 条鬼剑士专属语音");
+        tally.Check(!hasBackStep || run.BackStepped, name + " 技能槽里有放得出的后跳,巡礼却没有走到后跳");
+        tally.Check(withMp == 0 || run.NoMps >= 1, name + " 有耗魔法的技能,魔法耗尽时按键却没有出现\"魔法不够\"");
+        tally.Check(withCooldown == 0 || run.Cooldowns >= 1, name + " 有带冷却的技能,紧接着再按却没有出现\"冷却中\"");
+        tally.Check(castable == 0 || run.Casts >= 1, name + " 有放得出的技能,魔法回满之后却一次也没放出来");
+    }
+
+    private static string Yn(bool value)
+    {
+        return value ? "是" : "否";
+    }
+
+    // ------------------------------------------------------------------ 倒下
+
+    private static void DeathPhase(DnfAssets assets, string mapPath, int job, double seconds, Options opts, Tally tally, string name)
+    {
+        if (opts.NoDamage)
+        {
+            Console.WriteLine("  ③ 倒下:--no-damage 主角没有生命值,不测");
+            return;
+        }
+        RoomCombatSession? session;
+        try
+        {
+            session = CreateSession(assets, mapPath, job, opts, true, true);
+        }
+        catch (Exception e)
+        {
+            tally.Check(false, name + " 倒下一段造会话抛了 " + e.GetType().Name);
+            return;
+        }
+        tally.Check(session != null && session.Vitals != null, name + " 倒下一段造不出带生命的会话");
+        if (session == null || session.Vitals == null)
+        {
+            return;
+        }
+        session.Vitals.Damage(session.Vitals.Hp - 1);
+        CombatRun run = Fight(session, seconds, true);
+        Console.WriteLine("  ③ 生命压到 1 再打 " + (run.SimulatedMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture) + " 秒:主角被打 " + session.HeroHits + " 次,"
+            + (session.HeroDead ? "主角倒下" : "主角活着") + ",死亡语音 " + run.Cues.DieCues + " 条,受击语音 " + run.Cues.HurtCues + " 条,鬼剑士专属语音 " + run.Cues.Leaks + " 条");
+        tally.Check(run.Exception == null, name + " 倒下一段抛了 " + run.Exception);
+        tally.Check(session.HeroDead && session.HeroHits == 1, name + " 生命压到 1 之后没有挨一下就倒(被打 " + session.HeroHits + " 次)");
+        tally.Check(run.Cues.DieCues == 1 && run.Cues.HurtCues == 0, name + " 倒下时的语音不是恰好一条死亡语音(死亡 " + run.Cues.DieCues + " 条、受击 " + run.Cues.HurtCues + " 条)");
+        tally.Check(run.Cues.Leaks == 0, name + " 倒下一段的声音提示里出现了 " + run.Cues.Leaks + " 条鬼剑士专属语音");
+
+        StatusDeath(assets, mapPath, job, opts, tally, name);
+    }
+
+    /// <summary>
+    /// ④ 异常状态致死:房间里没有怪,生命压到 1,挂一个必中的出血,走时间;被那一跳打死——恰好一条死亡语音、没有受击语音、不算被打(状态伤害不计受击次数)。
+    /// 这是会话里"持续伤害把主角打死"的发声点(与被怪物打死的不是同一处)。
+    /// </summary>
+    private static void StatusDeath(DnfAssets assets, string mapPath, int job, Options opts, Tally tally, string name)
+    {
+        RoomCombatSession? session;
+        try
+        {
+            session = CreateSession(assets, mapPath, job, opts, false, true);
+        }
+        catch (Exception e)
+        {
+            tally.Check(false, name + " 状态致死一段造会话抛了 " + e.GetType().Name);
+            return;
+        }
+        if (session == null || session.Vitals == null || session.HeroStatus == null)
+        {
+            tally.Check(false, name + " 状态致死一段造不出带生命与异常状态表的会话");
+            return;
+        }
+        session.Vitals.Damage(session.Vitals.Hp - 1);
+        ActiveStatusApply applied = session.HeroStatus.Apply(
+            ActiveStatusEntry.Create(ActiveStatusKind.Bleeding, ActiveStatusFormulas.CertainProbability, 0, 3000, 100000), session.Vitals.Level, 0.0);
+        var cues = new CueTally();
+        var scratch = new List<SoundCue>();
+        string? failure = null;
+        double ms = 0;
+        try
+        {
+            for (; ms < 6000 && !session.HeroDead; ms += CombatScript.StepMs)
+            {
+                session.Update(CombatScript.StepMs, 0, 0);
+                scratch.Clear();
+                session.DrainSounds(scratch);
+                foreach (SoundCue cue in scratch)
+                {
+                    cues.Add(cue);
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            failure = e.GetType().Name;
+        }
+        Console.WriteLine("  ④ 出血致死:挂上 " + Yn(applied == ActiveStatusApply.Applied) + ",走 " + (ms / 1000.0).ToString("F1", CultureInfo.InvariantCulture) + " 秒后"
+            + (session.HeroDead ? "主角倒下" : "主角活着") + ",死亡语音 " + cues.DieCues + " 条,受击语音 " + cues.HurtCues + " 条,被打 " + session.HeroHits + " 次,鬼剑士专属语音 " + cues.Leaks + " 条");
+        tally.Check(failure == null, name + " 状态致死一段抛了 " + failure);
+        tally.Check(applied == ActiveStatusApply.Applied, name + " 出血没有挂上(" + applied + ")");
+        tally.Check(session.HeroDead && session.HeroHits == 0, name + " 出血没有把生命为 1 的主角打死,或被算成了被打(被打 " + session.HeroHits + " 次)");
+        tally.Check(cues.DieCues == 1 && cues.HurtCues == 0, name + " 出血致死时的语音不是恰好一条死亡语音(死亡 " + cues.DieCues + " 条、受击 " + cues.HurtCues + " 条)");
+        tally.Check(cues.Leaks == 0, name + " 状态致死一段的声音提示里出现了 " + cues.Leaks + " 条鬼剑士专属语音");
+    }
+}

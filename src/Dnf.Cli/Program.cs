@@ -480,6 +480,11 @@ namespace Dnf.Cli
             "      联网城镇里主角按服务端职业显示外观(T-E):逐个职业走宿主同一个入口(基础外观 → 用这个职业的角色脚本造城镇主角 → 站立、行走、奔跑各出一帧),\n" +
             "      统计每个职业能穿的武器与时装有多少画得出来、武器五个动作的动画齐不齐;出图到 out/job-look/(每个职业一张城镇画面、三个动作的总览、枪手穿上时装与武器的对照、选角头像的对照),\n" +
             "      并核对每张图里主角像素不是空的,任何一项不满足退出码为 1(件数来自本机的数据,只打印在终端,不要抄进入库的文件;不打印物品名与路径)。\n" +
+            "  dnf gunner-check profile|combat [--only-job 2|5] [--seconds N] [--seed N] [--dungeon <副本路径>] [--no-damage] [--no-exp]\n" +
+            "      神枪手线 G-1(联网枪手 2 与女枪手 5 进副本按自己的职业档案打近身普攻;宿主开关 -dnfjobcombat 默认关)的本机数据核对。profile:档案字段与职业表一致、角色脚本读得出且 [attack motion] 与\n" +
+            "      [attack info] 各 2 段、基础外观有图层不缺图不带武器、语音表的标签在 audio.xml 里都有且解析得到文件、攻击动画定住帧放行策略前后每一击的毫秒数、宿主选择函数的真值表;\n" +
+            "      combat:用档案造副本房间会话,自动机打 --seconds(默认 60)秒,至少命中一次、没有异常、攻击动画不在同一帧停超过 1 秒、连招打到第二段、声音提示里没有鬼剑士专属语音、受击语音条数对得上挨打次数。\n" +
+            "      只打印个数与毫秒数(来自本机的数据,只在终端看,不要抄进入库的文件);放行毫秒数是占位,这里不验证手感;任何一项不满足退出码为 1。\n" +
             "  dnf enhance-check [--seed N]\n" +
             "      强化、附魔、套装、品级(r15-enhance):读强化表(Etc/upgrade.etc、Etc/amplifyupgrade.etc)、品级样本与整份物品清单,检查结构(表读得进来、惩罚类型与概率在服务端的取值范围、每个稀有度总是成功能升到封顶、\n" +
             "      总是失败时惩罚与表一致、失败频率落在期望附近;套装穿齐才生效、少一件不生效;附魔卡有部位表;真实装备穿上后汇总等于各件加叠加项之和)。环境变量 DNF_ENHANCE_DUMP 给了目录就把表、物品、品级、抽档的规范文本写进去,\n" +
@@ -1061,6 +1066,7 @@ namespace Dnf.Cli
                     return EquipCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
                 case "job-look-check":
                     return JobLookCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
+                case "gunner-check": return GunnerCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts, positional);
                 case "enhance-check":
                     return EnhanceCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
                 case "title-check":
