@@ -72,6 +72,44 @@ public static class FakeWireCodec
         return ms.ToArray();
     }
 
+    /// <summary>
+    /// zlib 的"存储块"写法:<c>78 01</c>、一个不压缩的块(<c>01</c>、长度 u16 小端、长度取反 u16 小端、原数据)、Adler-32(大端)。
+    /// 总长恰好是 <c>11 + 原长</c>。需要"压缩帧体长度可精确指定"的地方用它(例如放弃回城窗口里那几帧的总长,逐帧钉真服观察值);
+    /// 客户端的 zlib 解码(<c>DeflateStream</c>)读得懂存储块,头部 <c>78 01</c> 也过客户端的 zlib 头检查。
+    /// </summary>
+    public static byte[] ZlibStored(byte[] raw)
+    {
+        byte[] data = raw ?? Array.Empty<byte>();
+        if (data.Length > 0xFFFF)
+        {
+            throw new ArgumentOutOfRangeException(nameof(raw), "存储块一块最多 65535 字节");
+        }
+        byte[] result = new byte[11 + data.Length];
+        result[0] = 0x78;
+        result[1] = 0x01;
+        result[2] = 0x01; // 最后一块、存储块
+        result[3] = (byte)data.Length;
+        result[4] = (byte)(data.Length >> 8);
+        result[5] = (byte)~data.Length;
+        result[6] = (byte)(~data.Length >> 8);
+        Buffer.BlockCopy(data, 0, result, 7, data.Length);
+        WriteU32Be(result, 7 + data.Length, Adler32(data));
+        return result;
+    }
+
+    /// <summary>Adler-32(RFC 1950):a 从 1、b 从 0 起,按字节累加,模 65521;结果高 16 位是 b、低 16 位是 a。</summary>
+    public static uint Adler32(byte[] data)
+    {
+        uint a = 1;
+        uint b = 0;
+        for (int i = 0; i < data.Length; i++)
+        {
+            a = (a + data[i]) % 65521u;
+            b = (b + a) % 65521u;
+        }
+        return (b << 16) | a;
+    }
+
     /// <summary>15 字节服务端到客户端帧头(类、包号、总长、双 CRC32N)。</summary>
     public static byte[] BuildServerFrame(byte packetClass, ushort packetId, byte[] body)
     {
@@ -107,6 +145,16 @@ public static class FakeWireCodec
         byte[] innerBody = innerPlainPayload ?? Array.Empty<byte>();
         bool compressed = innerPacketId == 2 || innerPacketId == 9 || innerPacketId == 0x57;
         byte[] bodyBytes = compressed ? ZlibCompress(innerBody) : innerBody;
+        return BuildEnvelope561FrameFromBody(innerClass, innerPacketId, bodyBytes, seq, algo);
+    }
+
+    /// <summary>
+    /// 与 <see cref="BuildEnvelope561Frame"/> 相同,但内层帧体由调用方给定、不再按包号压缩(压缩类包号要自己给出 zlib 流,
+    /// 例如 <see cref="ZlibStored"/> 拼出精确长度的帧体)。
+    /// </summary>
+    public static byte[] BuildEnvelope561FrameFromBody(byte innerClass, ushort innerPacketId, byte[] innerBodyBytes, uint seq, int algo = 19)
+    {
+        byte[] bodyBytes = innerBodyBytes ?? Array.Empty<byte>();
 
         byte[] innerPacket = BuildServerFrame(innerClass, innerPacketId, bodyBytes);
 

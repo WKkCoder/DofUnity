@@ -68,6 +68,9 @@ public sealed class LoopbackOnlineStack : IDisposable
     public string GatewayAesKeyHex => FakeWireCodec.HexLower(_gatewayKey);
     public int DirectoryPort => _directory.Port;
     public int ChannelPort => _channel.Port;
+
+    /// <summary>游戏频道假服本体(严格模式下用来查用户状态、读脱敏日志、改测试钩子)。</summary>
+    public FakeGameChannelServer Channel => _channel;
     public int DirectoryRequestsServed => _directory.RequestsServed;
     public int ChannelAcceptedConnections => _channel.AcceptedConnections;
     public int ChannelActiveConnections => _channel.ActiveConnections;
