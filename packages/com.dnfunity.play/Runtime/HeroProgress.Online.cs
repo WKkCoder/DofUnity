@@ -25,6 +25,110 @@ namespace Dnf.Play
         /// <summary>是否因为服务端职业非鬼剑士而显式退回了鬼剑士外观与技能。</summary>
         public bool IsJobFallback { get; private set; }
 
+        private Func<ItemInfo, bool> _combatWeaponFilter;
+        private ItemInfo _combatWeaponChecked;
+        private bool _combatWeaponAllowed;
+
+        /// <summary>
+        /// 服务端穿着的武器的脚本路径(规范化的小写 PVF 路径),不受 <see cref="RestrictCombatWeapon"/> 限制;没穿武器返回 null。
+        /// 联网按职业显示外观时,城镇里主角的外观用它(<see cref="AvatarSession"/>);没有装筛子时与 <see cref="WeaponPath"/> 完全相同。
+        /// 还没收到过装备数据(<see cref="ApplyOnlineItems"/> 带装备数据的包)时,用角色列表紧凑记录里的那把(<see cref="SeedOnlineLook"/>),只做外观。
+        /// </summary>
+        public string WornWeaponPath => Worn.Get(EquipmentParts.Weapon)?.Path ?? (_equipDataSeen ? null : _seedWeapon?.Path);
+
+        private ItemInfo _seedWeapon;
+        private bool _equipDataSeen;
+
+        /// <summary>
+        /// 城镇外观的起点(T-D 的降险办法:外观不依赖进城后"自己的详细视图"能不能解开):选中角色在角色列表里的紧凑记录(槽 0 到 9 时装、槽 10 武器)。
+        /// 只管外观:时装记进 <see cref="OnlineAvatarItems"/>(与 <see cref="ApplyOnlineItems"/> 写的是同一份清单),武器只让 <see cref="WornWeaponPath"/> 有值,
+        /// 不进装备栏(<see cref="Worn"/>)、不影响属性与副本战斗用的 <see cref="WeaponPath"/>。编号查不到、不是装备或部位对不上的件整件忽略;同一槽后一条为准。
+        /// 一旦 <see cref="ApplyOnlineItems"/> 收到带装备数据的包(自己的视图或身上装备增量),就以那个包为准、这里的起点作废;
+        /// 此后再调用本方法什么也不做。只给联网主角用。返回记下的件数。
+        /// </summary>
+        public int SeedOnlineLook(IEnumerable<OnlineItemSlotEntry> entries)
+        {
+            if (!_isOnline)
+            {
+                throw new InvalidOperationException("只有联网主角才能设置外观的起点");
+            }
+            if (entries == null || _equipDataSeen)
+            {
+                return 0;
+            }
+            var avatars = new List<OnlineItemSlotEntry>();
+            ItemInfo weapon = null;
+            int unknownItemCount = 0;
+            int invalidEquipSlotCount = 0;
+            foreach (OnlineItemSlotEntry entry in entries)
+            {
+                if (entry == null)
+                {
+                    continue;
+                }
+                if (entry.Slot != EquipmentParts.Weapon)
+                {
+                    avatars.Add(entry);
+                    continue;
+                }
+                ItemInfo info = LookupOnlineItem(entry.ItemCode);
+                if (info != null && info.IsEquipment && info.Part == EquipmentParts.Weapon)
+                {
+                    weapon = info;
+                }
+            }
+            int applied = ApplyOnlineAvatars(avatars, ref unknownItemCount, ref invalidEquipSlotCount);
+            _seedWeapon = weapon;
+            return applied + (weapon != null ? 1 : 0);
+        }
+
+        /// <summary>
+        /// 给"战斗用的武器"装一个筛子:装上之后,<see cref="WeaponPath"/>(副本里的战斗会话、副本房间读它)在服务端那把武器不合筛子(<paramref name="canFight"/> 返回 false 或抛异常)时返回 null,
+        /// 战斗这一侧就退回起手武器——联网非鬼剑士在副本里仍按鬼剑士战斗,拿别的职业的武器配鬼剑士的外观会没有图层与攻击框、打不到怪。
+        /// 对同一把武器只问一次(记住上一把的答案);穿上别的武器才重新问。不装筛子(默认)时 <see cref="WeaponPath"/> 与以前一模一样。传 null 摘掉筛子。
+        /// </summary>
+        public void RestrictCombatWeapon(Func<ItemInfo, bool> canFight)
+        {
+            _combatWeaponFilter = canFight;
+            _combatWeaponChecked = null;
+            _combatWeaponAllowed = false;
+        }
+
+        private bool AllowsCombatWeapon(ItemInfo weapon)
+        {
+            if (_combatWeaponFilter == null)
+            {
+                return true;
+            }
+            if (!ReferenceEquals(weapon, _combatWeaponChecked))
+            {
+                bool allowed;
+                try
+                {
+                    allowed = _combatWeaponFilter(weapon);
+                }
+                catch (Exception)
+                {
+                    allowed = false;
+                }
+                _combatWeaponChecked = weapon;
+                _combatWeaponAllowed = allowed;
+            }
+            return _combatWeaponAllowed;
+        }
+
+        private readonly ItemInfo[] _onlineAvatarByPart = new ItemInfo[EquipmentParts.AuroraAvatar + 1];
+        private IReadOnlyList<ItemInfo> _onlineAvatarItems = Array.AsReadOnly(new ItemInfo[0]);
+
+        /// <summary>
+        /// 服务端下发的、身上穿着的时装(槽 0 到 9,按部位号从小到大,认得出且部位对得上的件)。只管"外观",不进装备栏(<see cref="Worn"/>)、不影响属性;
+        /// 联网主角由 <see cref="ApplyOnlineItems"/> 写入,离线与没同步过时是空表。
+        /// </summary>
+        public IReadOnlyList<ItemInfo> OnlineAvatarItems => _onlineAvatarItems;
+
+        /// <summary>服务端时装清单的变化次数(哪个部位穿哪件变了才加一;只是换了强化等级之类不算):宿主据此重新同步主角外观。</summary>
+        public int OnlineAvatarVersion { get; private set; }
+
         /// <summary>
         /// 按联网选中角色在内存中建立主角进度(绝不读写离线 <see cref="HeroSave"/>):
         /// 仅鬼剑士(<see cref="EquipRules.SwordmanJob"/>)套用真实一转与觉醒成长增量;其他职业显式退回鬼剑士基础数据并标记 <see cref="IsJobFallback"/>。
@@ -64,6 +168,7 @@ namespace Dnf.Play
             progress.Job = chr.Job;
             progress.IsJobFallback = fallback;
             progress.AttachSkills(SkillCatalog.Load(data, chr.Job), chr.Tags.Lines, grantTotalPoints: true);
+            progress.SeedOnlineLook(profile.AppearanceSeed);   // 外观先以角色列表里的紧凑记录起步;进城后收到装备数据再以它为准(T-D)
             return progress;
         }
 
@@ -114,6 +219,7 @@ namespace Dnf.Play
             int unknownItemCount = 0;
             long overflowItemCount = 0;
             int invalidEquipSlotCount = 0;
+            int avatarsApplied = 0;
 
             if (data.HasGold)
             {
@@ -186,6 +292,8 @@ namespace Dnf.Play
             if (data.HasEquipData)
             {
                 equipsSynced = true;
+                _equipDataSeen = true;   // 装备数据到了,以它为准:角色列表紧凑记录的起点作废(SeedOnlineLook)
+                _seedWeapon = null;
                 var desired = new ItemInfo[EquipmentSlots.Count];
                 IReadOnlyList<OnlineItemSlotEntry> wornEquips = data.WornEquips;
                 for (int i = 0; i < wornEquips.Count; i++)
@@ -231,6 +339,7 @@ namespace Dnf.Play
                     }
                 }
                 equipsApplied = Worn.EquippedCount;
+                avatarsApplied = ApplyOnlineAvatars(data.WornAvatars, ref unknownItemCount, ref invalidEquipSlotCount);
             }
 
             int clampedOverflow = overflowItemCount > int.MaxValue ? int.MaxValue : (int)overflowItemCount;
@@ -248,7 +357,65 @@ namespace Dnf.Play
                 data.UnmodeledCargoCount,
                 data.UnmodeledPetBagCount,
                 data.UnmodeledAccountCargoCount,
-                data.UnmodeledExpandEquipCount);
+                data.UnmodeledExpandEquipCount,
+                avatarsApplied);
+        }
+
+        /// <summary>
+        /// 把服务端的时装槽(0 到 9)记成外观清单:槽号越界、物品的部位与槽号对不上的算槽位无效,编号查不到或不是装备的算未知,都不记;
+        /// 同一槽给了多条时后一条为准。清单(按部位)与上一次不同才让 <see cref="OnlineAvatarVersion"/> 加一。返回记下的件数。
+        /// </summary>
+        private int ApplyOnlineAvatars(IReadOnlyList<OnlineItemSlotEntry> entries, ref int unknownItemCount, ref int invalidEquipSlotCount)
+        {
+            var desired = new ItemInfo[_onlineAvatarByPart.Length];
+            for (int i = 0; entries != null && i < entries.Count; i++)
+            {
+                OnlineItemSlotEntry entry = entries[i];
+                if (entry == null)
+                {
+                    continue;
+                }
+                int part = entry.Slot;
+                if (part < 0 || part >= desired.Length)
+                {
+                    invalidEquipSlotCount++;
+                    continue;
+                }
+                ItemInfo info = LookupOnlineItem(entry.ItemCode);
+                if (info == null || !info.IsEquipment)
+                {
+                    unknownItemCount++;
+                    continue;
+                }
+                if (info.Part != part)
+                {
+                    invalidEquipSlotCount++;
+                    continue;
+                }
+                desired[part] = info;
+            }
+            bool changed = false;
+            var list = new List<ItemInfo>(desired.Length);
+            for (int part = 0; part < desired.Length; part++)
+            {
+                ItemInfo before = _onlineAvatarByPart[part];
+                ItemInfo next = desired[part];
+                if ((before == null) != (next == null) || (before != null && before.Code != next.Code))
+                {
+                    changed = true;
+                }
+                _onlineAvatarByPart[part] = next;
+                if (next != null)
+                {
+                    list.Add(next);
+                }
+            }
+            if (changed)
+            {
+                _onlineAvatarItems = Array.AsReadOnly(list.ToArray());
+                OnlineAvatarVersion++;
+            }
+            return list.Count;
         }
 
         private ItemInfo LookupOnlineItem(uint itemCode)

@@ -118,7 +118,14 @@ namespace Dnf.Render
                 }
                 _weaponFiles = map;
             }
-            return _weaponFiles.TryGetValue(fileName.ToLowerInvariant(), out string full) ? full : null;
+            string key = fileName.ToLowerInvariant();
+            if (_weaponFiles.TryGetValue(key, out string full))
+            {
+                return full;
+            }
+            // 回退(T-E):有的职业(法师、牧师和各个 AT 职业)的武器图文件名在种类前带着部件文件名前缀(例如 mg_staff0003c.img);
+            // 原名找得到时一律用原名,所以鬼剑士、格斗家、枪手、盗贼、暗黑剑士的结果与以前逐字相同(前缀为空时这一次查找与上一次相同,仍是找不到)
+            return _weaponFiles.TryGetValue(FilePrefix + key, out string prefixed) ? prefixed : null;
         }
     }
 
@@ -127,6 +134,9 @@ namespace Dnf.Render
     /// 图片编号规则(对全库 swordman 的 6,843 件装备脚本核对过,证据 E-065):
     ///   换装部件(层名形如 coat_a)的 IMG = sm_&lt;部件&gt;&lt;A×100+B,四位&gt;&lt;字母&gt;.img,A、B 是 [variation] 的两个数;
     ///   武器(层名形如 katanac)的 IMG = &lt;种类&gt;&lt;B,四位&gt;&lt;字母&gt;.img,只看第二个数。
+    /// 另两条只在上面的名字找不到时才用(T-E,用本机全库核对过各职业的武器图文件名):
+    ///   法师、牧师与各 AT 职业的武器图文件名在种类前带部件文件名前缀(&lt;前缀&gt;&lt;种类&gt;&lt;B,四位&gt;&lt;字母&gt;.img,前缀与皮肤图的一样);
+    ///   AT 职业的武器层名开头多一个 at_(at_musketc),文件名里没有它。
     /// </summary>
     public sealed class AvatarItem
     {
@@ -240,28 +250,33 @@ namespace Dnf.Render
             var layers = new List<AvatarLayer>(raw.Count);
             if (hasVariation)
             {
+                bool weapon = string.Equals(equipmentType, "[weapon]", StringComparison.OrdinalIgnoreCase);
                 foreach (KeyValuePair<int, string> r in raw)
                 {
-                    layers.Add(new AvatarLayer(r.Value, r.Key, ImagePathFor(cls, r.Value, a, b)));
+                    layers.Add(new AvatarLayer(r.Value, r.Key, ImagePathFor(cls, r.Value, a, b, weapon)));
                 }
             }
             return new AvatarItem(equPath, equipmentType, hasVariation, a, b, layers, subType);
         }
 
-        private static string ImagePathFor(AvatarClass cls, string layerName, int a, int b)
+        private static string ImagePathFor(AvatarClass cls, string layerName, int a, int b, bool weapon)
         {
             string lower = layerName.ToLowerInvariant();
             int underscore = lower.IndexOf('_');
-            if (underscore > 0)
+            // 各个 AT 职业(女枪手、女格斗家、女法师)的武器层名在最前面多一个 at_(at_musketc),图片名里没有它;
+            // 只有"武器、层名以 at_ 开头"这一种情况按武器处理,换装部件的层名 coat_a 的下划线是"部件_字母",不是前缀
+            bool atWeapon = weapon && lower.StartsWith("at_", StringComparison.Ordinal);
+            if (underscore > 0 && !atWeapon)
             {
                 string part = lower.Substring(0, underscore);
                 string suffix = lower.Substring(underscore + 1);
                 return cls.AvatarRoot + "/" + part + "/" + cls.FilePrefix + part
                     + (a * 100 + b).ToString("D4", CultureInfo.InvariantCulture) + suffix + ".img";
             }
-            // 武器:层名 = 种类 + 字母(+ 可选的一位数字),例如 katanac、beamswdb1
-            int cut = lower.Length - 1;
-            if (cut > 0 && char.IsDigit(lower[cut]))
+            // 武器:层名 = 种类 + 字母(+ 可选的一位数字),例如 katanac、beamswdb1;AT 职业的 at_ 取掉再按种类找
+            string kind = atWeapon ? lower.Substring(3) : lower;
+            int cut = kind.Length - 1;
+            if (cut > 0 && char.IsDigit(kind[cut]))
             {
                 cut--;
             }
@@ -269,7 +284,7 @@ namespace Dnf.Render
             {
                 return null;
             }
-            string file = lower.Substring(0, cut) + b.ToString("D4", CultureInfo.InvariantCulture) + lower.Substring(cut) + ".img";
+            string file = kind.Substring(0, cut) + b.ToString("D4", CultureInfo.InvariantCulture) + kind.Substring(cut) + ".img";
             return cls.ResolveWeaponImage(file);
         }
     }

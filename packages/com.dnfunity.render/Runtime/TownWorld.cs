@@ -10,7 +10,8 @@ namespace Dnf.Render
     /// </summary>
     public static class TownWorld
     {
-        public static TownSession CreateSession(DnfAssets assets, TownAtlas atlas, TownPlace place, AvatarOutfit outfit = null)
+        /// <param name="chrPath">主角的角色脚本(站立、走、跑等城镇动作取自它);没给就是鬼剑士的(<see cref="DemoHero.SwordmanChrPath"/>)。联网主角按服务端职业显示外观时给自己职业的那一个,<paramref name="outfit"/> 要用同一个职业的换装布局。</param>
+        public static TownSession CreateSession(DnfAssets assets, TownAtlas atlas, TownPlace place, AvatarOutfit outfit = null, string chrPath = null)
         {
             if (assets == null)
             {
@@ -24,7 +25,7 @@ namespace Dnf.Render
                 ?? throw new DnfFormatException("城镇图册里没有这块区域: " + place.Town + "/" + place.Area);
             TownArrival arrival = atlas.Arrive(place);
             outfit = outfit ?? DemoHero.CreateOutfit(assets);
-            TownHero hero = TownHero.Create(assets, DemoHero.SwordmanChrPath, outfit, info.Walkable, arrival.X, arrival.Y, arrival.FacingLeft,
+            TownHero hero = TownHero.Create(assets, chrPath ?? DemoHero.SwordmanChrPath, outfit, info.Walkable, arrival.X, arrival.Y, arrival.FacingLeft,
                 TownHero.TownRestTag);
             RoomMap map = RoomMap.Read(assets, info.MapPath);
             RoomContent room = RoomContent.Load(assets, map);

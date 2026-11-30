@@ -18,6 +18,8 @@ namespace Dnf.Client
         private OnlineCharacterSelectOptions _onlineSelectOptions;
         private TownAtlas _onlineAtlas;
         private OnlineTownController _onlineTown;
+        private JobLook _onlineJobLook;                       // 非鬼剑士按服务端职业显示外观时的职业(T-E);null 是老行为(鬼剑士外观)
+        private OnlineLookReport? _onlineLookLogged;          // 最近一次写进日志的外观对账(变了才再写)
 
         private static long OnlineNowMs()
         {
@@ -79,6 +81,8 @@ namespace Dnf.Client
             _session = null;
             _progress = null;
             _avatars = null;
+            _onlineJobLook = null;
+            _onlineLookLogged = null;
             _questBook = null;
             _questTried = false;
             _questHud = null;
@@ -111,10 +115,91 @@ namespace Dnf.Client
             if (progress != null)
             {
                 _progress = progress;
-                _onlineTown.BindOnlineItems(progress, _assets, SyncHeroLook, applyInitial: false);
-                CreateAvatars();
+                _onlineTown.BindOnlineItems(progress, _assets, OnOnlineEquipsChanged, applyInitial: false);
+                if (!TryCreateOnlineJobAvatars(progress))
+                {
+                    CreateAvatars();
+                }
             }
             return progress;
+        }
+
+        /// <summary>
+        /// 联网的非鬼剑士:装扮会话按服务端职业造(<see cref="AvatarSession.ForJob"/>:职业的基础形象,服务端的武器与时装在每次同步时穿上),
+        /// 并让副本里战斗用的武器仍限定为鬼剑士穿得出来的(<see cref="HeroLook.RestrictCombatToSwordman"/>)。
+        /// 成功返回 true(状态条改成"外观按职业显示,副本战斗与技能暂按鬼剑士");职业没有外观、老城镇、基础形象读不出来时返回 false,
+        /// 调用方照旧造鬼剑士的装扮会话(旧行为),日志写一行 event=look outcome=unavailable。鬼剑士与离线不进这里。
+        /// </summary>
+        private bool TryCreateOnlineJobAvatars(HeroProgress progress)
+        {
+            _onlineJobLook = null;
+            OnlineHeroProfile profile = _onlineTown?.Profile;
+            if (profile == null || progress == null || _assets == null || !profile.JobFallback)
+            {
+                return false;
+            }
+            if (_legacyTown)
+            {
+                Debug.Log(OnlineTownLog.LookUnavailable(profile.Job, "legacy_town"));
+                return false;
+            }
+            JobLook look = JobLook.For(profile.Job);
+            if (look == null || !profile.LookSupported)
+            {
+                Debug.Log(OnlineTownLog.LookUnavailable(profile.Job, "unsupported_job"));
+                return false;
+            }
+            try
+            {
+                AvatarSession session = AvatarSession.ForJob(_assets, progress, look);
+                if (!session.Ready)
+                {
+                    Debug.Log(OnlineTownLog.LookUnavailable(profile.Job, "base_unavailable"));
+                    return false;
+                }
+                _avatars = session;
+                _onlineJobLook = look;
+                HeroLook.RestrictCombatToSwordman(_assets, progress);
+                profile.ApplyLookState(true);
+                Debug.Log("DNF_AVATAR session ready=" + session.Ready + " joblook=true");
+                return true;
+            }
+            catch (Exception e)
+            {
+                _avatars = null;
+                _onlineJobLook = null;
+                Debug.Log(OnlineTownLog.LookUnavailable(profile.Job, "problem_" + e.GetType().Name));
+                return false;
+            }
+        }
+
+        /// <summary>造好城镇世界(<see cref="AtlasTownWorld"/>)之后调:按服务端职业显示外观时,让它造主角用这个职业的角色脚本与基础形象;其余情况原样返回。</summary>
+        private ITownWorld ApplyOnlineJobLook(ITownWorld townWorld)
+        {
+            if (_onlineJobLook != null && townWorld is AtlasTownWorld atlasWorld && !atlasWorld.UseJobLook(_onlineJobLook))
+            {
+                Debug.Log(OnlineTownLog.LookUnavailable(_onlineJobLook.Job, "town_base_unavailable"));
+            }
+            return townWorld;
+        }
+
+        /// <summary>服务端装备或时装变了:城镇里的主角立刻换上(<see cref="SyncHeroLook"/>),外观对账有变化就写一行日志。</summary>
+        private void OnOnlineEquipsChanged()
+        {
+            SyncHeroLook();
+            LogOnlineLookIfChanged();
+        }
+
+        /// <summary>外观与服务端数据的对账(武器去向、时装件数与跳过数,只有计数)变了就写一行 <c>DNF_ONLINE stage=town event=look</c>;第一次造出城镇主角之后也会写一次。</summary>
+        private void LogOnlineLookIfChanged()
+        {
+            OnlineLookReport? report = _avatars?.LookReport;
+            if (!report.HasValue || (_onlineLookLogged.HasValue && _onlineLookLogged.Value.Equals(report.Value)))
+            {
+                return;
+            }
+            _onlineLookLogged = report;
+            Debug.Log(OnlineTownLog.Look(report.Value));
         }
 
         private void RecordOnlineSafePosition()
@@ -135,6 +220,7 @@ namespace Dnf.Client
             if (_onlineTown != null && _flow != null && _flow.Stage == GameStage.Town)
             {
                 _onlineTown.Poll(OnlineNowMs());
+                LogOnlineLookIfChanged();
             }
         }
 
