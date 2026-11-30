@@ -63,6 +63,21 @@ public sealed class StrictKeepaliveServerTests
     }
 
     [Fact]
+    public async Task A_repeated_login_on_the_same_connection_keeps_the_one_timer_and_its_original_schedule()
+    {
+        using var rig = new StrictRig();
+        FakeProtocolClient client = await rig.LoginAsync();
+        rig.Clock.Advance(S(100));
+
+        int target = client.OuterFrames + 8;
+        await client.LoginAsync(StrictRig.Account);   // 同一连接上再登一次(协议之外的行为):假服不重挂保活,不另起第二个定时器
+        Assert.True(await client.WaitOuterFramesAsync(target), "第二次登录之后没收到 8 个外层帧");
+
+        Assert.Equal(1, rig.Clock.PendingCount);
+        Assert.Equal(S(200), rig.Clock.NextDueIn.Value);   // 仍按第一次登录起算的 300 秒:再过 200 秒到点
+    }
+
+    [Fact]
     public async Task Three_unanswered_pings_are_followed_on_the_fourth_tick_by_0_199_with_reason_8_and_a_disconnect()
     {
         using var rig = new StrictRig();
