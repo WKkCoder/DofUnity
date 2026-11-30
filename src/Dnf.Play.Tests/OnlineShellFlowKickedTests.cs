@@ -145,6 +145,91 @@ public sealed class OnlineShellFlowKickedTests
         Assert.Equal(1, rig.Backend.DisconnectCalls);
     }
 
+    /// <summary>
+    /// 两个后台线程同时报"掉线"与"被踢"(<see cref="OnlineShellFlow.NotifyDisconnected(ShellDisconnectCause)"/> 约定可以在任何线程上调):
+    /// 不论交错成什么样,两边都调完之后标志只能是"被踢"——掉线先到不能把被踢挡掉,一次比较交换失败也不能让被踢丢掉。
+    /// 依赖私有字段名 <c>_disconnectFlag</c>(只用来每轮清零与读回)。正确的实现在任何交错下都通过;所以这条只可能因为实现写错而失败:
+    /// 每一轮由主线程清零、同时放行两个线程(掉线那边按轮次错开几十纳秒)、等两边都调完再读回,跑十万轮,让"被踢那边读到 0、
+    /// 掉线那边在它比较交换之前抢先写了 1"这种几纳秒的窗口被撞上很多次。
+    /// </summary>
+    [Fact]
+    public void Concurrent_loss_and_kick_notifications_always_settle_on_the_kicked_state()
+    {
+        const int Rounds = 100_000;
+        var rig = new ShellRig();
+        FieldInfo flag = typeof(OnlineShellFlow).GetField("_disconnectFlag", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        int go = 0;
+        int lostDone = 0;
+        int kickDone = 0;
+        Exception failure = null;
+
+        void Worker(ShellDisconnectCause cause, bool stagger)
+        {
+            try
+            {
+                for (int round = 1; round <= Rounds; round++)
+                {
+                    var wait = new SpinWait();
+                    while (Volatile.Read(ref go) < round)
+                    {
+                        wait.SpinOnce(-1);
+                    }
+                    if (stagger)
+                    {
+                        Thread.SpinWait(round & 31);
+                    }
+                    rig.Flow.NotifyDisconnected(cause);
+                    if (cause == ShellDisconnectCause.Lost)
+                    {
+                        Volatile.Write(ref lostDone, round);
+                    }
+                    else
+                    {
+                        Volatile.Write(ref kickDone, round);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                failure = e;
+                Volatile.Write(ref lostDone, int.MaxValue);
+                Volatile.Write(ref kickDone, int.MaxValue);
+            }
+        }
+
+        var lost = new Thread(() => Worker(ShellDisconnectCause.Lost, true)) { IsBackground = true };
+        var kick = new Thread(() => Worker(ShellDisconnectCause.Kicked, false)) { IsBackground = true };
+        int wrong = 0;
+        lost.Start();
+        kick.Start();
+        try
+        {
+            for (int round = 1; round <= Rounds && failure == null; round++)
+            {
+                flag.SetValue(rig.Flow, 0);
+                Volatile.Write(ref go, round);
+                var wait = new SpinWait();
+                while (Volatile.Read(ref lostDone) < round || Volatile.Read(ref kickDone) < round)
+                {
+                    wait.SpinOnce(-1);
+                }
+                if ((int)flag.GetValue(rig.Flow)! != 2)
+                {
+                    wrong++;
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref go, int.MaxValue);        // 万一提前退出,放开还在等的工作线程
+            lost.Join();
+            kick.Join();
+        }
+
+        Assert.Null(failure);
+        Assert.Equal(0, wrong);
+    }
+
     /// <summary>通知被处理一次就清掉:下一次轮询不会再来一遍,下一轮连接的掉线也不会带着上一轮的"被踢"。</summary>
     [Fact]
     public void A_handled_kick_does_not_colour_the_next_disconnect()
