@@ -279,6 +279,30 @@ public sealed class OnlineDungeonFlowGapEntryTests
     }
 
     /// <summary>
+    /// 保护"被禁条目的回退落在夹紧后的难度上":请求难度负数夹到 0、超出该副本上限夹到上限、范围内原样,日志里写的就是最终的难度。
+    /// (控制器先夹一次再交给流程,选择屏的构造函数拿同一个上限又夹一次:两道夹法的结果相同,所以只去掉前一道看不出区别;这条钉的是最终落点。)
+    /// </summary>
+    [Theory]
+    [InlineData(0, -4, 0, 3)]   // 副本 A 上限 3:负数 → 0
+    [InlineData(0, 2, 2, 3)]    // 范围内原样
+    [InlineData(0, 9, 3, 3)]    // 超出 → 上限 3
+    [InlineData(1, 3, 1, 1)]    // 副本 B 上限 1:3 → 1
+    [InlineData(1, 0, 0, 1)]    // 难度 0 原样
+    public void A_blocked_entry_reopens_the_select_screen_on_the_clamped_difficulty(int entryIndex, int requested, int expected, int expectedMax)
+    {
+        using var rig = new Rig();
+        rig.Flow.EnterTown("boot");
+        rig.Table.MarkServerRejected(entryIndex == 0 ? DungeonAId : DungeonBId, null);
+
+        rig.Flow.OnlineStartDungeon(rig.Entries[entryIndex], requested);
+
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(entryIndex, rig.Flow.Select.Index);
+        Assert.Equal(expected, rig.Flow.Select.Difficulty);
+        Assert.Equal(new[] { P + "event=select outcome=blocked difficulty=" + expected + " max=" + expectedMax + " reason=ServerRejected" }, rig.Logs());
+    }
+
+    /// <summary>
     /// 保护"难度夹紧":请求难度先夹到 [0, min(该副本上限, 3)]——负数夹到 0、超出上限夹到上限;
     /// 夹紧后的值同时进日志、进选副本命令(第三字节前的模式字节)。
     /// </summary>
