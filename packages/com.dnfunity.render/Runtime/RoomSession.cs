@@ -344,5 +344,59 @@ namespace Dnf.Render
             }
             return CreateRoom(assets, map, gates, DefaultOutfit(assets, weaponEqu), x, y, facingLeft);
         }
+
+        /// <summary>
+        /// 同 <see cref="CreateRoom(DnfAssets, RoomMap, IReadOnlyList{RoomGate}, AvatarOutfit, double, double, bool)"/>,
+        /// 但主角的角色脚本由调用方给(<paramref name="chrPath"/>,不再固定是鬼剑士的),并可挂一份攻击动画"定住帧"放行策略(<paramref name="holdFramePolicy"/>,
+        /// null 是不覆盖、与旧重载一样)。联网枪手进副本用(G-1);外观(<paramref name="outfit"/>)由调用方按职业造。
+        /// 造法与旧重载逐句相同:为了让鬼剑士的路径一个字也不动,旧重载没有改成转调这里。
+        /// </summary>
+        public static RoomSession CreateRoom(DnfAssets assets, RoomMap map, IReadOnlyList<RoomGate> gates, AvatarOutfit outfit,
+            double x, double y, bool facingLeft, string chrPath, HoldFramePolicy holdFramePolicy)
+        {
+            if (string.IsNullOrEmpty(chrPath))
+            {
+                throw new ArgumentException("角色脚本路径不能为空", nameof(chrPath));
+            }
+            RoomContent content = RoomContent.Load(assets, map, gates);
+            TownHero hero = TownHero.Create(assets, chrPath, outfit, new RoomWalkArea(map, content.Objects), x, y, facingLeft,
+                TownHero.TownRestTag);
+            hero.LoadBattleRest(assets, chrPath);
+            hero.HoldFramePolicy = holdFramePolicy;
+            hero.BattleStance = true;
+            hero.Blocker = new GateBodies(gates, hero.BodyWidth, hero.BodyDepth);   // 出口的门框与墙挡路(证据 E-072、E-074)
+            var camera = new TownCamera(0, map.MaxCameraX, hero.X, maxY: map.ExtendedHeightPixels);
+            if (map.ExtendedHeightPixels > 0)
+            {
+                camera.Follow(hero.X, hero.Y);   // 纵向镜头从最大值起步,按死区追到主角
+            }
+            return new RoomSession(assets, content, hero, camera);
+        }
+
+        /// <summary>
+        /// 同 <see cref="CreateSession(DnfAssets, string, string)"/>,但主角的外观、角色脚本与定住帧策略由调用方给(见
+        /// <see cref="CreateRoom(DnfAssets, RoomMap, IReadOnlyList{RoomGate}, AvatarOutfit, double, double, bool, string, HoldFramePolicy)"/>):
+        /// 读地图,按摆法摆出口,把 <paramref name="outfit"/> 外观的主角放在出生点。造法与旧重载逐句相同。
+        /// </summary>
+        public static RoomSession CreateSession(DnfAssets assets, string mapPath, AvatarOutfit outfit, string chrPath, HoldFramePolicy holdFramePolicy)
+        {
+            RoomMap map = RoomMap.Read(assets, mapPath);
+            bool hasSlice = TryGetSlice(mapPath, out RoomSlice slice);
+            List<RoomGate> gates = hasSlice ? BuildGates(assets, map, slice) : null;
+
+            double x, y;
+            bool facingLeft = false;
+            if (hasSlice && slice.HasSpawn)
+            {
+                x = slice.SpawnX;
+                y = slice.SpawnY;
+                facingLeft = slice.SpawnFacingLeft;
+            }
+            else
+            {
+                DefaultSpawn(map, out x, out y);
+            }
+            return CreateRoom(assets, map, gates, outfit, x, y, facingLeft, chrPath, holdFramePolicy);
+        }
     }
 }
