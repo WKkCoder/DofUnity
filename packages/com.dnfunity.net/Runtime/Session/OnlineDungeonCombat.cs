@@ -499,6 +499,14 @@ namespace Dnf.Net.Session
         public TimeSpan GiveUpTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
         /// <summary>
+        /// 本端没发放弃回城命令(1/45)的时候,看见完整回城串((0/23 且 0/24)或(0/24 且 0/2),与到达顺序无关,各只算一次)就认定"服务端先把人推回了城镇"
+        /// (例如服务端的装载超时踢出,审计 L-31):状态机置 <see cref="OnlineDungeonCombat.ServerReturned"/>,跑器随即以 <see cref="OnlineDungeonCombatOutcome.ServerReturned"/> 收尾。
+        /// 缺省 false:不改任何既有行为(探针、既有调用方在战斗阶段仍把这几帧当透传)。已发过放弃命令之后不看它(放弃有自己的回城判据)。
+        /// 【推断】真服战斗阶段不会无故成对推 0/24 与 0/2(或 0/23 与 0/24):没有真服对照样本;若有,会被误判成被踢,宿主可以把这个选项关掉。
+        /// </summary>
+        public bool StopOnServerReturn { get; set; }
+
+        /// <summary>
         /// 逐帧日志:缺省 false(关)。打开后跑器每收到一帧写一行(包类、包号、整帧总长,以及这一帧是不是被判为"紧跟信封的内层副本"而跳过),
         /// 每个 561 信封再写一行(拆开了、或没拆开及其原因),用来在真服上对账"服务端到底推了哪些帧"。
         /// 只写类、包号与长度,<b>绝不写载荷内容</b>;最多写前 <see cref="OnlineDungeonCombatRunner.MaxFrameLogFrames"/> 帧,之后的帧只计数,收场前补一行总数。
@@ -643,6 +651,11 @@ namespace Dnf.Net.Session
         private bool _seenAreaUsers;
         private bool _seenUserInfo;
         private bool _returnedToTown;
+        private readonly bool _stopOnServerReturn;
+        private bool _serverSeenUserArea;
+        private bool _serverSeenAreaUsers;
+        private bool _serverSeenUserInfo;
+        private volatile bool _serverReturned;
         private volatile UserAreaNotice _userArea;
         private volatile AreaUsersNotice _areaUsers;
 
@@ -667,6 +680,7 @@ namespace Dnf.Net.Session
             _loadedPayload = options?.LoadedPayload ?? (() => OnlineCombatPayloads.BuildRoomLoaded());
             _acknowledgeRoomLoaded = options?.AcknowledgeRoomLoaded ?? true;
             _maxMoveRefusalsPerRoom = options?.MaxMoveRefusalsPerRoom ?? 3;
+            _stopOnServerReturn = options?.StopOnServerReturn ?? false;
             if (_maxMoveRefusalsPerRoom < 1)
             {
                 throw new ArgumentOutOfRangeException(nameof(options), "MaxMoveRefusalsPerRoom 至少为 1");
@@ -770,6 +784,12 @@ namespace Dnf.Net.Session
         /// 放弃之前到的 0/23、0/24、0/2 一概不算。
         /// </summary>
         public bool ReturnedToTown => _returnedToTown;
+
+        /// <summary>
+        /// 没发 1/45 的情况下是否已看见完整回城串(服务端先把人推回了城镇):只有 <see cref="OnlineDungeonCombatOptions.StopOnServerReturn"/> 打开、
+        /// 且本端还没发过放弃命令时才会成立;不读载荷、不产生事件,裁决仍是透传(计数口径不变)。
+        /// </summary>
+        public bool ServerReturned => _serverReturned;
 
         /// <summary>放弃回城后从 0/23 解析出的只读区域快照(未放弃、没见到 0/23(真服放弃之后实测不推它)、载荷读不下来或回城已成立之后才到时为 null)。</summary>
         public UserAreaNotice UserArea => _userArea;
@@ -1129,18 +1149,25 @@ namespace Dnf.Net.Session
                         {
                             return OnGiveUpTownNotice(true, body);
                         }
+                        NoteServerReturnFrame(userArea: true, areaUsers: false, userInfo: false);
                         break;
                     case TownAreaPayloads.AreaUsersPacketId:
                         if (_givingUp)
                         {
                             return OnGiveUpTownNotice(false, body);
                         }
+                        NoteServerReturnFrame(userArea: false, areaUsers: true, userInfo: false);
                         break;
                     case GiveUpUserInfoNoticeId:
-                        // 放弃之后的 0/2 只记"见到过"并 break:裁决仍是透传(照下面的老口径计入透传计数),放弃之前的 0/2 什么也不记。
+                        // 放弃之后的 0/2 只记"见到过"并 break:裁决仍是透传(照下面的老口径计入透传计数),放弃之前的 0/2 什么也不记
+                        // (选项 StopOnServerReturn 打开时,放弃之前的另记一份给"服务端先踢人"的判断用,与放弃判据的标志互不相通)。
                         if (_givingUp)
                         {
                             NoteGiveUpUserInfo();
+                        }
+                        else
+                        {
+                            NoteServerReturnFrame(userArea: false, areaUsers: false, userInfo: true);
                         }
                         break;
                 }
@@ -1270,6 +1297,32 @@ namespace Dnf.Net.Session
             _load = OnlineRoomLoadState.None;
             Raise(OnlineCombatEventKind.RoomLoaded, -1, OnlineCombatBlock.None, OnlineCombatFrameVerdict.Accepted, OnlineCombatSettlementPart.None);
             return OnlineCombatFrameVerdict.Accepted;
+        }
+
+        // 服务端先踢人:本端没发 1/45 时,把 0/23、0/24、0/2 各记一次"见到过";凑成一对((0/23 且 0/24)或(0/24 且 0/2))就置 ServerReturned。
+        // 与放弃判据用不同的标志:放弃之前见到的帧不会算进放弃判据(放弃判据只认放弃命令之后的帧),这里也不会被放弃之后的帧影响(放弃之后不再记)。
+        private void NoteServerReturnFrame(bool userArea, bool areaUsers, bool userInfo)
+        {
+            if (!_stopOnServerReturn || _givingUp || _serverReturned)
+            {
+                return;
+            }
+            if (userArea)
+            {
+                _serverSeenUserArea = true;
+            }
+            if (areaUsers)
+            {
+                _serverSeenAreaUsers = true;
+            }
+            if (userInfo)
+            {
+                _serverSeenUserInfo = true;
+            }
+            if ((_serverSeenUserArea && _serverSeenAreaUsers) || (_serverSeenAreaUsers && _serverSeenUserInfo))
+            {
+                _serverReturned = true;
+            }
         }
 
         // 放弃命令发出后的回城判据:(0/23 且 0/24)或(0/24 且 0/2),只认包号、先后不限、重复帧只算一次。

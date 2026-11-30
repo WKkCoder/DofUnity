@@ -132,6 +132,106 @@ public sealed class FakeCommandLineTests
     }
 
     [Fact]
+    public void The_two_fault_knobs_are_off_by_default()
+    {
+        FakeCommandLine cl = Parse(null, "--strict");
+
+        Assert.Null(cl.EplpRejectCode);
+        Assert.False(cl.WithholdReturnString);
+        FakeChannelScenario scenario = cl.ToScenario();
+        Assert.Null(scenario.Strict.EplpRejectCode);
+        Assert.False(scenario.Strict.WithholdReturnString);
+    }
+
+    [Fact]
+    public void The_two_fault_knobs_are_read_and_flow_into_the_strict_scenario()
+    {
+        FakeCommandLine cl = Parse(null, "--strict", "--eplp-reject-code", "133", "--withhold-return-string");
+
+        Assert.Equal((byte)133, cl.EplpRejectCode);
+        Assert.True(cl.WithholdReturnString);
+        FakeChannelScenario scenario = cl.ToScenario();
+        Assert.True(scenario.Strict.Enabled);
+        Assert.Equal((byte)133, scenario.Strict.EplpRejectCode);
+        Assert.True(scenario.Strict.WithholdReturnString);
+    }
+
+    [Fact]
+    public void The_fault_knobs_without_strict_are_accepted_but_not_applied()
+    {
+        FakeCommandLine cl = Parse(null, "--eplp-reject-code", "8", "--withhold-return-string");
+
+        Assert.False(cl.Strict);
+        FakeChannelScenario scenario = cl.ToScenario();
+        Assert.False(scenario.Strict.Enabled);
+        Assert.Null(scenario.Strict.EplpRejectCode);
+        Assert.False(scenario.Strict.WithholdReturnString);
+    }
+
+    [Fact]
+    public void The_reject_code_limits_are_accepted()
+    {
+        Assert.Equal((byte)1, Parse(null, "--eplp-reject-code", "1").EplpRejectCode);
+        Assert.Equal((byte)255, Parse(null, "--eplp-reject-code", "255").EplpRejectCode);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("256")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("1.5")]
+    [InlineData("")]
+    public void An_out_of_range_or_malformed_reject_code_is_rejected(string value)
+    {
+        AssertRejected(null, "--eplp-reject-code", value);
+    }
+
+    [Fact]
+    public void The_reject_code_option_missing_its_value_is_rejected()
+    {
+        AssertRejected(null, "--eplp-reject-code");
+    }
+
+    [Fact]
+    public void The_strict_start_line_without_knobs_is_byte_identical_to_the_one_before_the_knobs_existed()
+    {
+        Assert.Equal("DNF_NETFAKE strict on load_timeout_s=120 keepalive_s=300", Parse(null, "--strict").StrictStartLine());
+        Assert.Equal(
+            "DNF_NETFAKE strict on load_timeout_s=7 keepalive_s=9",
+            Parse(null, "--strict", "--load-timeout-seconds", "7", "--keepalive-seconds", "9").StrictStartLine());
+    }
+
+    [Fact]
+    public void The_strict_start_line_names_only_the_knobs_that_were_given()
+    {
+        Assert.Equal(
+            "DNF_NETFAKE strict on load_timeout_s=120 keepalive_s=300 eplp_reject_code=133",
+            Parse(null, "--strict", "--eplp-reject-code", "133").StrictStartLine());
+        Assert.Equal(
+            "DNF_NETFAKE strict on load_timeout_s=120 keepalive_s=300 withhold_return_string=on",
+            Parse(null, "--strict", "--withhold-return-string").StrictStartLine());
+        Assert.Equal(
+            "DNF_NETFAKE strict on load_timeout_s=120 keepalive_s=300 eplp_reject_code=8 withhold_return_string=on",
+            Parse(null, "--strict", "--withhold-return-string", "--eplp-reject-code", "8").StrictStartLine());
+    }
+
+    [Fact]
+    public void The_usage_line_lists_both_knobs_with_their_ranges_and_says_they_only_work_in_strict_mode()
+    {
+        Assert.Contains("[--eplp-reject-code <1..255>]", FakeCommandLine.UsageText);
+        Assert.Contains("[--withhold-return-string]", FakeCommandLine.UsageText);
+        Assert.Contains("命令 1/75 被拒", FakeCommandLine.UsageText);
+        Assert.Contains("3 字节失败应答 [0, 码, 命令]", FakeCommandLine.UsageText);
+        Assert.Contains("被受理但不推回城通知", FakeCommandLine.UsageText);
+        Assert.Contains("这两个只在严格模式生效", FakeCommandLine.UsageText);
+        // 既有选项的用法一字不丢
+        Assert.StartsWith("用法: dnf-netfake [--ready-file <路径>] [--write-dev-root <目录>] ", FakeCommandLine.UsageText);
+        Assert.Contains("[--strict] [--load-timeout-seconds <1..86400>] [--keepalive-seconds <1..86400>]", FakeCommandLine.UsageText);
+        Assert.Contains("DNF_NETFAKE_STRICT=1", FakeCommandLine.UsageText);
+    }
+
+    [Fact]
     public void The_existing_options_still_parse_as_before()
     {
         FakeCommandLine cl = Parse(null,

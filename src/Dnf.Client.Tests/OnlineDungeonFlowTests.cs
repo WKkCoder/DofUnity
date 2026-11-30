@@ -535,6 +535,12 @@ public sealed class OnlineDungeonFlowTests
                     new CombatKit.ServerFrame(CombatKit.Noti, StartMapParser.PacketId, CombatKit.Map29Payload(CombatKit.Sequential(2), 0, 0, 905)),
                 };
             }
+            if (cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId)
+            {
+                // S-1:本端决定离开(1/16 被拒、进图超时、建房失败)会先发 1/45;服务端此时在副本里,照真服回回城串,
+                // 控制器等到回城串才回选择屏(之前是不发 1/45、直接回选择屏)
+                return OnlineDungeonFlowGapKit.ReturnStringFrames();
+            }
             return Array.Empty<CombatKit.ServerFrame>();
         });
 
@@ -629,6 +635,7 @@ public sealed class OnlineDungeonFlowTests
         (GameFlow flow, TestTownWorld world, _, _, OnlineDungeonSelectPolicy policy) = CreateSelectFixture();
         var port = new FakeSessionPort();
         var logs = new List<string>();
+        int unconfirmedEndings = 0;
 
         var combatServer = new FakeCombatServer(CombatKit.Sequential(2));
         int giveUpCount = 0;
@@ -676,6 +683,7 @@ public sealed class OnlineDungeonFlowTests
             Log = line => { lock (logs) logs.Add(line); },
             ReturnPlace = new TownPlace(ReturnTownId, ReturnAreaId),
             TransientNoticeDurationMs = 500,
+            OnLeaveUnconfirmed = () => unconfirmedEndings++,
         };
 
         using var ctrl = new OnlineDungeonFlowController(port, flow, policy, ctx =>
@@ -702,6 +710,28 @@ public sealed class OnlineDungeonFlowTests
         Assert.NotNull(ctrl.ActiveNotice);
         Assert.Equal(DungeonSelectNoticeKind.GivingUp, ctrl.ActiveNotice.Kind);
 
+        if (simulateTimeout)
+        {
+            // S-1:服务端对 1/45 一字不回(窗口 80 毫秒到点)而本端认为玩家在副本里(信念 In):不再在本地假装已回城,
+            // 而是走"离开未确认"收尾——关连接、回登录页(这里由 OnLeaveUnconfirmed 回调体现),不记放弃回城、不落城镇、没有区域核对行。
+            // (之前是:超时提示 + 直接回城镇。)
+            StepAndPollUntil(flow, ctrl, () => ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+            Assert.Equal(1, giveUpCount);
+            Assert.Equal(1, unconfirmedEndings);
+            Assert.Equal(0, flow.GiveUps);
+            Assert.Equal(0, flow.Failures);
+            Assert.Equal(GameStage.Dungeon, flow.Stage);
+            Assert.Equal(1, port.EnterExclusiveCalls);
+            Assert.Equal(1, port.LeaveExclusiveCalls);
+            lock (logs)
+            {
+                Assert.Contains(logs, l => l.Contains("event=leave reason=Timeout ") && l.EndsWith(" confirmed=false belief=in", StringComparison.Ordinal));
+                Assert.DoesNotContain(logs, l => l.Contains("event=return "));
+                AssertSanitizedOnlineLogs(logs);
+            }
+            return;
+        }
+
         StepAndPollUntil(flow, ctrl, () => flow.Stage == GameStage.Town && ctrl.Phase == OnlineDungeonFlowPhase.Idle);
 
         Assert.Equal(1, giveUpCount);
@@ -712,18 +742,14 @@ public sealed class OnlineDungeonFlowTests
         Assert.Equal(1, port.LeaveExclusiveCalls);
         Assert.Equal(world.Return, flow.Place);
 
-        string expectedAreaTag = simulateTimeout ? "area=unknown" : (matchingArea ? "area=match" : "area=mismatch");
+        string expectedAreaTag = matchingArea ? "area=match" : "area=mismatch";
         lock (logs)
         {
             Assert.Contains(logs, l => l.Contains("event=return " + expectedAreaTag));
+            Assert.Contains(logs, l => l.Contains("event=leave reason=GaveUp ") && l.EndsWith(" confirmed=true belief=in", StringComparison.Ordinal));
             AssertSanitizedOnlineLogs(logs);
         }
-        if (simulateTimeout)
-        {
-            Assert.Equal(DungeonSelectNoticeKind.Timeout, ctrl.ActiveNotice?.Kind);
-            ctrl.Poll(5000);
-            Assert.Null(ctrl.ActiveNotice);
-        }
+        Assert.Equal(0, unconfirmedEndings);
     }
 
     [Fact]
@@ -762,6 +788,11 @@ public sealed class OnlineDungeonFlowTests
                     new CombatKit.ServerFrame(CombatKit.Noti, SettlementNoticeAParser.PacketId, ValidSettlementABytes()),
                     new CombatKit.ServerFrame(CombatKit.Noti, SettlementNoticeBParser.PacketId, ValidSettlementBBytes()),
                 };
+            }
+            if (cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId)
+            {
+                // S-1:房间被本端中止时先发 1/45、等回城串;服务端照真服回
+                return OnlineDungeonFlowGapKit.ReturnStringFrames();
             }
             return multiServer.Handle(cls, id, payload);
         });

@@ -47,6 +47,7 @@ public sealed class OnlineDungeonFlowGapCombatTests
         // 保护:联网战斗整段超时既不是通关结算,也不是放弃回城,而是按"中止"收尾——
         // 离场与失败日志的原因都写 Timeout,流程记一次失败回城(原因 "online abort Timeout"),城镇上亮一条 Timeout 提示,
         // 提示的时长取配置值(这里配 1ms;配置为 0 或未配才回退到 4000ms),到点后提示消失;只放权一次。
+        // S-1:本端决定离开,战斗跑器已经收场,所以补一个只离开的跑器发一次 1/45,等到回城串才回城镇(日志 confirmed=true belief=in)。
         using var rig = new Rig(o =>
         {
             o.CombatOptions = CombatKit.Options(pollMilliseconds: 10, overallSeconds: 0.2);
@@ -64,10 +65,11 @@ public sealed class OnlineDungeonFlowGapCombatTests
         string[] expected = EnteredLogs().Concat(new[]
         {
             // 手算:没有任何击杀,reported=0 dropped=0;只进过起始房间,rooms=1
-            P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=fail reason=Timeout step=Combat",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
+        Assert.Equal(1, rig.Port.Commands.Count(c => c.Class == PacketClass.Cmd && c.PacketId == SessionLifecyclePayloads.GiveUpGamePacketId));
         Assert.Equal(GameStage.Town, rig.Flow.Stage);
         Assert.Equal(1, rig.Flow.Failures);
         Assert.Equal(0, rig.Flow.GiveUps);
@@ -86,9 +88,10 @@ public sealed class OnlineDungeonFlowGapCombatTests
     [Fact]
     public void A_failed_room_waits_for_the_combat_to_stop_and_then_reports_the_combat_s_real_ending()
     {
-        // 保护:房间失败(复活倒计时走完)而战斗任务还没停时,控制器先进"停战等待"阶段、不放权;
-        // 战斗收场后把它的结果记下来,离场与失败日志写战斗的真实结局(这里是被取消),不是"没有结果"的占位词 Aborted;
+        // 保护:房间失败(复活倒计时走完)而战斗任务还没停时,控制器先让战斗跑器发放弃(1/45)并等回城串("放弃中"阶段)、不放权;
+        // 战斗收场后离场与失败日志沿用旧路径的原因词 Cancelled(不是"没有结果"的占位词 Aborted),带 confirmed=true belief=in;
         // 提示是 Aborted(不是 Timeout),流程记一次失败回城。
+        // S-1 前这里是先取消战斗再收场("停战等待"阶段、不发 1/45,服务端还留在副本里);现在本端决定离开也走统一的"发 1/45 → 等回城串 → 落点"。
         using var rig = new Rig();
         ServeRoomDungeon(rig);
         rig.Start();
@@ -110,21 +113,23 @@ public sealed class OnlineDungeonFlowGapCombatTests
         Assert.False(run.Aborted);
 
         rig.Ctrl.Poll(rig.NowMs);
-        Assert.Equal(OnlineDungeonFlowPhase.StoppingCombatBeforeRelease, rig.Ctrl.Phase);
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
         Assert.Equal(0, rig.Port.LeaveExclusiveCalls);
         rig.Ctrl.Poll(rig.NowMs);
-        Assert.Equal(OnlineDungeonFlowPhase.StoppingCombatBeforeRelease, rig.Ctrl.Phase);
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
         Assert.Equal(0, rig.Port.LeaveExclusiveCalls);
+        Assert.DoesNotContain(rig.Port.Commands, c => c.Class == PacketClass.Cmd && c.PacketId == SessionLifecyclePayloads.GiveUpGamePacketId);   // 战斗循环还停在闸门上,1/45 还没发
 
         gate.SetResult(true);
         rig.PumpUntilIdle();
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=Cancelled reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=Cancelled reported=0 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=fail reason=Cancelled step=Combat",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
+        Assert.Equal(1, rig.Port.Commands.Count(c => c.Class == PacketClass.Cmd && c.PacketId == SessionLifecyclePayloads.GiveUpGamePacketId));
         Assert.Equal(GameStage.Town, rig.Flow.Stage);
         Assert.Equal(1, rig.Flow.Failures);
         Assert.Equal("online abort Cancelled", Reasons(rig.Flow).Last());
@@ -173,7 +178,7 @@ public sealed class OnlineDungeonFlowGapCombatTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=return area=" + expectedTag,
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
@@ -185,39 +190,40 @@ public sealed class OnlineDungeonFlowGapCombatTests
     }
 
     [Fact]
-    public void A_give_up_the_server_never_answers_ends_as_a_timeout_with_an_unknown_area_and_a_notice_that_expires_on_schedule()
+    public void A_give_up_the_server_never_answers_ends_unconfirmed_without_pretending_to_be_back_in_town()
     {
-        // 保护:放弃回城发出去之后服务端不回(等满放弃超时):仍然算放弃回城,离场原因写 Timeout,返回区域 unknown,
-        // 回城后亮一条 Timeout 提示;提示时长取配置值(1ms,不是回退用的 4000ms),到点后消失。
+        // 保护(S-1 改写;原先这里是"等满放弃超时后仍回城镇、亮 Timeout 提示"):放弃回城发出去之后服务端不回(等满放弃超时),
+        // 服务端很可能仍把玩家放在副本里,本地不假装已回城——离场原因仍写 Timeout 并带 confirmed=false belief=in,
+        // 不写"返回区域"行,不计放弃也不计失败,不落到城镇,也不亮 Timeout 提示;
+        // 控制器放权后通知宿主走"未确认收场"(OnLeaveUnconfirmed:关连接、回登录页),不走普通的断线回调。
+        int unconfirmed = 0;
         using var rig = new Rig(o =>
         {
             o.ReturnPlace = new TownPlace(ReturnTownId, ReturnAreaId);
             o.TransientNoticeDurationMs = 1;
             o.CombatOptions = GiveUpOptions(80);
+            o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed);
         });
-        ServeRoomDungeon(rig);
+        ServeRoomDungeon(rig, onGiveUp: SilentGiveUp);
         rig.Start();
         rig.ConfirmSelected();
         rig.PumpUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.InDungeon);
 
         rig.Ctrl.RequestGiveUpDungeon();
-        rig.PumpUntil(() => rig.Flow.Stage == GameStage.Town && rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+        rig.PumpUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1",
-            P + "event=return area=unknown",
+            P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1 confirmed=false belief=in",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
-        Assert.Equal(1, rig.Flow.GiveUps);
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Equal(1, rig.Port.Commands.Count(c => c.Class == PacketClass.Cmd && c.PacketId == SessionLifecyclePayloads.GiveUpGamePacketId));
+        Assert.Equal(GameStage.Dungeon, rig.Flow.Stage);   // 没有本地假装回城
+        Assert.Equal(0, rig.Flow.GiveUps);
         Assert.Equal(0, rig.Flow.Failures);
-        Assert.Equal("online giveup", Reasons(rig.Flow).Last());
-
-        DungeonSelectNotice notice = rig.Ctrl.ActiveNotice;
-        Assert.NotNull(notice);
-        Assert.Equal(DungeonSelectNoticeKind.Timeout, notice.Kind);
-        Assert.Equal(rig.NowMs + 1, notice.ExpiresAtMs);
-        rig.Ctrl.Poll(rig.NowMs + 1);
+        Assert.Equal(1, rig.Port.LeaveExclusiveCalls);
         Assert.Null(rig.Ctrl.ActiveNotice);
     }
 }

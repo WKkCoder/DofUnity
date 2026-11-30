@@ -234,7 +234,7 @@ public class OnlineGiveUpPolicyAndLogTests
 
     public static TheoryData<OnlineDungeonCombatOutcome, bool, OnlineGiveUpOutcome> RunnerEndings()
     {
-        // 跑器的 8 种收场 × "1/45 发出了没有":发出了才有超时与断线,没发出就收场只能是 Skipped
+        // 跑器的 9 种收场 × "1/45 发出了没有":发出了才有超时与断线,没发出就收场只能是 Skipped
         return new TheoryData<OnlineDungeonCombatOutcome, bool, OnlineGiveUpOutcome>
         {
             { OnlineDungeonCombatOutcome.GaveUp, true, OnlineGiveUpOutcome.Returned },
@@ -253,6 +253,9 @@ public class OnlineGiveUpPolicyAndLogTests
             { OnlineDungeonCombatOutcome.Faulted, false, OnlineGiveUpOutcome.Faulted },
             { OnlineDungeonCombatOutcome.ReturnReady, true, OnlineGiveUpOutcome.Skipped },
             { OnlineDungeonCombatOutcome.ReturnReady, false, OnlineGiveUpOutcome.Skipped },
+            // S-1 追加:服务端先踢人只在选项 StopOnServerReturn 打开且本端没发 1/45 时才会出现,探针从不打开它;与 ReturnReady 一样不属于放弃里的结局,算 Skipped
+            { OnlineDungeonCombatOutcome.ServerReturned, true, OnlineGiveUpOutcome.Skipped },
+            { OnlineDungeonCombatOutcome.ServerReturned, false, OnlineGiveUpOutcome.Skipped },
         };
     }
 
@@ -277,7 +280,7 @@ public class OnlineGiveUpPolicyAndLogTests
     public void Every_runner_ending_has_a_row_in_the_mapping_table()
     {
         // 新增跑器收场原因时这里会红,逼着回来决定它在放弃里算什么
-        Assert.Equal(8, Enum.GetValues(typeof(OnlineDungeonCombatOutcome)).Length);
+        Assert.Equal(9, Enum.GetValues(typeof(OnlineDungeonCombatOutcome)).Length);
         OnlineDungeonCombatOutcome[] covered = RunnerEndings().Select(row => (OnlineDungeonCombatOutcome)row[0]).Distinct().ToArray();
         foreach (OnlineDungeonCombatOutcome ending in Enum.GetValues(typeof(OnlineDungeonCombatOutcome)))
         {

@@ -870,6 +870,17 @@ namespace Dnf.Play
             return line;
         }
 
+        /// <summary>
+        /// 结算里"本端决定离开"走统一离开过程(S-1)时的记录:<c>DNF_ONLINE stage=settle event=leave reason=&lt;触发回退的原因&gt; confirmed=true|false|na belief=in</c>。
+        /// <c>reason</c> 取回退的原因码(<c>eplp_timeout</c>、<c>eplp_send_failed</c>、<c>eplp_rejected</c>、<c>return_wait_timeout</c>、<c>return_send_failed</c>);
+        /// <c>confirmed</c> 与 <c>belief</c> 的取值同进副本阶段的离开行(见 <see cref="DungeonLeaveTokens"/>)。
+        /// 事件名是 <c>leave</c> 而不是 <c>fail</c>:本行描述的是"已经按过程处理"的收场,不能被 e2e 校验器当成失败(原因本身的 <c>fail</c> 行另写)。
+        /// </summary>
+        public static string Leave(string reason, string confirmed, string belief)
+        {
+            return Prefix + " event=leave reason=" + Token(reason) + " confirmed=" + Token(confirmed) + " belief=" + Token(belief);
+        }
+
         private static string N(int value) => value.ToString(CultureInfo.InvariantCulture);
 
         private static string Token(string value) => string.IsNullOrEmpty(value) ? "unknown" : value;

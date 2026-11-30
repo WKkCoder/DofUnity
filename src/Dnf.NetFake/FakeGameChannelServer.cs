@@ -605,6 +605,12 @@ public sealed class FakeGameChannelServer : IDisposable
                         LogEvent(conn, dropped);
                     }
                     LogEvent(conn, "give_up", from);
+                    if (_strict.WithholdReturnString)
+                    {
+                        // 扣住回城串旋钮:状态已回城镇,但不推 0/9 0/24 0/3 0/36 0/2(审计 L-26)
+                        LogEvent(conn, "return_withheld");
+                        return Verdict.Handled;
+                    }
                     await conn.SendReturnSequenceAsync().ConfigureAwait(false);
                     return Verdict.Handled;
                 }
@@ -658,6 +664,13 @@ public sealed class FakeGameChannelServer : IDisposable
                     byte flag = cmd.Payload.Length >= 1 ? cmd.Payload[0] : SettlementMenuPayloads.EplpFlagExecute;
                     byte rawCmd = cmd.Payload.Length >= 2 ? cmd.Payload[1] : (byte)EplpCommand.ReturnToTown;
                     EplpCommand eplp = rawCmd <= SettlementMenuPayloads.MaxEplpCommand ? (EplpCommand)rawCmd : EplpCommand.ReturnToTown;
+                    if (_strict.EplpRejectCode.HasValue)
+                    {
+                        // 1/75 专用拒绝旋钮:不动状态、不推回城信号,回 3 字节失败应答 [0, 错误码, 命令](审计 G-9、L-25)
+                        LogEvent(conn, "eplp_rejected");
+                        await conn.SendEncAsync(1, SettlementMenuPayloads.EplpCommandPacketId, FakeWireCodec.BuildEplpReply75(false, _strict.EplpRejectCode.Value, eplp)).ConfigureAwait(false);
+                        return Verdict.Handled;
+                    }
                     if (flag == SettlementMenuPayloads.EplpFlagExecute && eplp != EplpCommand.OpenSecretShop)
                     {
                         int from;
@@ -673,6 +686,13 @@ public sealed class FakeGameChannelServer : IDisposable
                             LogEvent(conn, dropped);
                         }
                         LogEvent(conn, "settle_return", from);
+                        if (_strict.WithholdReturnString)
+                        {
+                            // 扣住回城串旋钮:成功应答照回,回城通知(0/2 或 0/23 加 0/24)不推(审计 L-26)
+                            LogEvent(conn, "return_withheld");
+                            await conn.SendEncAsync(1, SettlementMenuPayloads.EplpCommandPacketId, FakeWireCodec.BuildEplpReply75(true, flag, eplp)).ConfigureAwait(false);
+                            return Verdict.Handled;
+                        }
                     }
                     return Verdict.Process;
                 }

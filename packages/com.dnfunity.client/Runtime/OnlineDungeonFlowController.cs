@@ -95,6 +95,19 @@ namespace Dnf.Client
         public Action<string> Log { get; set; }
         public Action<string> NetLog { get; set; }
         public Action OnDisconnected { get; set; }
+
+        /// <summary>
+        /// 离开副本发了 1/45 却没等到回城判据、而服务端很可能仍把玩家放在副本里时的收场回调(S-1:未确认收场):
+        /// 宿主应关掉联网连接(靠服务端的断线清理收拾副本态)、回登录页并提示。没设置时退回 <see cref="OnDisconnected"/>(同样关连接回登录页,只是提示是通用的断线文案)。
+        /// </summary>
+        public Action OnLeaveUnconfirmed { get; set; }
+
+        /// <summary>
+        /// "本端自己决定离开"(进图失败、起始房造不出、房间或战斗中止)发出 1/45 之后等回城判据的上限,缺省 5 秒。
+        /// 系统菜单"放弃回城"仍用 <see cref="CombatOptions"/> 的 <see cref="OnlineDungeonCombatOptions.GiveUpTimeout"/>(缺省 15 秒)。
+        /// </summary>
+        public TimeSpan? LeaveShortWindow { get; set; }
+
         public Func<TownAreaInfo> CurrentArea { get; set; }
         public Func<int> HeroLevel { get; set; }
         public TownAtlas Atlas { get; set; }
@@ -279,6 +292,9 @@ namespace Dnf.Client
             CombatAbort = 5,
             RoomAbort = 6,
             Disconnected = 7,
+
+            /// <summary>服务端先把玩家送回了城镇(战斗里本端没发 1/45 就看到完整回城串):本端不发 1/45,直接回城镇(S-1)。</summary>
+            ServerReturn = 8,
         }
 
         private readonly IOnlineDungeonSessionPort _port;
@@ -315,6 +331,22 @@ namespace Dnf.Client
         private Task<OnlineDungeonCombatResult> _combatTask;
         private Task<bool> _releaseTask;
 
+        // S-1 统一离开过程。
+        // 信念:服务端是否把本用户放在副本里(见 ServerDungeonBelief),进图任务在后台线程里改它,主线程读,所以按 int 做 volatile 读写。
+        private int _belief;
+
+        // 离开计划(DungeonLeavePlan):本局只会有一次——已经有离开在途时,后来的触发并进去,不重发 1/45。
+        // 没有计划(_leavePlanned 为 false)的收场走旧路径(取消、销毁、结算交接、进图任务自己出错),日志不带新字段。
+        private bool _leavePlanned;
+        private DungeonLeavePlan _leavePlan;
+        private PendingExitKind _leaveFollowUp;     // 离开完成之后接哪个收场分支
+        private bool _leaveConfirmed;               // 等到了回城判据,或服务端先把玩家送回了城镇
+        private bool _leaveFallbackUsed;            // 战斗跑器没来得及发 1/45 就收场、改由"只离开"跑器补发过一次
+        private OnlineDungeonCombatResult _leaveResult;
+        private string _leaveReason;                // 覆盖 CombatAbort 收场日志里的 reason(沿用旧路径的词)
+        private OnlineDungeonCombatRunner _leaveRunner;
+        private Task<OnlineDungeonCombatResult> _leaveTask;
+
         private PendingExitKind _exitKind;
         private OnlineDungeonResult _pendingEntryResult;
         private OnlineDungeonCombatResult _pendingCombatResult;
@@ -342,6 +374,17 @@ namespace Dnf.Client
         /// 宿主退出时据此决定不再等回城:连接都没了,放弃与回城选择都发不出去。
         /// </summary>
         public bool IsDisconnected => _disconnected || _port.IsDisconnected;
+
+        /// <summary>
+        /// 宿主眼里服务端"本用户在不在副本里"的信念(S-1;只由宿主自己的观察推出):发 1/15 的那一刻置 <see cref="ServerDungeonBelief.Maybe"/>,
+        /// 收到 0/27 及之后(含 1/16 被拒)置 <see cref="ServerDungeonBelief.In"/>,被明确拒绝或确认回城后回 <see cref="ServerDungeonBelief.None"/>;每局进图从 None 起。
+        /// </summary>
+        internal ServerDungeonBelief Belief => (ServerDungeonBelief)Volatile.Read(ref _belief);
+
+        private void SetBelief(ServerDungeonBelief belief)
+        {
+            Volatile.Write(ref _belief, (int)belief);
+        }
 
         public int EnterExclusiveCount { get; private set; }
         public int LeaveExclusiveCount { get; private set; }
@@ -496,9 +539,8 @@ namespace Dnf.Client
                 ShowGiveUpUnavailableHint();
                 return;
             }
-            _combatRunner.PostGiveUp();
-            _phase = OnlineDungeonFlowPhase.GivingUp;
             _activeRunNotice = new DungeonSelectNotice(DungeonSelectNoticeKind.GivingUp);
+            BeginLeave(DungeonLeaveOrigin.UserGiveUp, PendingExitKind.GiveUp, null);
         }
 
         /// <summary>
@@ -680,6 +722,9 @@ namespace Dnf.Client
             OnlineDungeonCombatRunner combatRunner = runner.UseCombat(CloneCombatOptions(_options.CombatOptions));
             _combatRunner = combatRunner;
 
+            // 1/15 马上发出:从这一刻起服务端可能已把用户放进副本(超时分不出"没收到处理"与"受理了但回包丢了"),先置 Maybe;
+            // 有了结果再按结果改(明确拒绝或根本没发出去回 None,收到 0/27 及之后是 In)。进图任务抛异常时停在 Maybe(保守)。
+            SetBelief(ServerDungeonBelief.Maybe);
             OnlineDungeonResult entryResult = await runner.EnterAsync(
                 dungeonId,
                 difficulty,
@@ -688,6 +733,7 @@ namespace Dnf.Client
                 _options.LoadingNoticeTimeout,
                 _options.DungeonInfoTimeout,
                 _options.StartMapTimeout).ConfigureAwait(false);
+            SetBelief(BeliefAfterEntry(entryResult));
 
             if (entryResult != null && entryResult.Entered && entryResult.StartMap != null && !ct.IsCancellationRequested)
             {
@@ -749,11 +795,8 @@ namespace Dnf.Client
             if (_combatRunner == null || _combatRunner.Machine == null)
             {
                 WriteLog(OnlineDungeonLog.Fail("CombatNotReady", "Machine"));
-                CancelRunCts();
-                BeginReleaseOrFinish(
-                    PendingExitKind.RoomBuildFailed,
-                    entryResult,
-                    new DungeonSelectNotice(DungeonSelectNoticeKind.RoomFailed));
+                _activeRunNotice = new DungeonSelectNotice(DungeonSelectNoticeKind.RoomFailed);
+                BeginLeave(DungeonLeaveOrigin.AutoAbort, PendingExitKind.RoomBuildFailed, entryResult);
                 return;
             }
 
@@ -781,9 +824,8 @@ namespace Dnf.Client
                 WriteLog(OnlineDungeonLog.Fail("RoomBuildFailed", status.ToString()));
                 _activeRoom = build?.Room;
                 _activeRun = build?.Run;
-                CancelRunCts();
                 _activeRunNotice = null;   // 握手已经有了结果(只是房间没建成):"正在连接副本…"不再成立,别让它在停战斗、放权期间一直挂着;选择屏重开时带 RoomFailed
-                TransitionToStopCombatThenRelease(PendingExitKind.RoomBuildFailed, entryResult);
+                BeginLeave(DungeonLeaveOrigin.AutoAbort, PendingExitKind.RoomBuildFailed, entryResult);
                 return;
             }
 
@@ -837,7 +879,41 @@ namespace Dnf.Client
             }
 
             _pendingEntryResult = entryResult;
-            BeginReleaseOrFinish(kind, entryResult, notice);
+            if (kind == PendingExitKind.Disconnected)
+            {
+                BeginReleaseOrFinish(kind, entryResult, notice);
+                return;
+            }
+
+            // 进图失败(被拒、超时、通知不成形……):本端决定回选图,走统一离开过程。
+            // 服务端到底有没有把用户放进副本由信念说了算(1/15 被明确拒绝或没发出去 → None,不发 1/45;超时 → Maybe;1/16 被拒 → In)。
+            _activeRunNotice = notice;
+            BeginLeave(DungeonLeaveOrigin.AutoAbort, kind, entryResult);
+        }
+
+        /// <summary>
+        /// 进图结果对应的信念:收到过 0/27 及之后(含进图成功)是 In;1/15 被明确拒绝、命令根本没发出去是 None;
+        /// 其余(超时、连接断了、帧层出错、0/27 来了却读不成形)分不清服务端有没有受理,停在 Maybe。
+        /// </summary>
+        private static ServerDungeonBelief BeliefAfterEntry(OnlineDungeonResult result)
+        {
+            if (result == null)
+            {
+                return ServerDungeonBelief.Maybe;
+            }
+            if (result.Entered || result.LoadingNoticePayload != null)
+            {
+                return ServerDungeonBelief.In;
+            }
+            switch (result.Failure)
+            {
+                case OnlineDungeonFailure.BadRequest:
+                case OnlineDungeonFailure.SendFailed:   // 没收到 0/27 就发送失败 = 1/15 的帧编不出来,什么都没发
+                case OnlineDungeonFailure.Rejected:     // 没收到 0/27 就被拒 = 服务端明确拒绝了 1/15
+                    return ServerDungeonBelief.None;
+                default:
+                    return ServerDungeonBelief.Maybe;
+            }
         }
 
         private void PumpInDungeon(long nowMs)
@@ -861,15 +937,31 @@ namespace Dnf.Client
                     TransitionToRelease(PendingExitKind.Disconnected);
                     return;
                 }
-                TransitionToRelease(PendingExitKind.CombatAbort);
+                if (combatResult != null && combatResult.Outcome == OnlineDungeonCombatOutcome.ServerReturned)
+                {
+                    // 服务端先把玩家送回了城镇:本端没发过 1/45,也不用发,直接回城镇
+                    TransitionToRelease(PendingExitKind.ServerReturn);
+                    return;
+                }
+                if (IsSettlementTimeoutHandoff(combatResult))
+                {
+                    // 结算通知等不到:交给结算 UI 展示超时提示与"返回城镇"(离开由结算菜单里的 1/75 或兜底负责),这里不另发 1/45
+                    TransitionToRelease(PendingExitKind.CombatAbort);
+                    return;
+                }
+                BeginLeave(DungeonLeaveOrigin.AutoAbort, PendingExitKind.CombatAbort, null);
                 return;
             }
 
             if (_activeRun != null && _activeRun.Failed)
             {
                 _pendingRoomAbort = _activeRun.Aborted ? _activeRun.AbortReason : HostedAbort.None;
-                CancelRunCts();
-                TransitionToStopCombatThenRelease(
+                if (!_activeRun.Aborted)
+                {
+                    _leaveReason = "Cancelled";   // 沿用旧路径写进日志的词(旧路径是先取消战斗再收场,战斗的结局就是 Cancelled)
+                }
+                BeginLeave(
+                    DungeonLeaveOrigin.AutoAbort,
                     _activeRun.Aborted ? PendingExitKind.RoomAbort : PendingExitKind.CombatAbort,
                     null);
                 return;
@@ -882,9 +974,114 @@ namespace Dnf.Client
             }
         }
 
+        /// <summary>结算阶段的通知超时且有结算 UI 订阅、会话还活着:这类收场不是"本端决定离开",交给结算 UI(见 <see cref="PumpReleasingExclusive"/> 的 CombatAbort 分支)。</summary>
+        private bool IsSettlementTimeoutHandoff(OnlineDungeonCombatResult combat)
+        {
+            return SettlementStarted != null
+                && combat != null
+                && combat.Outcome == OnlineDungeonCombatOutcome.Timeout
+                && combat.Phase == OnlineCombatPhase.Settling
+                && !_disconnected
+                && !_port.IsDisconnected;
+        }
+
+        /// <summary>
+        /// 所有"本端决定离开副本"的路径(玩家放弃、进图失败、起始房造不出、房间或战斗中止)共用的入口(S-1):
+        /// 先按 <see cref="DungeonLeavePlan"/> 决定发不发 1/45、等多久、等不到怎么收场,再走同一条"发 1/45 → 有限等待回城判据 → 落点"的链
+        /// (战斗跑器还活着就让它发,没起或已收场就补一个只离开的跑器)。已经有离开在途时,后来的触发并进去,不重发。
+        /// </summary>
+        /// <param name="origin">来源(决定等待窗口)。</param>
+        /// <param name="followUp">离开完成之后接哪个收场分支(日志与落点由它决定)。</param>
+        /// <param name="entryResult">进图失败时的进图结果(其余为 null)。</param>
+        private void BeginLeave(DungeonLeaveOrigin origin, PendingExitKind followUp, OnlineDungeonResult entryResult)
+        {
+            if (_leavePlanned)
+            {
+                return;
+            }
+
+            CancellationTokenSource cts = _runCts;
+            if (cts == null || cts.IsCancellationRequested)
+            {
+                // 这一局已经在收尾(取消、销毁):不是"本端决定离开",走旧的收尾路径,不发命令
+                CancelRunCts();
+                TransitionToStopCombatThenRelease(followUp, entryResult);
+                return;
+            }
+
+            // 战斗跑器已经因连接问题(对端关闭、切帧出错、发送被拒)收了场,连接就当断了:不再往一条已经坏掉的连接上发 1/45
+            bool alive = !_disconnected && !_port.IsDisconnected && !CombatEndedByDisconnect();
+            TimeSpan userWindow = _options.CombatOptions != null ? _options.CombatOptions.GiveUpTimeout : DungeonLeaveWindows.DefaultUserGiveUp;
+            TimeSpan shortWindow = _options.LeaveShortWindow ?? DungeonLeaveWindows.DefaultShort;
+            DungeonLeavePlan plan = DungeonLeavePlan.Decide(Belief, alive, origin, new DungeonLeaveWindows(userWindow, shortWindow));
+
+            _leavePlanned = true;
+            _leavePlan = plan;
+            _leaveFollowUp = followUp;
+            _leaveConfirmed = false;
+            _pendingEntryResult = entryResult;
+
+            if (!plan.Sends)
+            {
+                // 连接已断(任何信念)或信念为 None:一条命令都不发,走既有的收尾路径(断线收场 / 直接落点)
+                CancelRunCts();
+                TransitionToStopCombatThenRelease(
+                    plan.Action == DungeonLeaveAction.DisconnectEnding && origin == DungeonLeaveOrigin.UserGiveUp ? PendingExitKind.Disconnected : followUp,
+                    entryResult);
+                return;
+            }
+
+            _phase = OnlineDungeonFlowPhase.GivingUp;
+            if (_combatTask != null && !_combatTask.IsCompleted && _combatRunner != null)
+            {
+                if (origin == DungeonLeaveOrigin.UserGiveUp)
+                {
+                    _combatRunner.PostGiveUp();   // 窗口就是跑器选项里的放弃上限,与 plan.Window 同值
+                }
+                else
+                {
+                    _combatRunner.PostGiveUp(plan.Window);
+                }
+                return;
+            }
+            StartLeaveOnlyRun(plan.Window);
+        }
+
+        /// <summary>
+        /// 起一个只离开的战斗跑器(进图失败、或战斗跑器在发 1/45 之前就自己收场了):复用战斗跑器同一份"发一次 1/45、回心跳、等回城判据、窗口到点"的循环,不另写第二份。
+        /// 调用方保证这一局此前一条 1/45 也没发过(绝不重发)。
+        /// </summary>
+        private void StartLeaveOnlyRun(TimeSpan window)
+        {
+            CancellationTokenSource cts = _runCts;
+            if (cts == null || cts.IsCancellationRequested)
+            {
+                _leaveConfirmed = false;
+                TransitionToRelease(_leaveFollowUp);
+                return;
+            }
+
+            try
+            {
+                OnlineDungeonCombatOptions options = CloneCombatOptions(_options.CombatOptions);
+                options.OverallTimeout = null;
+                options.StopOnServerReturn = false;
+                OnlineDungeonCombatRunner leave = _port.CreateDungeonRunner().UseCombat(options);
+                _leaveRunner = leave;
+                _leaveTask = leave.RunLeaveOnlyAsync(window, _options.NetLog, cts.Token);
+            }
+            catch (Exception e)
+            {
+                // 连只离开的跑器都造不出来(会话已释放之类):按断线收场
+                WriteLog(OnlineDungeonLog.Fail("LeaveRunnerFault", e.GetType().Name));
+                TransitionToRelease(PendingExitKind.Disconnected);
+            }
+        }
+
         private void PumpGivingUp(long nowMs)
         {
-            if (_combatTask == null || !_combatTask.IsCompleted)
+            Task<OnlineDungeonCombatResult> waiting = _leaveTask ?? _combatTask;
+            if (waiting == null || !waiting.IsCompleted)
             {
                 if (_disconnected || _port.IsDisconnected)
                 {
@@ -894,20 +1091,69 @@ namespace Dnf.Client
                 return;
             }
 
-            _pendingCombatResult = ExtractCombatResult(_combatTask);
-            if (IsDisconnectCombatOutcome(_pendingCombatResult))
+            OnlineDungeonCombatResult result = ExtractCombatResult(waiting);
+            if (_leaveTask == null && (!_leavePlanned || _leavePlan.Origin == DungeonLeaveOrigin.UserGiveUp))
+            {
+                _pendingCombatResult = result;   // 玩家放弃:沿用旧口径,战斗跑器自己的结局就是这一局的结局
+            }
+            _leaveResult = result;
+            if (IsDisconnectCombatOutcome(result))
             {
                 TransitionToRelease(PendingExitKind.Disconnected);
+                return;
             }
-            else
+
+            bool confirmed = result != null
+                && (result.Outcome == OnlineDungeonCombatOutcome.GaveUp || result.Outcome == OnlineDungeonCombatOutcome.ServerReturned);
+            if (!confirmed
+                && _leavePlanned && _leavePlan.Sends
+                && _leaveTask == null && !_leaveFallbackUsed
+                && !GiveUpWasSent(result))
             {
-                TransitionToRelease(PendingExitKind.GiveUp);
+                // 战斗跑器在发出 1/45 之前就自己收场了(自己超时、读到结算……):补一个只离开的跑器把 1/45 发出去。
+                // 此前一条 1/45 也没发过(GiveUpSent 事件为证),所以不会重发。
+                _leaveFallbackUsed = true;
+                StartLeaveOnlyRun(_leavePlan.Window);
+                return;
             }
+
+            _leaveConfirmed = confirmed;
+            TransitionToRelease(_leavePlanned ? _leaveFollowUp : PendingExitKind.GiveUp);
+        }
+
+        private bool CombatEndedByDisconnect()
+        {
+            return _combatTask != null
+                && _combatTask.IsCompleted
+                && IsDisconnectCombatOutcome(ExtractCombatResult(_combatTask));
+        }
+
+        /// <summary>这个战斗结果里是否发出过 1/45(<see cref="OnlineCombatEventKind.GiveUpSent"/> 事件)。</summary>
+        private static bool GiveUpWasSent(OnlineDungeonCombatResult result)
+        {
+            if (result == null || result.Events == null)
+            {
+                return false;
+            }
+            for (int i = 0; i < result.Events.Count; i++)
+            {
+                if (result.Events[i].Kind == OnlineCombatEventKind.GiveUpSent)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool CombatWorkPending()
+        {
+            return (_combatTask != null && !_combatTask.IsCompleted)
+                || (_leaveTask != null && !_leaveTask.IsCompleted);
         }
 
         private void PumpStoppingCombatBeforeRelease(long nowMs)
         {
-            if (_combatTask == null || _combatTask.IsCompleted)
+            if (!CombatWorkPending())
             {
                 if (_combatTask != null && _pendingCombatResult == null)
                 {
@@ -935,11 +1181,22 @@ namespace Dnf.Client
                     int diff = _activeDifficulty;
                     DungeonSelectNotice notice = _activeRunNotice ?? new DungeonSelectNotice(
                         _entryFailedOnCmd15Or16Timeout ? DungeonSelectNoticeKind.Timeout : DungeonSelectNoticeKind.Failed);
+                    DungeonLeaveEnding ending = LeaveEnding();
+                    if (_leavePlanned && _leavePlan.Sends)
+                    {
+                        // 进图失败本来只有一行 fail;发过 1/45 的才补一行离开记录(没发过的——被明确拒绝、命令没发出去、连接已断——日志一字不变)
+                        string failure = _pendingEntryResult != null ? _pendingEntryResult.Failure.ToString() : "EntryFailed";
+                        WriteLog(OnlineDungeonLog.Leave(failure, 0, 0, 0, null, null, LeaveConfirmedField, LeaveBeliefField));
+                    }
                     ClearRunState();
                     _phase = OnlineDungeonFlowPhase.Idle;
                     if (!releasedOk || _disconnected || _port.IsDisconnected)
                     {
                         TriggerDisconnectCleanup();
+                    }
+                    else if (ending == DungeonLeaveEnding.Unconfirmed)
+                    {
+                        TriggerLeaveUnconfirmed();
                     }
                     else
                     {
@@ -952,11 +1209,20 @@ namespace Dnf.Client
                 {
                     DungeonEntry entry = _activeEntry;
                     int diff = _activeDifficulty;
+                    DungeonLeaveEnding ending = LeaveEnding();
+                    if (_leavePlanned && _leavePlan.Sends)
+                    {
+                        WriteLog(OnlineDungeonLog.Leave("RoomBuildFailed", 0, 0, 0, null, null, LeaveConfirmedField, LeaveBeliefField));
+                    }
                     ClearRunState();
                     _phase = OnlineDungeonFlowPhase.Idle;
                     if (!releasedOk || _disconnected || _port.IsDisconnected)
                     {
                         TriggerDisconnectCleanup();
+                    }
+                    else if (ending == DungeonLeaveEnding.Unconfirmed)
+                    {
+                        TriggerLeaveUnconfirmed();
                     }
                     else
                     {
@@ -971,13 +1237,17 @@ namespace Dnf.Client
 
                 case PendingExitKind.GiveUp:
                 {
-                    OnlineDungeonCombatResult combat = _pendingCombatResult;
+                    OnlineDungeonCombatResult combat = _leaveResult ?? _pendingCombatResult;
                     int reported = _activeRun?.Reported ?? combat?.Sent ?? 0;
                     int dropped = _activeRun?.Dropped ?? combat?.Refused ?? 0;
                     int rooms = _activeRun?.RoomsEntered ?? (combat != null ? combat.Room + 1 : 1);
                     string reason = combat != null ? combat.Outcome.ToString() : "GiveUp";
-                    WriteLog(OnlineDungeonLog.Leave(reason, reported, dropped, rooms));
-                    WriteLog(OnlineDungeonLog.ReturnArea(ClassifyReturnArea(combat?.UserArea)));
+                    DungeonLeaveEnding ending = LeaveEnding();
+                    WriteLog(OnlineDungeonLog.Leave(reason, reported, dropped, rooms, null, null, LeaveConfirmedField, LeaveBeliefField));
+                    if (ending != DungeonLeaveEnding.Unconfirmed)
+                    {
+                        WriteLog(OnlineDungeonLog.ReturnArea(ClassifyReturnArea(combat?.UserArea)));
+                    }
                     bool timedOut = combat != null && combat.Outcome == OnlineDungeonCombatOutcome.Timeout;
 
                     ClearRunState();
@@ -985,6 +1255,11 @@ namespace Dnf.Client
                     if (!releasedOk || _disconnected || _port.IsDisconnected)
                     {
                         TriggerDisconnectCleanup();
+                    }
+                    else if (ending == DungeonLeaveEnding.Unconfirmed)
+                    {
+                        // 发了 1/45 却没等到回城判据,而服务端很可能仍把玩家放在副本里:不在本地假装已回城,关连接、回登录页
+                        TriggerLeaveUnconfirmed();
                     }
                     else
                     {
@@ -1007,6 +1282,7 @@ namespace Dnf.Client
 
                     // 结算通知超时(Settling 阶段 SettlementTimeout 到点):若有结算 UI 订阅且会话未断,交给结算 UI 展示超时提示与"返回城镇"。
                     if (kind == PendingExitKind.CombatAbort
+                        && !_leavePlanned
                         && releasedOk && !_disconnected && !_port.IsDisconnected
                         && SettlementStarted != null
                         && combat != null
@@ -1055,8 +1331,9 @@ namespace Dnf.Client
 
                     string reason = kind == PendingExitKind.RoomAbort
                         ? _pendingRoomAbort.ToString()
-                        : (combat != null ? combat.Outcome.ToString() : "Aborted");
-                    WriteLog(OnlineDungeonLog.Leave(reason, reported, dropped, rooms));
+                        : (_leaveReason ?? (combat != null ? combat.Outcome.ToString() : "Aborted"));
+                    DungeonLeaveEnding ending = LeaveEnding();
+                    WriteLog(OnlineDungeonLog.Leave(reason, reported, dropped, rooms, null, null, LeaveConfirmedField, LeaveBeliefField));
                     WriteLog(OnlineDungeonLog.Fail(reason, "Combat"));
                     DungeonSelectNoticeKind kindNotice = combat != null && combat.Outcome == OnlineDungeonCombatOutcome.Timeout
                         ? DungeonSelectNoticeKind.Timeout
@@ -1068,10 +1345,45 @@ namespace Dnf.Client
                     {
                         TriggerDisconnectCleanup();
                     }
+                    else if (ending == DungeonLeaveEnding.Unconfirmed)
+                    {
+                        TriggerLeaveUnconfirmed();
+                    }
                     else
                     {
                         SetTransientTownNotice(kindNotice, nowMs);
                         _flow.CompleteOnlineDungeonAbort("online abort " + reason);
+                    }
+                    break;
+                }
+
+                case PendingExitKind.ServerReturn:
+                {
+                    // 服务端先把玩家送回了城镇(战斗里本端没发 1/45 就看到完整回城串):不发 1/45,直接回城镇。
+                    // 这不是失败(没有 fail 行),也不是本端的决定,所以不走离开计划;信念记的是"服务端先前把玩家放在副本里"。
+                    OnlineDungeonCombatResult combat = _pendingCombatResult;
+                    int reported = _activeRun?.Reported ?? combat?.Sent ?? 0;
+                    int dropped = _activeRun?.Dropped ?? combat?.Refused ?? 0;
+                    int rooms = _activeRun?.RoomsEntered ?? (combat != null ? combat.Room + 1 : 1);
+                    WriteLog(OnlineDungeonLog.Leave(
+                        "ServerKicked",
+                        reported,
+                        dropped,
+                        rooms,
+                        null,
+                        null,
+                        DungeonLeaveTokens.ConfirmedTrue,
+                        DungeonLeaveTokens.Belief(Belief)));
+                    ClearRunState();
+                    _phase = OnlineDungeonFlowPhase.Idle;
+                    if (!releasedOk || _disconnected || _port.IsDisconnected)
+                    {
+                        TriggerDisconnectCleanup();
+                    }
+                    else
+                    {
+                        SetTransientTownNotice(DungeonSelectNoticeKind.Aborted, nowMs);
+                        _flow.CompleteOnlineDungeonAbort("online abort ServerKicked");
                     }
                     break;
                 }
@@ -1082,7 +1394,16 @@ namespace Dnf.Client
                     int reported = _activeRun?.Reported ?? combat?.Sent ?? 0;
                     int dropped = _activeRun?.Dropped ?? combat?.Refused ?? 0;
                     int rooms = _activeRun?.RoomsEntered ?? (combat != null ? combat.Room + 1 : 1);
-                    WriteLog(OnlineDungeonLog.Leave("Disconnected", reported, dropped, rooms));
+                    // 连接已断:没发(或发了也没法等)1/45,confirmed 一律是 na;belief 记断线那一刻宿主认为服务端的状态
+                    WriteLog(OnlineDungeonLog.Leave(
+                        "Disconnected",
+                        reported,
+                        dropped,
+                        rooms,
+                        null,
+                        null,
+                        DungeonLeaveTokens.ConfirmedNotApplicable,
+                        DungeonLeaveTokens.Belief(Belief)));
                     WriteLog(OnlineDungeonLog.Fail("Disconnected", "Session"));
                     ClearRunState();
                     _phase = OnlineDungeonFlowPhase.Idle;
@@ -1284,6 +1605,34 @@ namespace Dnf.Client
             _options.OnDisconnected?.Invoke();
         }
 
+        /// <summary>
+        /// 未确认收场:发了 1/45 却没等到回城判据,服务端很可能仍把玩家放在副本里。不在本地假装已回城,通知宿主关连接、回登录页并提示
+        /// (<see cref="OnlineDungeonFlowOptions.OnLeaveUnconfirmed"/>,没设置时退回 <see cref="OnlineDungeonFlowOptions.OnDisconnected"/>);
+        /// 与断线收场共用"只通知一次"的标志,不会再重复通知。
+        /// </summary>
+        private void TriggerLeaveUnconfirmed()
+        {
+            if (_disconnectNotified)
+            {
+                return;
+            }
+            _disconnectNotified = true;
+            _activeRunNotice = null;
+            _flow.OnlineHoldDungeonExit = false;
+            Action callback = _options.OnLeaveUnconfirmed ?? _options.OnDisconnected;
+            callback?.Invoke();
+        }
+
+        // 离开日志行的 confirmed / belief 字段与收场判定:只有走过离开计划的收场才有(旧路径的收尾不带这两个字段)
+        private string LeaveConfirmedField => _leavePlanned ? _leavePlan.ConfirmedToken(_leaveConfirmed) : null;
+
+        private string LeaveBeliefField => _leavePlanned ? DungeonLeaveTokens.Belief(_leavePlan.Belief) : null;
+
+        private DungeonLeaveEnding LeaveEnding()
+        {
+            return _leavePlanned ? _leavePlan.Resolve(_leaveConfirmed) : DungeonLeaveEnding.Land;
+        }
+
         private void ClearRunState()
         {
             CancelRunCts();
@@ -1311,6 +1660,18 @@ namespace Dnf.Client
             _pendingCombatResult = null;
             _pendingRoomAbort = HostedAbort.None;
             _activeRunNotice = null;
+
+            // 这一局结束(回了城镇、回了选图屏或交给了结算):服务端不会再把用户放在这局的副本里;离开过程的状态一并清零
+            SetBelief(ServerDungeonBelief.None);
+            _leavePlanned = false;
+            _leavePlan = default;
+            _leaveFollowUp = PendingExitKind.None;
+            _leaveConfirmed = false;
+            _leaveFallbackUsed = false;
+            _leaveResult = null;
+            _leaveReason = null;
+            _leaveRunner = null;
+            _leaveTask = null;
         }
 
         private void CancelRunCts()
@@ -1337,7 +1698,7 @@ namespace Dnf.Client
         private void CancelAndWaitBounded(int timeoutMs)
         {
             CancelRunCts();
-            var pending = new List<Task>(3);
+            var pending = new List<Task>(4);
             if (_enterTask != null)
             {
                 ObserveFaulted(_enterTask);
@@ -1347,6 +1708,11 @@ namespace Dnf.Client
             {
                 ObserveFaulted(_combatTask);
                 pending.Add(_combatTask);
+            }
+            if (_leaveTask != null)
+            {
+                ObserveFaulted(_leaveTask);
+                pending.Add(_leaveTask);
             }
             if (_releaseTask != null)
             {
@@ -1424,6 +1790,7 @@ namespace Dnf.Client
                 MaxMoveRefusalsPerRoom = src.MaxMoveRefusalsPerRoom,
                 RoomHandshakeTimeout = src.RoomHandshakeTimeout,
                 GiveUpTimeout = src.GiveUpTimeout,
+                StopOnServerReturn = src.StopOnServerReturn,
                 OnEvent = src.OnEvent,
             };
         }
