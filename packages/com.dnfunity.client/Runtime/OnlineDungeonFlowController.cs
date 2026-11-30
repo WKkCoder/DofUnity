@@ -782,6 +782,7 @@ namespace Dnf.Client
                 _activeRoom = build?.Room;
                 _activeRun = build?.Run;
                 CancelRunCts();
+                _activeRunNotice = null;   // 握手已经有了结果(只是房间没建成):"正在连接副本…"不再成立,别让它在停战斗、放权期间一直挂着;选择屏重开时带 RoomFailed
                 TransitionToStopCombatThenRelease(PendingExitKind.RoomBuildFailed, entryResult);
                 return;
             }

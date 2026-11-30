@@ -1,3 +1,4 @@
+using System.Reflection;
 using Dnf.Play;
 using Dnf.Render;
 using static Dnf.Client.Tests.OnlineDungeonFlowGapKit;
@@ -149,5 +150,93 @@ public sealed class OnlineDungeonConnectingNoticeTests
         Assert.Equal(OnlineDungeonFlowPhase.Entering, rig.Ctrl.Phase);
         Assert.Equal(DungeonSelectNoticeKind.Entering, rig.Flow.Select.Notice?.Kind);
         Assert.Equal(DungeonSelectNoticeKind.Entering, rig.Ctrl.ActiveNotice?.Kind);
+    }
+
+    /// <summary>读控制器私有的进入任务(只用来"等握手跑完而不轮询控制器"这一个场景)。</summary>
+    private static Task EnterTaskOf(OnlineDungeonFlowController ctrl)
+    {
+        return (Task)typeof(OnlineDungeonFlowController).GetField("_enterTask", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(ctrl)!;
+    }
+
+    /// <summary>
+    /// 握手慢,"正在连接副本…"已经叠上去了;之后握手有了结果、房间却没建成:停战斗、放权的收尾期间,提示不能还是"正在连接副本…"
+    /// (连接早就连上了,这条已经不成立);收尾完回到选择屏,带着 RoomFailed。以前建房失败这条路径不碰进行中的提示,过期的"正在连接副本…"会一直挂到选择屏重开。
+    /// </summary>
+    [Fact]
+    public void A_room_build_failure_after_a_slow_handshake_takes_the_connecting_notice_down_for_the_whole_exit()
+    {
+        var gate = new TaskCompletionSource();
+        using Rig4 rig = EnterAndHold(gate);
+        rig.RoomBuilder = _ => OnlineDungeonRoomBuildResult.Failure(OnlineRoomStatus.NoRoom);
+        FinishSplashAndPoll(rig);
+        Assert.Equal(DungeonSelectNoticeKind.Connecting, rig.Ctrl.ActiveNotice?.Kind);
+
+        gate.SetResult();                                          // 放行:握手跑完,建房工厂返回失败
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase != OnlineDungeonFlowPhase.Entering);
+
+        Assert.Equal(1, rig.BuilderCalls);
+        Assert.Equal(GameStage.Loading, rig.Flow.Stage);           // 收尾还没完,仍在加载画面里
+        Assert.Null(rig.Ctrl.ActiveNotice);                        // 不再是"正在连接副本…"
+
+        rig.PumpUntilIdle();
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(DungeonSelectNoticeKind.RoomFailed, rig.Flow.Select.Notice?.Kind);
+        Assert.Null(rig.Ctrl.ActiveNotice);
+    }
+
+    /// <summary>
+    /// 握手结果与"加载画面放到头"落在同一次轮询里、而且房间没建成:握手已经有了结果,这一帧与之后的收尾期间都不叠"正在连接副本…"。
+    /// 放行握手之后不轮询控制器、自旋等进入任务自己跑完,再把加载画面放到头,只轮询一次。
+    /// </summary>
+    [Fact]
+    public void The_handshake_result_and_the_end_of_the_load_screen_in_one_poll_never_show_the_connecting_notice_when_the_room_fails()
+    {
+        var gate = new TaskCompletionSource();
+        using Rig4 rig = EnterAndHold(gate);
+        rig.RoomBuilder = _ => OnlineDungeonRoomBuildResult.Failure(OnlineRoomStatus.NoRoom);
+        Assert.Null(rig.Ctrl.ActiveNotice);
+
+        gate.SetResult();
+        Assert.True(SpinWait.SpinUntil(() => EnterTaskOf(rig.Ctrl).IsCompleted, TimeSpan.FromSeconds(10)), "握手任务没有在 10 秒内跑完");
+        rig.Flow.Splash.Advance(SplashMs - rig.Flow.Splash.AgeMs);
+        Assert.True(rig.Flow.Splash.Finished);
+        Assert.Equal(OnlineDungeonFlowPhase.Entering, rig.Ctrl.Phase);   // 到现在还没轮询过控制器
+
+        rig.NowMs += 20;
+        rig.Ctrl.Poll(rig.NowMs);                                  // 握手结果与过场结束同在这一次轮询里
+
+        Assert.NotEqual(OnlineDungeonFlowPhase.Entering, rig.Ctrl.Phase);
+        Assert.Equal(1, rig.BuilderCalls);
+        Assert.Null(rig.Ctrl.ActiveNotice);
+
+        rig.PumpUntilIdle();
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(DungeonSelectNoticeKind.RoomFailed, rig.Flow.Select.Notice?.Kind);
+        Assert.Null(rig.Ctrl.ActiveNotice);
+    }
+
+    /// <summary>
+    /// 握手还没回来、加载画面却已经不在了(宿主把流程切回了选择界面,<c>GameFlow.Splash</c> 随之为空):没有过场图就没有"过场结束"这回事,
+    /// 不叠"正在连接副本…",轮询也不能因为过场图为空而抛空引用。
+    /// </summary>
+    [Fact]
+    public void When_the_load_screen_is_gone_before_the_handshake_returns_no_connecting_notice_appears_and_the_poll_does_not_throw()
+    {
+        var gate = new TaskCompletionSource();
+        using Rig4 rig = EnterAndHold(gate);
+        Assert.Null(rig.Ctrl.ActiveNotice);
+
+        rig.Flow.EnterSelect("left the load screen");
+        Assert.Null(rig.Flow.Splash);
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+
+        for (int i = 0; i < 3; i++)
+        {
+            rig.NowMs += 20;
+            rig.Ctrl.Poll(rig.NowMs);
+        }
+
+        Assert.Equal(OnlineDungeonFlowPhase.Entering, rig.Ctrl.Phase);
+        Assert.Null(rig.Ctrl.ActiveNotice);
     }
 }
