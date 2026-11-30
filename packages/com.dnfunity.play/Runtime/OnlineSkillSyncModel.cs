@@ -49,7 +49,7 @@ namespace Dnf.Play
         /// <summary>技能栏主行的格数(服务端槽 0 到 5,键 A S D F G H)。</summary>
         public const int QuickCellCount = 6;
 
-        /// <summary>扩展行的格数(服务端槽 198 到 203,键 Q W E R T Y)。这一轮只带数据、不画。</summary>
+        /// <summary>扩展行的格数(服务端槽 198 到 203,键 Q W E R T Y)。城镇底栏的扩展行画它(I-5),副本底栏不画。</summary>
         public const int ExtensionCellCount = 6;
 
         private static readonly OnlineSkillRow[] NoRows = new OnlineSkillRow[0];
@@ -205,7 +205,7 @@ namespace Dnf.Play
         /// <summary>落完之后技能栏主行里有技能的格数(也就是玩家在底栏上看到的格数)。</summary>
         public int QuickFilled { get; }
 
-        /// <summary>数据里扩展行有技能的格数(这一轮只带数据、不画)。</summary>
+        /// <summary>数据里扩展行有技能的格数(含目录里认不得的号;底栏只画认得的)。</summary>
         public int ExtensionFilled { get; }
 
         /// <summary>技能目录里查不到的已学条数(被丢掉)。</summary>

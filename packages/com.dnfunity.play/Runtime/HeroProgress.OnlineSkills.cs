@@ -28,7 +28,7 @@ namespace Dnf.Play
         /// <summary>这次还原的对账报告。</summary>
         public OnlineSkillSyncReport Report { get; }
 
-        /// <summary>扩展行六格各放的技能号(0 为空格)。这一轮只带数据、不画。</summary>
+        /// <summary>扩展行六格各放的技能号(0 为空格)。底栏的扩展行取的是 <see cref="HeroProgress.OnlineExtensionCells"/>(同一份数据,鬼剑士也有)。</summary>
         public IReadOnlyList<int> ExtensionCells { get; }
     }
 
@@ -48,6 +48,13 @@ namespace Dnf.Play
         public OnlineSkillSyncReport OnlineSkillReport { get; private set; }
 
         /// <summary>
+        /// 最近一次 <see cref="ApplyOnlineSkills"/> 真的落下数据时,服务端扩展技能栏(槽 198..203)六格各放的技能号(0 为空格;原样存,不筛技能号认不认得);
+        /// 没落过为 null。鬼剑士(技能落在主技能簿)与其它职业(技能落在 <see cref="OnlineSkillView"/>,它的 <see cref="OnlineSkillView.ExtensionCells"/> 是同一份)都存。
+        /// 只给城镇底栏的扩展行用(I-5),不参与副本战斗,也不写进 <see cref="HeroSave"/>。
+        /// </summary>
+        public IReadOnlyList<int> OnlineExtensionCells { get; private set; }
+
+        /// <summary>
         /// 把服务端的技能树落到内存中的联网主角(只给 <see cref="IsOnline"/> 为真的实例用,绝不读写 <see cref="HeroSave"/>):
         /// <list type="bullet">
         /// <item>鬼剑士(<see cref="IsJobFallback"/> 为假):整个换掉主技能簿 <see cref="Skills"/>(<see cref="SkillBook.Restore"/>:已学技能与等级、主行六格、剩余技能点与特殊点),
@@ -56,7 +63,7 @@ namespace Dnf.Play
         /// </list>
         /// <paramref name="data"/> 没有数据(<see cref="OnlineSkillSyncData.HasData"/> 为假)时什么也不动,返回全零的 <see cref="OnlineSkillSyncReport.NotApplied"/>。
         /// 同一份数据应用两次,结果一样。目录里没有可落的技能(读不到职业的技能列表)时也不动,报告里 <see cref="OnlineSkillSyncReport.Applied"/> 为假、
-        /// 只带数据本身的条数与扩展行占用数。
+        /// 只带数据本身的条数与扩展行占用数。真的落下数据时,扩展行六格的技能号一并记进 <see cref="OnlineExtensionCells"/>(两条路径都记)。
         /// </summary>
         public OnlineSkillSyncReport ApplyOnlineSkills(OnlineSkillSyncData data)
         {
@@ -98,6 +105,7 @@ namespace Dnf.Play
             if (report.Applied)
             {
                 OnlineSkillReport = report;
+                OnlineExtensionCells = data.ExtensionCells;
             }
             return report;
         }
