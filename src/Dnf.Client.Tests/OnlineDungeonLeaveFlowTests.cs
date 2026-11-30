@@ -232,6 +232,37 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(0, rig.Flow.GiveUps);
     }
 
+    [Fact]
+    public void An_entry_failure_after_the_server_took_the_1_15_whose_1_45_gets_no_return_string_ends_unconfirmed_and_does_not_land_on_the_select_screen()
+    {
+        // 保护:1/15 已受理(0/27 来过)、1/16 被拒:信念 In,发一次 1/45,服务端不回回城串 → 短窗口(场景台 150 毫秒)到点后未确认收场:
+        // 不重建选择屏(不假装已经离开),通知宿主"离开未确认"一次(宿主关连接、回登录页),
+        // "离开"行(原因取进图的失败名)记 confirmed=false belief=in。上面 1/16 被拒那条是同一个收场分支"服务端回了回城串"的落点(回选择屏)。
+        int unconfirmed = 0;
+        using var rig = new Rig(o => o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed));
+        rig.Port.SetResponder((cls, id, _) =>
+        {
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId)
+            {
+                return LoadingFrames();
+            }
+            return cls == PacketClass.Cmd && id == OnlineDungeonEntry.SelectDungeonPacketId
+                ? new[] { Rejection(OnlineDungeonEntry.SelectDungeonPacketId, 14) }
+                : Array.Empty<CombatKit.ServerFrame>();   // 1/45 一声不吭
+        });
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Contains(P + "event=leave reason=Rejected reported=0 dropped=0 rooms=0 confirmed=false belief=in", rig.Logs());
+        Assert.DoesNotContain("online enter failed", Reasons(rig.Flow));   // 没有走"进图失败 → 重建选择屏"的落点
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
