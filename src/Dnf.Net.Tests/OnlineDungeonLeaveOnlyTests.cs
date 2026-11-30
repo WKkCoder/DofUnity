@@ -132,6 +132,22 @@ public class OnlineDungeonLeaveOnlyTests
         Assert.False(runner.PostGiveUp(TimeSpan.FromSeconds(1)));
     }
 
+    [Fact]
+    public async Task A_run_that_ended_without_any_give_up_request_refuses_both_kinds_of_give_up_request()
+    {
+        // 这一局是被取消收场的,放弃请求的槽位还是空的:拒收只能靠"已经结束"这一条
+        // (上一条测试里槽位早被先前的放弃请求占了,即使不看"已经结束"也返回 false,测不出这条)
+        var runner = NewRunner(new CombatFakeSession());
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        OnlineDungeonCombatResult r = await GatewayTestSupport.Bounded(runner.RunAsync(CombatKit.Map(1), null, cts.Token), 20);
+
+        Assert.Equal(OnlineDungeonCombatOutcome.Cancelled, r.Outcome);
+        Assert.True(runner.Ended);
+        Assert.False(runner.PostGiveUp(TimeSpan.FromSeconds(1)));
+        Assert.False(runner.PostGiveUp());
+    }
+
     // ───────────────────────────── RunLeaveOnlyAsync ─────────────────────────────
 
     [Theory]
@@ -267,6 +283,10 @@ public class OnlineDungeonLeaveOnlyTests
         await GatewayTestSupport.Bounded(runner.RunLeaveOnlyAsync(TimeSpan.FromSeconds(5), null), 20);
 
         Assert.Throws<InvalidOperationException>(() => StartLeaveOnly(runner, TimeSpan.FromSeconds(5)));
+
+        // 参数错误先于"只能跑一次"报:已经跑过的跑器遇到零窗口或超大窗口,报的仍是参数错误
+        Assert.Throws<ArgumentOutOfRangeException>(() => StartLeaveOnly(runner, TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StartLeaveOnly(runner, TimeSpan.FromMilliseconds(2147483648)));
     }
 
     [Fact]
