@@ -38,8 +38,11 @@ internal static class OnlineSkillWorld
     /// <summary>合成技能的最高级(技能脚本里的 <c>[maximum level]</c>,没有成长类型表,所以也是存档上限)。</summary>
     public static int MaxLevelOf(int skillId) => MaxLevels[skillId];
 
-    /// <summary>合成技能图标的图名(能用时的帧 0)。</summary>
-    public static string IconImage(int skillId) => "sprite/skill/test/s" + skillId + ".img";
+    /// <summary>合成技能脚本里写的图标图名(能用时是帧 0,灰的是帧 1;和原版脚本一样不带 sprite/ 前缀、大小写混着)。</summary>
+    public static string IconImage(int skillId) => "Skill/Test/S" + skillId + ".img";
+
+    /// <summary>底栏取这张图标时用的精灵键(<c>sprite/</c> 加小写的图名)。</summary>
+    public static string IconKey(int skillId) => "sprite/skill/test/s" + skillId + ".img";
 
     private static string ClassFile(int job) => job == SlayerJob ? "slayer" : "gunner";
 
@@ -159,7 +162,7 @@ internal static class OnlineSkillWorld
         HudArtTests.FakeSprites sprites = HudArtTests.Hud();
         foreach (int id in SlayerActives.Concat(SlayerPassives).Concat(GunnerActives).Concat(GunnerPassives))
         {
-            sprites.Frames[(IconImage(id), 0)] = HudArtTests.Coded(28, 28, (byte)id);
+            sprites.Frames[(IconKey(id), 0)] = HudArtTests.Coded(28, 28, (byte)id);
         }
         return sprites;
     }
