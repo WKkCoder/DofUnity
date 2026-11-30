@@ -9,6 +9,12 @@ namespace Dnf.NetFake;
 /// </summary>
 public sealed class FakeCommandLine
 {
+    /// <summary>
+    /// <c>-h</c>/<c>--help</c> 与参数不合法时打印的用法行(<c>Program</c> 原样输出;抽成常量好让测试钉住两个故障旋钮写进了用法)。
+    /// </summary>
+    public const string UsageText =
+        "用法: dnf-netfake [--ready-file <路径>] [--write-dev-root <目录>] [--fault none|auth_fail|select_refused|mid_disconnect|settle_incomplete|malformed_reply] [--return-signal area|noti2] [--rooms 1..8] [--monsters 1..16] [--dungeon-id <u16>] [--channel-name <名>] [--strict] [--load-timeout-seconds <1..86400>] [--keepalive-seconds <1..86400>] [--eplp-reject-code <1..255>] [--withhold-return-string]  (严格模式也可用环境变量 DNF_NETFAKE_STRICT=1 打开;--eplp-reject-code 让结算菜单命令 1/75 被拒、回 3 字节失败应答 [0, 码, 命令],--withhold-return-string 让回城命令(1/45、执行类 1/75)被受理但不推回城通知;这两个只在严格模式生效)";
+
     /// <summary>就绪文件路径(写入三个端口,供脚本读;不进日志)。</summary>
     public string ReadyFile { get; private set; }
 
@@ -151,6 +157,17 @@ public sealed class FakeCommandLine
 
         result = cl;
         return true;
+    }
+
+    /// <summary>
+    /// 严格模式的启动行(<c>Program</c> 先于就绪行打印):装载超时与保活间隔之后,<b>只有给了的故障旋钮</b>才追加
+    /// <c> eplp_reject_code=&lt;码&gt;</c> 与 <c> withhold_return_string=on</c>——两个旋钮都没给时,这一行与加旋钮之前字节一致。
+    /// </summary>
+    public string StrictStartLine()
+    {
+        string knobs = (EplpRejectCode.HasValue ? " eplp_reject_code=" + EplpRejectCode.Value : string.Empty)
+            + (WithholdReturnString ? " withhold_return_string=on" : string.Empty);
+        return "DNF_NETFAKE strict on load_timeout_s=" + LoadTimeoutSeconds + " keepalive_s=" + KeepaliveSeconds + knobs;
     }
 
     /// <summary>
