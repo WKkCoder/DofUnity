@@ -60,6 +60,7 @@ namespace Dnf.Net.Session
             int? level = null;
             int? job = null;
             int? growType = null;
+            int? selectedEquipCount = null;
             int? hour = null;
             int? minute = null;
             int seen = 0;
@@ -100,11 +101,12 @@ namespace Dnf.Net.Session
                             }
                             break;
                         case UserInfoParser.PacketId:
-                            if (TryReadSelectedCharacter(frame.Payload, slot, out int selectedLevel, out int selectedJob, out int selectedGrowType))
+                            if (TryReadSelectedCharacter(frame.Payload, slot, out int selectedLevel, out int selectedJob, out int selectedGrowType, out int equipCount))
                             {
                                 level = selectedLevel;
                                 job = selectedJob;
                                 growType = selectedGrowType;
+                                selectedEquipCount = equipCount;
                                 parsed++;
                             }
                             else
@@ -116,7 +118,7 @@ namespace Dnf.Net.Session
                 }
             }
 
-            return new TownEntrySnapshot(slot >= 0 ? slot : (int?)null, enterComplete, level, job, growType, hour, minute, seen, parsed, malformed);
+            return new TownEntrySnapshot(slot >= 0 ? slot : (int?)null, enterComplete, level, job, growType, hour, minute, seen, parsed, malformed, selectedEquipCount);
         }
 
         // 时间同步:u16 时(0..23)+ u16 分(0..59)。载荷不够 4 字节或取值越界都算错位,不猜。
@@ -142,13 +144,14 @@ namespace Dnf.Net.Session
             return true;
         }
 
-        // 用户信息通知:解出模式 2 的角色列表,取位置 slot 那一条的等级、职业、成长类型(低 4 位,依据见类说明)。
+        // 用户信息通知:解出模式 2 的角色列表,取位置 slot 那一条的等级、职业、成长类型(低 4 位,依据见类说明)与紧凑装备记录条数(只数个数)。
         // 没有选中槽位、载荷读不通(含模式不是 2)、槽位不在列表里都算错位,不猜。
-        private static bool TryReadSelectedCharacter(byte[] payload, int slot, out int level, out int job, out int growType)
+        private static bool TryReadSelectedCharacter(byte[] payload, int slot, out int level, out int job, out int growType, out int equipCount)
         {
             level = 0;
             job = 0;
             growType = 0;
+            equipCount = 0;
             if (slot < 0 || !UserInfoParser.TryParse(payload, out UserInfoNotice notice) || slot >= notice.Entries.Count)
             {
                 return false;
@@ -157,6 +160,7 @@ namespace Dnf.Net.Session
             level = entry.Level;
             job = entry.Job;
             growType = entry.FirstGrowType;
+            equipCount = entry.Equips.Count;
             return true;
         }
     }

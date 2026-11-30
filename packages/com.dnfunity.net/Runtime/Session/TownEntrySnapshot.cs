@@ -12,12 +12,19 @@ namespace Dnf.Net.Session
 
         internal TownEntrySnapshot(int? slot, bool enterComplete, int? level, int? job, int? growType, int? serverHour, int? serverMinute,
             int framesSeen, int framesParsed, int framesMalformed)
+            : this(slot, enterComplete, level, job, growType, serverHour, serverMinute, framesSeen, framesParsed, framesMalformed, null)
+        {
+        }
+
+        internal TownEntrySnapshot(int? slot, bool enterComplete, int? level, int? job, int? growType, int? serverHour, int? serverMinute,
+            int framesSeen, int framesParsed, int framesMalformed, int? selectedEquipCount)
         {
             Slot = slot;
             EnterComplete = enterComplete;
             Level = level;
             Job = job;
             GrowType = growType;
+            SelectedEquipCount = selectedEquipCount;
             ServerHour = serverHour;
             ServerMinute = serverMinute;
             FramesSeen = framesSeen;
@@ -60,6 +67,13 @@ namespace Dnf.Net.Session
         /// 记录里保留着(<see cref="UserInfoEntry.SecondGrowType"/>、<see cref="UserInfoEntry.GrowTypeByte"/>)。依据见 <see cref="TownEntryParser"/> 的说明。
         /// </summary>
         public int? GrowType { get; }
+
+        /// <summary>
+        /// 角色选择列表里<b>选中槽位</b>那一条记录带的紧凑装备记录条数(<see cref="UserInfoEntry.Equips"/> 的个数,0 起;只是个数,不含任何装备内容)。
+        /// 来源、取法与保持 null 的情形同 <see cref="Level"/>(同一条记录、同一次读通:这几项要么一起被填上,要么一起保持 null)。
+        /// 给探针的外观计数行用(列表里有几件、自己的详细视图里有几件,两边对照);不参与任何业务判断。
+        /// </summary>
+        public int? SelectedEquipCount { get; }
 
         // ---- 缺口:明文里没有承载帧(恒为 null) ----
 
