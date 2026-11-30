@@ -1,4 +1,5 @@
 using Dnf.Play;
+using Dnf.Render;
 
 namespace Dnf.Client.Tests;
 
@@ -73,6 +74,31 @@ public sealed class OnlineTownControllerKickedNoticeTests
         Assert.Equal(LostText, Text(rig));
         Assert.Equal(new[] { "DNF_ONLINE stage=town event=disconnect reason=kicked code=8" }, Matching(rig, "event=disconnect"));
         Assert.Contains("DNF_ONLINE stage=ingame event=fail reason=disconnected", rig.HostLines());
+    }
+
+    /// <summary>
+    /// 队里先后有两条 0/199 时以先到的为准:通道读到第一条就停手,控制器认定"已经被踢"之后不再替它多收一次,
+    /// 所以原因码与给玩家的提示都按第一条算,后一条不能把它改掉(先 8 后 1311 仍是"连接断开",先 1311 后 8 仍是"账号在别处登录")。
+    /// </summary>
+    [Theory]
+    [InlineData(8, 1311, false)]
+    [InlineData(1311, 8, true)]
+    public void With_two_kicks_in_the_queue_the_first_one_decides_the_reason_and_the_notice(int first, int second, bool kickedNotice)
+    {
+        using TownHostRig rig = EnteredRig();
+        var transport = new OnlineTownHostTests.RecordingTransport();
+        using OnlineTownController controller = Create(rig, transport);
+
+        transport.Push(new TownInboundEvent(TownInboundKind.Kicked, reasonCode: first));
+        transport.Push(new TownInboundEvent(TownInboundKind.Kicked, reasonCode: second));
+        controller.Poll(rig.Now += 16);
+        rig.Tick();
+
+        Assert.Equal(first, controller.Coordinator.KickReasonCode);
+        Assert.Equal(new[] { "DNF_ONLINE stage=town event=disconnect reason=kicked code=" + first }, Matching(rig, "event=disconnect"));
+        Assert.Equal(OnlineShellStage.Login, rig.Host.Stage);
+        Assert.Equal(kickedNotice ? OnlineNoticeKind.Kicked : OnlineNoticeKind.Disconnected, rig.Host.Flow.Notice.Kind);
+        Assert.Equal(kickedNotice ? KickedText : LostText, Text(rig));
     }
 
     // ------------------------------------------------------------------ 踢线通知与断线标志同时在
@@ -192,6 +218,38 @@ public sealed class OnlineTownControllerKickedNoticeTests
         Assert.Equal(OnlineNoticeKind.Disconnected, rig.Host.Flow.Notice.Kind);
         Assert.Equal(LostText, Text(rig));
         Assert.Equal(new[] { "DNF_ONLINE stage=town event=disconnect reason=connection_lost" }, Matching(rig, "event=disconnect"));
+    }
+
+    /// <summary>
+    /// 清收只在通道已经记下"连接断了"之后才补收一次(上面几条);通道没见到断线标志时不替它多收。
+    /// 这里在途的切区请求先被"切区被拒"打断:通道的一次轮询在那一条停手,排在后面的 0/199 还留在队里,而通道没有断线标志、清收也不去多读,
+    /// 所以按"连接断开"算:日志 connection_lost,登录页上挂着的"连接断开"提示不动,通道也不会被标成被踢。
+    /// (钉的是当前行为:连接没断就不多收;以后若要让清收在这种边角里也读到踢线,改实现的同时改这条。)
+    /// </summary>
+    [Fact]
+    public void A_flush_does_not_read_ahead_for_a_kick_while_the_channel_has_not_seen_the_connection_drop()
+    {
+        using TownHostRig rig = EnteredRig();
+        var transport = new OnlineTownHostTests.RecordingTransport();
+        using OnlineTownController controller = Create(rig, transport);
+        TownAtlas atlas = OnlineTownHostTests.BuildAtlas();
+        Assert.True(controller.Coordinator.BeginAreaChange(new TownPlace(1, 0), new TownPlace(1, 1), atlas.GetArea(1, 1), 1, 1, 200, 295, 1, 0, rig.Now));
+
+        transport.Push(new TownInboundEvent(TownInboundKind.SetUserAreaError, errorCode: 0x5A));   // 在途的切区被拒:通道的这一次轮询到此为止
+        transport.Push(new TownInboundEvent(TownInboundKind.Kicked, reasonCode: 1314));            // 后面跟着的 0/199 还没被读到
+        rig.Port(0).Inner.RaiseLost();                                                              // 外壳先记下连接断了
+        rig.Tick();
+        Assert.Equal(OnlineShellStage.Login, rig.Host.Stage);
+        Assert.Equal(OnlineNoticeKind.Disconnected, rig.Host.Flow.Notice.Kind);
+
+        controller.FlushDisconnectBeforeDispose(rig.Now += 16);
+
+        Assert.False(controller.Coordinator.HasInFlight);                    // 在途请求已被"切区被拒"收掉
+        Assert.False(controller.Coordinator.IsLost);
+        Assert.False(controller.Coordinator.IsKicked);
+        Assert.Equal(new[] { "DNF_ONLINE stage=town event=disconnect reason=connection_lost" }, Matching(rig, "event=disconnect"));
+        Assert.Equal(OnlineNoticeKind.Disconnected, rig.Host.Flow.Notice.Kind);
+        Assert.Equal(LostText, Text(rig));
     }
 
     /// <summary>
