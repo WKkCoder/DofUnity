@@ -217,6 +217,9 @@ namespace Dnf.Client
         /// <summary>最近一次成功选角收到的进城物品快照;未进城时为 null。</summary>
         public ItemSyncSnapshot ItemSync => _backend.ItemSync;
 
+        /// <summary>最近一次成功选角收到的进城技能快照(0/19);未进城时为 null,进城后没收到 0/19 是 NotReceived 的空快照。</summary>
+        public SkillSyncSnapshot SkillSync => _backend.SkillSync;
+
         /// <summary>每帧调一次(渲染线程):先把这一帧的输入交给外壳,再推动选角界面的动画,最后轮询阶段机。<paramref name="nowMs"/> 要单调递增。</summary>
         public void Tick(OnlineShellFrameInput input, double deltaMs, long nowMs)
         {

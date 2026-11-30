@@ -62,6 +62,13 @@ namespace Dnf.Client
         public OnlineSelectReport(bool entered, bool mayTryAnotherSlot, string snapshotLine,
             SelectCharacterResult selectCharacter, TownEntrySnapshot snapshot, DungeonPermissionSnapshot dungeonPermissions,
             ItemSyncSnapshot itemSync)
+            : this(entered, mayTryAnotherSlot, snapshotLine, selectCharacter, snapshot, dungeonPermissions, itemSync, null)
+        {
+        }
+
+        public OnlineSelectReport(bool entered, bool mayTryAnotherSlot, string snapshotLine,
+            SelectCharacterResult selectCharacter, TownEntrySnapshot snapshot, DungeonPermissionSnapshot dungeonPermissions,
+            ItemSyncSnapshot itemSync, SkillSyncSnapshot skillSync)
         {
             Entered = entered;
             MayTryAnotherSlot = mayTryAnotherSlot;
@@ -70,6 +77,7 @@ namespace Dnf.Client
             Snapshot = snapshot;
             DungeonPermissions = dungeonPermissions;
             ItemSync = itemSync;
+            SkillSync = skillSync;
         }
 
         public bool Entered { get; }
@@ -79,6 +87,8 @@ namespace Dnf.Client
         public TownEntrySnapshot Snapshot { get; }
         public DungeonPermissionSnapshot DungeonPermissions { get; }
         public ItemSyncSnapshot ItemSync { get; }
+        /// <summary>进城那一槽的技能下行包(0/19)快照(I-2);旧构造器造的报告与没进城时为 null。</summary>
+        public SkillSyncSnapshot SkillSync { get; }
     }
 
     /// <summary>读频道目录一步的报告(结局与快照;联网层的结果类没有公开构造函数,假会话只能造报告)。</summary>
@@ -262,7 +272,7 @@ namespace Dnf.Client
         {
             return result.Entered
                 ? new OnlineSelectReport(true, result.MayTryAnotherSlot, OnlineNetLog.Snapshot(result.Snapshot),
-                    result.SelectCharacter, result.Snapshot, result.DungeonPermissions, result.ItemSync)
+                    result.SelectCharacter, result.Snapshot, result.DungeonPermissions, result.ItemSync, result.SkillSync)
                 : new OnlineSelectReport(false, result.MayTryAnotherSlot, null);
         }
 
@@ -455,6 +465,7 @@ namespace Dnf.Client
             public TownEntrySnapshot Snapshot;
             public DungeonPermissionSnapshot DungeonPermissions;
             public ItemSyncSnapshot ItemSync;
+            public SkillSyncSnapshot SkillSync;
         }
 
         private readonly OnlineEntrySettings _template;
@@ -564,6 +575,18 @@ namespace Dnf.Client
             }
         }
 
+        /// <summary>最近一次成功选角收到的进城技能快照(0/19,I-2);没进城时为 null,进城后没收到 0/19 是 NotReceived 的空快照。</summary>
+        public SkillSyncSnapshot SkillSync
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _slot?.SkillSync;
+                }
+            }
+        }
+
         /// <summary>现在有没有会话(登录请求发出之后到放弃之前)。</summary>
         public bool HasSession
         {
@@ -638,6 +661,7 @@ namespace Dnf.Client
                             current.Snapshot = report.Snapshot;
                             current.DungeonPermissions = report.DungeonPermissions;
                             current.ItemSync = report.ItemSync;
+                            current.SkillSync = report.SkillSync;
                         }
                         else
                         {
@@ -645,6 +669,7 @@ namespace Dnf.Client
                             current.Snapshot = null;
                             current.DungeonPermissions = null;
                             current.ItemSync = null;
+                            current.SkillSync = null;
                         }
                     }
                 }
@@ -834,6 +859,7 @@ namespace Dnf.Client
                 slot.Snapshot = null;
                 slot.DungeonPermissions = null;
                 slot.ItemSync = null;
+                slot.SkillSync = null;
             }
             if (target.Host != null)
             {

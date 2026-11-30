@@ -111,11 +111,13 @@ namespace Dnf.Client
                 return null;
             }
             OnlineItemSyncData initialItems = _onlineTown.BuildInitialItemSyncData();
-            HeroProgress progress = HeroProgress.CreateForOnlineHero(_assets, _onlineTown.Profile, initialItems);
+            OnlineSkillSyncData initialSkills = _onlineTown.BuildInitialSkillSyncData();
+            HeroProgress progress = HeroProgress.CreateForOnlineHero(_assets, _onlineTown.Profile, initialItems, initialSkills);
             if (progress != null)
             {
                 _progress = progress;
                 _onlineTown.BindOnlineItems(progress, _assets, OnOnlineEquipsChanged, applyInitial: false);
+                _onlineTown.BindOnlineSkills(progress, applyInitial: false);   // 技能树已由 CreateForOnlineHero 落下:这里记同步状态并写一行日志
                 if (!TryCreateOnlineJobAvatars(progress))
                 {
                     CreateAvatars();
