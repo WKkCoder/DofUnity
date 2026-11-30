@@ -43,10 +43,11 @@ internal sealed class DungeonSkillRig : IDisposable
 
     public static RoomMap EmptyMap()
     {
+        // 通行表 14 列 × 30 行(宽 1120、高 360 像素,全可走):主角站在 (300, 100),水平挪动(后跳)不会被地图边界挡住
         var tiles = new List<TileFile>();
         for (int i = 0; i < 5; i++)
         {
-            tiles.Add(new TileFile("t" + i, new List<KeyValuePair<string, int>>(), 80, new byte[14 * 6]));
+            tiles.Add(new TileFile("t" + i, new List<KeyValuePair<string, int>>(), 80, new byte[14 * 30]));
         }
         return new RoomMap("map/test/dungeon-bar.map", "[normal]", tiles, 50, 80, 120, new List<RoomBackground>(), new List<MapAnimation>(),
             new List<int[]> { null, null, null, null }, null);
