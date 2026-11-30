@@ -48,6 +48,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 副本技能栏(I-6)的合成世界(服务端技能数据一侧)与战斗会话台(底栏图集 + 枪手形战斗会话),与 Play 层测试共用;依赖上面的 GunnerShapedFixture、TestData -->
+    <Compile Include="..\Dnf.Play.Tests\DungeonSkillWorld.cs" Link="DungeonSkillWorld.cs" />
+    <Compile Include="..\Dnf.Play.Tests\DungeonSkillRig.cs" Link="DungeonSkillRig.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- 联网外壳(r18-onlineshell)的测试夹具:假网关(内存里的服务端一侧)、测试进程内的回环服务器、合成的角色列表数据,
          与外壳阶段机的假后端/测试台(Play 层测试共用)。单独成组,别的线在上面那一组里加链接时互不挨着 -->
     <Compile Include="..\Dnf.Net.Tests\GatewayFakeServer.cs" Link="GatewayFakeServer.cs" />
