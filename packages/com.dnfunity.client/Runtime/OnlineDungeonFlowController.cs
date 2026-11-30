@@ -330,6 +330,13 @@ namespace Dnf.Client
         public GameFlow Flow => _flow;
         public OnlineDungeonSelectPolicy Policy => _policy;
         public OnlineDungeonFlowPhase Phase => _phase;
+
+        /// <summary>
+        /// 联网会话是否已断开:收到过断线事件,或端口报告连接已关、会话已释放、帧层出错(与各阶段自己判断"断线"用的是同一个条件)。
+        /// 宿主退出时据此决定不再等回城:连接都没了,放弃与回城选择都发不出去。
+        /// </summary>
+        public bool IsDisconnected => _disconnected || _port.IsDisconnected;
+
         public int EnterExclusiveCount { get; private set; }
         public int LeaveExclusiveCount { get; private set; }
 
