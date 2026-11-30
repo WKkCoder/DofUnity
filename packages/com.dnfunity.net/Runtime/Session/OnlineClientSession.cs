@@ -361,6 +361,7 @@ namespace Dnf.Net.Session
                 MouseCipher = settings.MouseCipher,
                 DataVersion = settings.DataVersion,
                 ChannelPort = settings.ChannelPort,
+                ChannelDirectoryPort = settings.ChannelDirectoryPort,
                 MaxSlots = settings.MaxSlots,
                 ServerGroup = settings.ServerGroup,
                 ClientVersion = settings.ClientVersion,

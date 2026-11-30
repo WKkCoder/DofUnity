@@ -17,7 +17,7 @@ public sealed class OnlineEntrySettingsCloneTests
         return options;
     }
 
-    private static PropertyInfo[] Settings()
+    internal static PropertyInfo[] Settings()
     {
         return typeof(OnlineEntrySettings).GetProperties(BindingFlags.Public | BindingFlags.Instance);
     }
@@ -46,7 +46,7 @@ public sealed class OnlineEntrySettingsCloneTests
             + ":请在 NonDefaultValue 里补一个取值,并在 CloneWithoutCredentials 里复制它");
     }
 
-    private static OnlineEntrySettings Populated()
+    internal static OnlineEntrySettings Populated()
     {
         var settings = new OnlineEntrySettings();
         PropertyInfo[] properties = Settings();
