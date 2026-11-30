@@ -36,11 +36,32 @@ namespace Dnf.Client
         public const long DefaultReturnWaitTimeoutMs = 8_000;
         public const long DefaultTownReturnWaitTimeoutMs = 6_000;
 
+        /// <summary>统一离开过程里,回退发出 1/45 之后等回城判据的短窗口(与进副本控制器的缺省短窗口一致:5 秒)。</summary>
+        public const long DefaultLeaveShortWindowMs = 5_000;
+
         public long MenuCountdownMs { get; set; } = DefaultMenuCountdownMs;
         public long AdvanceReplyTimeoutMs { get; set; } = DefaultAdvanceReplyTimeoutMs;
         public long EplpReplyTimeoutMs { get; set; } = DefaultEplpReplyTimeoutMs;
         public long ReturnWaitTimeoutMs { get; set; } = DefaultReturnWaitTimeoutMs;
         public long TownReturnWaitTimeoutMs { get; set; } = DefaultTownReturnWaitTimeoutMs;
+
+        /// <summary>
+        /// 统一离开副本过程(S-1)开关,缺省关(既有的结算测试钉着旧的本地回退序列;宿主与联网端到端夹具显式打开)。
+        /// 打开后,选"返回城镇"的 1/75 没回应(<c>eplp_timeout</c>)、发不出去(<c>eplp_send_failed</c>)或被拒(<c>eplp_rejected</c>)时,
+        /// 不再"既不发 1/45 也不等回城串就本地回城",而是按统一过程处理:信念恒为 <c>In</c>(结算意味着 0/27 早已确认进图),发一次 1/45、
+        /// 在 <see cref="LeaveShortWindowMs"/> 内等回城判据(0/2,或 0/23 加 0/24),等到才落点;等不到就按"未确认"收场(不落本地、关连接、回登录页并提示)。
+        /// 已经合规的路径(1/75 受理后等回城串、结算通知超时后的 1/45)判据不变,只是等不到时同样按"未确认"收场,不再本地落点(<c>return_wait_timeout</c>、<c>return_send_failed</c>)。
+        /// </summary>
+        public bool UnifiedLeaveFallback { get; set; }
+
+        /// <summary><see cref="UnifiedLeaveFallback"/> 打开时,回退发出 1/45 之后等回城判据的窗口(毫秒);非正数取 <see cref="DefaultLeaveShortWindowMs"/>。测试里缩到几百毫秒。</summary>
+        public long LeaveShortWindowMs { get; set; } = DefaultLeaveShortWindowMs;
+
+        /// <summary>
+        /// 统一离开过程在结算里"发了 1/45 却没等到回城判据"时的通知(宿主接到后关连接、回登录页并提示"服务端未确认离开副本")。
+        /// 没设时退回 <see cref="OnDisconnected"/>(外壳按"掉线"处理)。
+        /// </summary>
+        public Action OnLeaveUnconfirmed { get; set; }
 
         public DnfAssets Assets { get; set; }
         public ISpriteSource Sprites { get; set; }
@@ -124,6 +145,11 @@ namespace Dnf.Client
         private bool _sentGiveUp;
         private bool _cardSelectSkipped;
         private byte? _selectedCardIndex;
+
+        // 统一离开过程(S-1,选项 UnifiedLeaveFallback 打开时):回退已发出 1/45、正在等回城判据。
+        private bool _unifiedLeaveActive;
+        private string _unifiedLeaveCause;
+        private DungeonLeavePlan _unifiedLeavePlan;
 
         private bool _gotNoti2;
         private bool _gotUserArea;
@@ -572,7 +598,14 @@ namespace Dnf.Client
                     {
                         WriteLog(OnlineSettlementLog.Fail("eplp_timeout", step: _sentCommand?.ToString()));
                         _notice = new OnlineSettlementNotice(OnlineSettlementNoticeKind.EplpTimeout);
-                        CompleteTransition(SettlementChoice.ReturnToTown, "eplp_timeout", "timeout_fallback");
+                        if (_options.UnifiedLeaveFallback)
+                        {
+                            BeginUnifiedLeave("eplp_timeout", nowMs);
+                        }
+                        else
+                        {
+                            CompleteTransition(SettlementChoice.ReturnToTown, "eplp_timeout", "timeout_fallback");
+                        }
                     }
                     break;
 
@@ -580,6 +613,12 @@ namespace Dnf.Client
                     if (nowMs - _stepStartedAtMs >= _returnWaitLimitMs)
                     {
                         WriteLog(OnlineSettlementLog.Fail("return_wait_timeout", step: _pendingChoice.ToString()));
+                        if (_options.UnifiedLeaveFallback)
+                        {
+                            // 统一离开:等不到回城判据就是"未确认",不在本地假装已回城(回退发出的 1/45 超时按回退原因记,其余记 return_wait_timeout)
+                            EndUnifiedLeaveUnconfirmed(_unifiedLeaveActive ? _unifiedLeaveCause : "return_wait_timeout");
+                            break;
+                        }
                         // 若玩家选的是 Retry 却没等到服务端回城确认,不可贸然发 CMD 15/16,安全落回城镇
                         SettlementChoice safeChoice = _pendingChoice == SettlementChoice.SelectDungeon
                             ? SettlementChoice.SelectDungeon
@@ -788,11 +827,26 @@ namespace Dnf.Client
                     case OnlineSettlementPhase.WaitingEplpReply:
                         WriteLog(OnlineSettlementLog.Fail("eplp_send_failed", step: _sentCommand?.ToString()));
                         _notice = new OnlineSettlementNotice(OnlineSettlementNoticeKind.SendFailed);
-                        CompleteTransition(SettlementChoice.ReturnToTown, "eplp_send_failed", "fallback");
+                        if (_options.UnifiedLeaveFallback)
+                        {
+                            BeginUnifiedLeave("eplp_send_failed", nowMs);
+                        }
+                        else
+                        {
+                            CompleteTransition(SettlementChoice.ReturnToTown, "eplp_send_failed", "fallback");
+                        }
                         return false;
                     case OnlineSettlementPhase.WaitingServerReturn:
                         WriteLog(OnlineSettlementLog.Fail("return_send_failed", step: _pendingChoice.ToString()));
-                        CompleteTransition(SettlementChoice.ReturnToTown, "return_send_failed", "fallback");
+                        if (_options.UnifiedLeaveFallback)
+                        {
+                            // 1/45 没发出去(回退里发的,或结算通知超时路径上发的):不再有别的办法确认服务端状态,按未确认收场
+                            EndUnifiedLeaveUnconfirmed(_unifiedLeaveActive ? _unifiedLeaveCause : "return_send_failed");
+                        }
+                        else
+                        {
+                            CompleteTransition(SettlementChoice.ReturnToTown, "return_send_failed", "fallback");
+                        }
                         return false;
                 }
             }
@@ -943,7 +997,14 @@ namespace Dnf.Client
 
                     if (_pendingChoice == SettlementChoice.ReturnToTown)
                     {
-                        CompleteTransition(SettlementChoice.ReturnToTown, "eplp_rejected_fallback", "fallback");
+                        if (_options.UnifiedLeaveFallback)
+                        {
+                            BeginUnifiedLeave("eplp_rejected", nowMs);
+                        }
+                        else
+                        {
+                            CompleteTransition(SettlementChoice.ReturnToTown, "eplp_rejected_fallback", "fallback");
+                        }
                     }
                     else
                     {
@@ -972,6 +1033,14 @@ namespace Dnf.Client
             if (_pendingChoice != SettlementChoice.None
                 && (_phase == OnlineSettlementPhase.WaitingServerReturn || _phase == OnlineSettlementPhase.WaitingEplpReply))
             {
+                if (_unifiedLeaveActive)
+                {
+                    // 统一离开:回退发出的 1/45 等到了回城判据 → 确认,才落点
+                    WriteLog(OnlineSettlementLog.Leave(
+                        _unifiedLeaveCause,
+                        _unifiedLeavePlan.ConfirmedToken(true),
+                        DungeonLeaveTokens.Belief(_unifiedLeavePlan.Belief)));
+                }
                 CompleteTransition(_pendingChoice, "confirmed", signal);
                 return true;
             }
@@ -1093,6 +1162,79 @@ namespace Dnf.Client
             }
         }
 
+        /// <summary>
+        /// 统一离开过程(S-1)在结算里的决策:信念恒为 <see cref="ServerDungeonBelief.In"/>(能走到结算,进图早已确认),来源是 <see cref="DungeonLeaveOrigin.SettlementFallback"/>,
+        /// 连接是否还在看传输。窗口取 <see cref="OnlineSettlementOptions.LeaveShortWindowMs"/>。
+        /// </summary>
+        private DungeonLeavePlan DecideSettlementLeave()
+        {
+            bool alive = _transport != null && !_transport.IsDisconnected;
+            long windowMs = EffectiveTimeout(_options.LeaveShortWindowMs, OnlineSettlementOptions.DefaultLeaveShortWindowMs);
+            return DungeonLeavePlan.Decide(
+                ServerDungeonBelief.In,
+                alive,
+                DungeonLeaveOrigin.SettlementFallback,
+                new DungeonLeaveWindows(DungeonLeaveWindows.DefaultUserGiveUp, TimeSpan.FromMilliseconds(windowMs)));
+        }
+
+        /// <summary>
+        /// 统一离开过程(S-1)在结算里的入口:选"返回城镇"的 1/75 没回应、发不出去或被拒之后,本端决定离开。
+        /// 连接已断的决策是"不发任何命令、走既有断线收场";否则发一次 1/45(这次结算里绝不发第二次),在短窗口内等回城判据:
+        /// 等到由 <see cref="CheckServerReturnSignal"/> 记"已确认"并落点,等不到由 <see cref="EndUnifiedLeaveUnconfirmed"/> 按"未确认"收场(不落本地)。
+        /// </summary>
+        private void BeginUnifiedLeave(string cause, long nowMs)
+        {
+            DungeonLeavePlan plan = DecideSettlementLeave();
+            if (!plan.Sends)
+            {
+                WriteLog(OnlineSettlementLog.Leave(cause, plan.ConfirmedToken(false), DungeonLeaveTokens.Belief(plan.Belief)));
+                HandleDisconnect();
+                return;
+            }
+            if (_sentGiveUp)
+            {
+                // 这次结算里 1/45 已经发过(只有结算通知超时那条路会置它,而那条路不会走到这里):绝不重发,按未确认收场
+                EndUnifiedLeaveUnconfirmed(cause);
+                return;
+            }
+
+            _sentGiveUp = true;
+            _unifiedLeaveActive = true;
+            _unifiedLeaveCause = cause;
+            _unifiedLeavePlan = plan;
+            _pendingChoice = SettlementChoice.ReturnToTown;   // 回退的落点恒为城镇;等到回城判据时 CheckServerReturnSignal 按它落点
+            _phase = OnlineSettlementPhase.WaitingServerReturn;
+            _stepStartedAtMs = nowMs;
+            _returnWaitLimitMs = (long)plan.Window.TotalMilliseconds;
+            StartSend(SessionLifecyclePayloads.GiveUpGamePacketId, SessionLifecyclePayloads.BuildGiveUpGame());
+        }
+
+        /// <summary>
+        /// 统一离开过程在结算里的"未确认"收场:已经发出了离开命令(回退的 1/45,或已受理的 1/75、结算通知超时路径的 1/45),窗口内没等到回城判据,
+        /// 服务端状态未知——不在本地假装已回城,不调 <c>CompleteChoice</c>,关连接、回登录页(<see cref="OnlineSettlementOptions.OnLeaveUnconfirmed"/>,没设退回 <see cref="OnlineSettlementOptions.OnDisconnected"/>)。
+        /// 连接此时已断的决策仍走既有断线收场。日志 <c>leave … confirmed=false belief=in</c>(或断线时 <c>confirmed=na</c>)。
+        /// </summary>
+        private void EndUnifiedLeaveUnconfirmed(string cause)
+        {
+            DungeonLeavePlan plan = _unifiedLeaveActive ? _unifiedLeavePlan : DecideSettlementLeave();
+            WriteLog(OnlineSettlementLog.Leave(cause, plan.ConfirmedToken(false), DungeonLeaveTokens.Belief(plan.Belief)));
+            if (plan.Resolve(false) == DungeonLeaveEnding.Disconnect)
+            {
+                HandleDisconnect();
+                return;
+            }
+            bool shouldNotify = !_disconnectNotifiedForActive;
+            _disconnectNotifiedForActive = true;
+            _flow.OnlineHoldDungeonExit = false;
+            ResetActiveState();
+            _retryCycleCount = 0;
+            if (shouldNotify)
+            {
+                Action notify = _options.OnLeaveUnconfirmed ?? _options.OnDisconnected;
+                notify?.Invoke();
+            }
+        }
+
         private void AttachTransport(OnlineClientSession session)
         {
             DetachTransport();
@@ -1192,6 +1334,9 @@ namespace Dnf.Client
             _sent73 = false;
             _sent74 = false;
             _sentGiveUp = false;
+            _unifiedLeaveActive = false;
+            _unifiedLeaveCause = null;
+            _unifiedLeavePlan = default;
             _cardSelectSkipped = false;
             _selectedCardIndex = null;
             _gotNoti2 = false;
