@@ -54,8 +54,16 @@ namespace Dnf.Net.Session
         /// </summary>
         public static bool TryParse(byte[] payload, IItemKindResolver kindResolver, out UserInfoViewNotice notice, out UserInfoViewStatus status)
         {
+            return TryParse(payload, kindResolver, out notice, out status, out _);
+        }
+
+        // 带失败结构信息的重载(诊断用,见 ItemReadFailure):读不通(状态 Malformed)时给出读取游标的偏移与(本人视图装备条目读不通时)条目故障类型;
+        // 模式不支持(UnsupportedMode,不算错位)与成功时 failure 是 default。旧公开签名委托它,解析行为只此一份。
+        internal static bool TryParse(byte[] payload, IItemKindResolver kindResolver, out UserInfoViewNotice notice, out UserInfoViewStatus status, out ItemReadFailure failure)
+        {
             notice = null;
             status = UserInfoViewStatus.Malformed;
+            failure = default;
             if (payload == null)
             {
                 return false;
@@ -63,6 +71,7 @@ namespace Dnf.Net.Session
             PacketReader reader = new PacketReader(payload);
             if (!reader.TryGetByte(out byte mode))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
             if (mode != PublicViewMode && mode != SelfViewMode)
@@ -72,12 +81,24 @@ namespace Dnf.Net.Session
             }
             if (!reader.TryGetUShort(out ushort count) || count != 1)
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
-            bool ok = mode == PublicViewMode
-                ? TryParsePublic(payload, reader, out notice)
-                : TryParseSelf(payload, reader, kindResolver, out notice);
+            bool ok;
+            if (mode == PublicViewMode)
+            {
+                // 公共视图的各个读取步骤共用 reader,失败后游标停在放弃的位置,在这里统一取一次。
+                ok = TryParsePublic(payload, reader, out notice);
+                if (!ok)
+                {
+                    failure = ItemReadFailure.At(reader);
+                }
+            }
+            else
+            {
+                ok = TryParseSelf(payload, reader, kindResolver, out notice, out failure);
+            }
             if (!ok)
             {
                 notice = null;
@@ -138,29 +159,34 @@ namespace Dnf.Net.Session
             return true;
         }
 
-        private static bool TryParseSelf(byte[] payload, PacketReader reader, IItemKindResolver kindResolver, out UserInfoViewNotice notice)
+        private static bool TryParseSelf(byte[] payload, PacketReader reader, IItemKindResolver kindResolver, out UserInfoViewNotice notice, out ItemReadFailure failure)
         {
             notice = null;
+            failure = default;
             if (!reader.TryGetUShort(out ushort x)
                 || !reader.TryGetUInt(out uint y)
                 || !reader.TryGetUInt(out uint statLength))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
             // 统计块长度前缀没有上限守卫,所以只对剩余字节做上限(无符号比较);块内容不解释,不拷贝,直接跳过。
             if (statLength > (uint)reader.Remaining)
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
             PacketReader afterStat = new PacketReader(payload, reader.Position + (int)statLength, payload.Length);
             if (!afterStat.TryGetByte(out byte selfByte))
             {
+                failure = ItemReadFailure.At(afterStat);
                 return false;
             }
 
             int listOffset = afterStat.Position;
-            if (!EquipListReader.TryReadDetailed(afterStat, kindResolver, 0, EquipListReader.SelfDetailMaxSlot, out ItemEntry[] entries))
+            if (!EquipListReader.TryReadDetailed(afterStat, kindResolver, 0, EquipListReader.SelfDetailMaxSlot, out ItemEntry[] entries, out ItemEntryFault fault))
             {
+                failure = ItemReadFailure.At(afterStat, fault);
                 return false;
             }
 

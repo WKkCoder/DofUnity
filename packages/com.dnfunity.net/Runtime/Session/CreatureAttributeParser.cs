@@ -23,7 +23,15 @@ namespace Dnf.Net.Session
         /// <summary>解析。</summary>
         public static bool TryParse(byte[] payload, out CreatureAttributeNotice notice)
         {
+            return TryParse(payload, out notice, out _);
+        }
+
+        // 带失败结构信息的重载(诊断用,见 ItemReadFailure):读不通时给出读取游标的偏移;旧公开签名委托它,解析行为只此一份。
+        // 条目读取函数与外层共用同一个读取器,失败后游标停在它放弃的位置,所以只在这里统一取一次。
+        internal static bool TryParse(byte[] payload, out CreatureAttributeNotice notice, out ItemReadFailure failure)
+        {
             notice = null;
+            failure = default;
             if (payload == null)
             {
                 return false;
@@ -31,11 +39,13 @@ namespace Dnf.Net.Session
             PacketReader reader = new PacketReader(payload);
             if (!reader.TryGetByte(out byte count))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
             // 防谎报:个数 × 每条最短长度超过剩余字节,就不去分配。
             if (count * MinEntryLength > reader.Remaining)
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
@@ -44,6 +54,7 @@ namespace Dnf.Net.Session
             {
                 if (!TryReadEntry(reader, out CreatureAttributeEntry entry))
                 {
+                    failure = ItemReadFailure.At(reader);
                     return false;
                 }
                 list[i] = entry;

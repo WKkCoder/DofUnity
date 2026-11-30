@@ -44,8 +44,16 @@ namespace Dnf.Net.Session
         /// </summary>
         public static bool TryParse(byte[] payload, IItemKindResolver kindResolver, out ItemListNotice notice, out ItemParseStatus status)
         {
+            return TryParse(payload, kindResolver, out notice, out status, out _);
+        }
+
+        // 带失败结构信息的重载(诊断用,见 ItemReadFailure):读不通时给出读取游标的偏移与(条目读不通时)条目故障类型;
+        // 旧公开签名委托它,解析行为只此一份。成功时 failure 是 default。
+        internal static bool TryParse(byte[] payload, IItemKindResolver kindResolver, out ItemListNotice notice, out ItemParseStatus status, out ItemReadFailure failure)
+        {
             notice = null;
             status = ItemParseStatus.Malformed;
+            failure = default;
             if (payload == null)
             {
                 return false;
@@ -53,6 +61,7 @@ namespace Dnf.Net.Session
             PacketReader reader = new PacketReader(payload);
             if (!reader.TryGetByte(out byte spaceByte))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
@@ -82,6 +91,7 @@ namespace Dnf.Net.Session
                     break;
                 default:
                     status = ItemParseStatus.UnsupportedSpace;
+                    failure = ItemReadFailure.At(reader);
                     return false;
             }
 
@@ -90,6 +100,7 @@ namespace Dnf.Net.Session
             ushort capacity = 0;
             if (hasCapacity && !reader.TryGetUShort(out capacity))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
             bool hasAccountHeader = space == ItemSpace.AccountCargo;
@@ -97,16 +108,19 @@ namespace Dnf.Net.Session
             uint accountDword = 0;
             if (hasAccountHeader && (!reader.TryGetUShort(out accountWord) || !reader.TryGetUInt(out accountDword)))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
             if (!reader.TryGetUShort(out ushort count))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
             // 防谎报:个数 × 该形状的最短条目长度超过剩余字节,就不去分配。
             if ((long)count * ItemEntryReader.MinLength(shape) > reader.Remaining)
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
@@ -117,6 +131,7 @@ namespace Dnf.Net.Session
                 if (!ItemEntryReader.TryRead(reader, shape, kindResolver, out ItemEntry entry, out ItemEntryFault fault))
                 {
                     status = fault == ItemEntryFault.KindUnresolved ? ItemParseStatus.KindUnresolved : ItemParseStatus.Malformed;
+                    failure = ItemReadFailure.At(reader, fault);
                     return false;
                 }
 
@@ -125,6 +140,7 @@ namespace Dnf.Net.Session
                     // 货币伪条目:物品号等于槽号才是模型里的形态;否则这个包不是我们认识的那种背包包,拒绝而不猜。
                     if (entry.ItemId != entry.Slot)
                     {
+                        failure = ItemReadFailure.At(reader);
                         return false;
                     }
                     currency = currency.WithSlot(entry.Slot, entry.Data);

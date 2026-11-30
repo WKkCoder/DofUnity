@@ -49,7 +49,8 @@ namespace Dnf.Net.Session
 
     /// <summary>
     /// 装备子表读取器:紧凑列表(用户信息公共视图)与详细列表(用户信息自身视图、备用装备组 NOTI/339)共用。
-    /// 纯函数,不抛异常;失败返回假,失败后读取器游标位置未定义,调用方应放弃整个包。
+    /// 纯函数,不抛异常;失败返回假,失败后读取器游标位置按契约未定义,调用方应放弃整个包
+    /// (实现上读取器不回退、游标停在放弃处,被拒帧归因 <see cref="ItemReadFailure"/> 把它当诊断提示用,有测试钉住)。
     /// <para>
     /// 槽号范围检查:紧凑列表只认槽 0 到 11(服务端循环上界 12,0x084fe333);详细列表由调用方给出允许的范围
     /// (自身视图当前装备组 0 到 25,备用装备组 10 到 21)。范围外的槽号不是这个写入器写得出来的,整表拒绝;
@@ -130,7 +131,15 @@ namespace Dnf.Net.Session
         /// </summary>
         public static bool TryReadDetailed(PacketReader reader, IItemKindResolver kindResolver, int minSlot, int maxSlot, out ItemEntry[] entries)
         {
+            return TryReadDetailed(reader, kindResolver, minSlot, maxSlot, out entries, out _);
+        }
+
+        // 带条目级故障的重载(诊断用,见 ItemReadFailure):某个条目读不通时 fault 是 ItemEntryReader 给出的故障类型;
+        // 其它失败(个数对不上、槽号越界、没有读取器)与成功时是 None。旧公开签名委托它,读法只此一份。
+        internal static bool TryReadDetailed(PacketReader reader, IItemKindResolver kindResolver, int minSlot, int maxSlot, out ItemEntry[] entries, out ItemEntryFault fault)
+        {
             entries = null;
+            fault = ItemEntryFault.None;
             if (reader == null || !reader.TryGetByte(out byte count))
             {
                 return false;
@@ -143,7 +152,7 @@ namespace Dnf.Net.Session
             ItemEntry[] list = new ItemEntry[count];
             for (int i = 0; i < count; i++)
             {
-                if (!ItemEntryReader.TryRead(reader, ItemEntryShape.EquipDetail, kindResolver, out ItemEntry entry, out _))
+                if (!ItemEntryReader.TryRead(reader, ItemEntryShape.EquipDetail, kindResolver, out ItemEntry entry, out fault))
                 {
                     return false;
                 }

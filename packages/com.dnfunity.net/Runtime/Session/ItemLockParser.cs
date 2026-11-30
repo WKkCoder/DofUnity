@@ -78,7 +78,14 @@ namespace Dnf.Net.Session
         /// <summary>解析。</summary>
         public static bool TryParse(byte[] payload, out ItemLockNotice notice)
         {
+            return TryParse(payload, out notice, out _);
+        }
+
+        // 带失败结构信息的重载(诊断用,见 ItemReadFailure):读不通时给出读取游标的偏移;旧公开签名委托它,解析行为只此一份。
+        internal static bool TryParse(byte[] payload, out ItemLockNotice notice, out ItemReadFailure failure)
+        {
             notice = null;
+            failure = default;
             if (payload == null)
             {
                 return false;
@@ -86,6 +93,7 @@ namespace Dnf.Net.Session
             PacketReader reader = new PacketReader(payload);
             if (!reader.TryGetUShort(out ushort count) || (long)count * MinEntryLength > reader.Remaining)
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
@@ -96,12 +104,14 @@ namespace Dnf.Net.Session
                     || !reader.TryGetUShort(out ushort slot)
                     || !reader.TryGetByte(out byte lockType))
                 {
+                    failure = ItemReadFailure.At(reader);
                     return false;
                 }
                 uint extra = 0;
                 bool hasExtra = lockType == ExtraLockType;
                 if (hasExtra && !reader.TryGetUInt(out extra))
                 {
+                    failure = ItemReadFailure.At(reader);
                     return false;
                 }
                 list[i] = new ItemLockEntry(space, slot, lockType, hasExtra, extra);

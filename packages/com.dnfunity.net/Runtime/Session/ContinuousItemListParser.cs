@@ -64,7 +64,15 @@ namespace Dnf.Net.Session
         /// <summary>解析。</summary>
         public static bool TryParse(byte[] payload, out ContinuousItemListNotice notice)
         {
+            return TryParse(payload, out notice, out _);
+        }
+
+        // 带失败结构信息的重载(诊断用,见 ItemReadFailure):读不通时给出读取游标的偏移;旧公开签名委托它,解析行为只此一份。
+        // 冷却恢复(0/172)与效果恢复(0/174)共用同一个读法,所以也共用这一个重载。
+        internal static bool TryParse(byte[] payload, out ContinuousItemListNotice notice, out ItemReadFailure failure)
+        {
             notice = null;
+            failure = default;
             if (payload == null)
             {
                 return false;
@@ -72,6 +80,7 @@ namespace Dnf.Net.Session
             PacketReader reader = new PacketReader(payload);
             if (!reader.TryGetByte(out byte count) || count * EntryLength > reader.Remaining)
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
@@ -80,6 +89,7 @@ namespace Dnf.Net.Session
             {
                 if (!reader.TryGetUInt(out uint first) || !reader.TryGetUInt(out uint second))
                 {
+                    failure = ItemReadFailure.At(reader);
                     return false;
                 }
                 list[i] = new ContinuousItemEntry(first, second);

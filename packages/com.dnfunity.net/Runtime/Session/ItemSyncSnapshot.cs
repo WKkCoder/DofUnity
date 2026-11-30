@@ -21,13 +21,22 @@ namespace Dnf.Net.Session
     /// (认得的物品类帧但读不通,含缺物品类型回调而被拒的整包)。不认得的帧(别的包号、别的类、用户信息的模式 2 列表)只计入 <see cref="FramesSeen"/>。
     /// 错位的帧不会冲掉之前已读到的有效状态,也不会半个生效(整包要么全应用要么不应用)。
     /// </para>
+    /// <para>
+    /// 被拒帧归因:每一帧被整包拒绝的物品类帧(<see cref="FramesMalformed"/> 数到的那些)还会在 <see cref="RejectedFrames"/> 里留一条只含结构信息的记录
+    /// (类别、包号、载荷长度、拒绝原因,以及拿得到时的空间号、条目故障类型与读取失败偏移),按到达顺序,最多留 <see cref="MaxRejectedFrames"/> 条,
+    /// 超出的只计入 <see cref="RejectedFramesOmitted"/>。它只是诊断旁路,不改变上面任何一个计数与归约结果。
+    /// </para>
     /// 不可变;构造入口只给 <see cref="ItemSyncParser"/>。
     /// </summary>
     public sealed class ItemSyncSnapshot
     {
+        /// <summary><see cref="RejectedFrames"/> 最多保留的记录条数;更多的被拒帧只计入 <see cref="RejectedFramesOmitted"/>(保守上限,防止异常输入撑大快照)。</summary>
+        public const int MaxRejectedFrames = 64;
+
         private readonly Dictionary<ItemSpace, ItemSpaceState> _spaces;
         private readonly IReadOnlyList<UserInfoViewNotice> _publicViews;
         private readonly IReadOnlyList<ExpandEquipNotice> _expandEquips;
+        private readonly IReadOnlyList<ItemRejectedFrame> _rejectedFrames;
 
         internal ItemSyncSnapshot(
             Dictionary<ItemSpace, ItemSpaceState> spaces,
@@ -47,6 +56,49 @@ namespace Dnf.Net.Session
             int framesParsed,
             int framesMalformed,
             int framesKindUnresolved)
+            : this(
+                spaces,
+                currency,
+                cera,
+                avatarCoin,
+                coolTimeItems,
+                effectItems,
+                itemLocks,
+                maxEquipLevel,
+                hotkeyOption,
+                publicViews,
+                selfView,
+                expandEquips,
+                creatures,
+                framesSeen,
+                framesParsed,
+                framesMalformed,
+                framesKindUnresolved,
+                null,
+                0)
+        {
+        }
+
+        internal ItemSyncSnapshot(
+            Dictionary<ItemSpace, ItemSpaceState> spaces,
+            ItemCurrency currency,
+            CeraNotice cera,
+            AvatarCoinNotice avatarCoin,
+            ContinuousItemListNotice coolTimeItems,
+            ContinuousItemListNotice effectItems,
+            ItemLockNotice itemLocks,
+            MaxEquipLevelNotice maxEquipLevel,
+            HotkeyOptionNotice hotkeyOption,
+            UserInfoViewNotice[] publicViews,
+            UserInfoViewNotice selfView,
+            ExpandEquipNotice[] expandEquips,
+            CreatureAttributeNotice creatures,
+            int framesSeen,
+            int framesParsed,
+            int framesMalformed,
+            int framesKindUnresolved,
+            ItemRejectedFrame[] rejectedFrames,
+            int rejectedFramesOmitted)
         {
             _spaces = new Dictionary<ItemSpace, ItemSpaceState>(spaces);
             Currency = currency ?? ItemCurrency.Empty;
@@ -65,6 +117,26 @@ namespace Dnf.Net.Session
             FramesParsed = framesParsed;
             FramesMalformed = framesMalformed;
             FramesKindUnresolved = framesKindUnresolved;
+            _rejectedFrames = Array.AsReadOnly(CopyWithoutNulls(rejectedFrames));
+            RejectedFramesOmitted = rejectedFramesOmitted < 0 ? 0 : rejectedFramesOmitted;
+        }
+
+        // 记录数组拷一份并丢掉空引用:对外的只读列表里永远没有 null,RejectedFrameCount 与格式化器因此不必各自防空。
+        private static ItemRejectedFrame[] CopyWithoutNulls(ItemRejectedFrame[] source)
+        {
+            if (source == null || source.Length == 0)
+            {
+                return new ItemRejectedFrame[0];
+            }
+            List<ItemRejectedFrame> kept = new List<ItemRejectedFrame>(source.Length);
+            for (int i = 0; i < source.Length; i++)
+            {
+                if (source[i] != null)
+                {
+                    kept.Add(source[i]);
+                }
+            }
+            return kept.ToArray();
         }
 
         /// <summary>背包的归约状态(不含货币伪条目);没有任何背包类帧生效时为 null。</summary>
@@ -141,5 +213,19 @@ namespace Dnf.Net.Session
         /// 它不为 0 通常说明调用方没有注入 <see cref="IItemKindResolver"/>。
         /// </summary>
         public int FramesKindUnresolved { get; }
+
+        /// <summary>
+        /// 被整包拒绝的物品类帧的结构信息记录,按到达顺序,永不为 null、没有 null 项;最多 <see cref="MaxRejectedFrames"/> 条,超出部分见 <see cref="RejectedFramesOmitted"/>。
+        /// 解析器造出的快照里,<c>RejectedFrames.Count + RejectedFramesOmitted == FramesMalformed</c>,
+        /// 其中 <see cref="ItemFrameRejectReason.KindUnresolved"/> 的帧数(含被省略的)等于 <see cref="FramesKindUnresolved"/>;
+        /// 旧构造入口造出的快照没有记录。记录只含类别、包号、长度、原因与结构位置,不含任何载荷内容。
+        /// </summary>
+        public IReadOnlyList<ItemRejectedFrame> RejectedFrames => _rejectedFrames;
+
+        /// <summary>被拒帧超过 <see cref="MaxRejectedFrames"/> 条上限、没有留记录而只计数的个数。</summary>
+        public int RejectedFramesOmitted { get; }
+
+        /// <summary>被拒帧总数:已留记录的加被省略的(解析器造出的快照里等于 <see cref="FramesMalformed"/>)。</summary>
+        public int RejectedFrameCount => _rejectedFrames.Count + RejectedFramesOmitted;
     }
 }

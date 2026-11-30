@@ -32,7 +32,15 @@ namespace Dnf.Net.Session
         /// <summary>解析;<paramref name="kindResolver"/> 可为 null。</summary>
         public static bool TryParse(byte[] payload, IItemKindResolver kindResolver, out ExpandEquipNotice notice)
         {
+            return TryParse(payload, kindResolver, out notice, out _);
+        }
+
+        // 带失败结构信息的重载(诊断用,见 ItemReadFailure):读不通时给出读取游标的偏移与(装备条目读不通时)条目故障类型;
+        // 旧公开签名委托它,解析行为只此一份。装备子表读取器与外层共用同一个读取器,失败后游标停在它放弃的位置。
+        internal static bool TryParse(byte[] payload, IItemKindResolver kindResolver, out ExpandEquipNotice notice, out ItemReadFailure failure)
+        {
             notice = null;
+            failure = default;
             if (payload == null)
             {
                 return false;
@@ -40,15 +48,18 @@ namespace Dnf.Net.Session
             PacketReader reader = new PacketReader(payload);
             if (!reader.TryGetUShort(out ushort uid))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
             ExpandEquipGroup[] groups = new ExpandEquipGroup[GroupCount];
+            ItemEntryFault fault = ItemEntryFault.None;
             for (int i = 0; i < GroupCount; i++)
             {
                 if (!reader.TryGetByte(out byte groupId)
-                    || !EquipListReader.TryReadDetailed(reader, kindResolver, EquipListReader.ExpandGroupMinSlot, EquipListReader.ExpandGroupMaxSlot, out ItemEntry[] entries))
+                    || !EquipListReader.TryReadDetailed(reader, kindResolver, EquipListReader.ExpandGroupMinSlot, EquipListReader.ExpandGroupMaxSlot, out ItemEntry[] entries, out fault))
                 {
+                    failure = ItemReadFailure.At(reader, fault);
                     return false;
                 }
                 groups[i] = new ExpandEquipGroup(groupId, entries);
