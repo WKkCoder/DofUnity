@@ -166,6 +166,9 @@ namespace Dnf.Net.Session
         public TownEntrySnapshot Snapshot => EntryResult.Snapshot;
         public DungeonPermissionSnapshot DungeonPermissions => EntryResult.DungeonPermissions;
         public ItemSyncSnapshot ItemSync => EntryResult?.ItemSync;
+
+        /// <summary>进城那一槽的技能下行包(0/19)快照;没进城为 null,口径见 <see cref="OnlineEntryResult.SkillSync"/>。</summary>
+        public SkillSyncSnapshot SkillSync => EntryResult?.SkillSync;
         internal OnlineEntryResult EntryResult { get; }
     }
 
@@ -358,9 +361,12 @@ namespace Dnf.Net.Session
                 MouseCipher = settings.MouseCipher,
                 DataVersion = settings.DataVersion,
                 ChannelPort = settings.ChannelPort,
+                ChannelDirectoryPort = settings.ChannelDirectoryPort,
                 MaxSlots = settings.MaxSlots,
                 ServerGroup = settings.ServerGroup,
                 ClientVersion = settings.ClientVersion,
+                // 会话内部的 OnlineTownEntry 用的是这份私有副本:漏了它,物品类型回调在 RunAsync 与分阶段会话里就悄悄失效(只有 EnterOnSessionAsync 直接用原设置时才生效)。
+                ItemKindResolver = settings.ItemKindResolver,
             };
             _entry = new OnlineTownEntry(_settings);
             _onStage = onStage;
@@ -757,7 +763,7 @@ namespace Dnf.Net.Session
             OnlineEntryResult result = new OnlineEntryResult(outcome.Stage, outcome.Failure, outcome.LoginFailureCode,
                 outcome.Slot, outcome.Entered ? link?.Session : null, link?.Connection, outcome.FramesSeen,
                 outcome.SecondLayerMismatches, outcome.Snapshot, outcome.DungeonPermissions, outcome.SelectCharacter,
-                outcome.ItemSync);
+                outcome.ItemSync, outcome.SkillSync);
             _detached = true;
             _restoreHeartbeatOnLeave = false;
             _currentLinkAuthenticated = false;
