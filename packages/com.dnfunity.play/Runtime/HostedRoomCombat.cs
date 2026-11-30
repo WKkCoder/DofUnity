@@ -27,5 +27,24 @@ namespace Dnf.Play
         {
             return RoomCombatSession.Create(assets, room, seed, heroVitals, progress, spawnPlan: spawnPlan);
         }
+
+        /// <summary>
+        /// 联网枪手进多房间副本(G-1):宿主给出拼好的房间(地图、出口、出生点),这里按 <paramref name="combatJob"/> 的职业档案造主角
+        /// (角色脚本、基础形象、攻击动画定住帧放行策略)放进去,再摆上怪物与战斗(<see cref="RoomCombatSession.Create"/> 的 <c>combatJob</c>)。
+        /// 与 <see cref="DemoCombat.CreateJobSession"/> 是同一份档案、同一种造法,只是房间由宿主拼。
+        /// 读不出这个职业的外观返回 null(宿主退回 <see cref="CreateSession"/> 的老路径);职业没有档案抛 <see cref="ArgumentOutOfRangeException"/>。
+        /// </summary>
+        public static RoomCombatSession CreateJobSession(DnfAssets assets, RoomMap map, IReadOnlyList<RoomGate> gates, double x, double y, bool facingLeft,
+            int seed, bool heroVitals, HeroProgress progress, Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> spawnPlan, int combatJob)
+        {
+            JobCombatProfile profile = JobCombatProfile.Require(combatJob, nameof(combatJob));
+            AvatarOutfit outfit = profile.CreateBaseOutfit(assets);
+            if (outfit == null)
+            {
+                return null;
+            }
+            RoomSession room = DemoRoom.CreateRoom(assets, map, gates, outfit, x, y, facingLeft, profile.ChrPath, profile.HoldFramePolicy);
+            return RoomCombatSession.Create(assets, room, seed, heroVitals, progress, spawnPlan: spawnPlan, combatJob: combatJob);
+        }
     }
 }

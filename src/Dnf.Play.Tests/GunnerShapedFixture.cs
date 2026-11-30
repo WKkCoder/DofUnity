@@ -25,6 +25,18 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>怪物目录里的合成编号(能造出来)。</summary>
     public const int MonsterCode = 1;
 
+    /// <summary>
+    /// 合成的单间房地图(<see cref="DemoCombat.CreateJobSession"/> 按路径造房间用):出生区中心 (330, <see cref="MapMonsterY"/>)(在可走带里,出生不会被挪动),
+    /// 地图自己摆了一只 <see cref="MonsterCode"/> 在 (<see cref="MapMonsterX"/>, <see cref="MapMonsterY"/>)。
+    /// </summary>
+    public const string RoomMapDir = "map/gtest/";
+
+    public const string RoomMapPath = RoomMapDir + "room.map";
+
+    public const int MapMonsterX = 360;
+
+    public const int MapMonsterY = 60;
+
     public const string BlobMobPath = "monster/blob/blob.mob";
     public const string BlobAnimationDir = "monster/blob/animation_blob";
     public const string BlobImage = "sprite/monster/blob/blob.img";
@@ -93,9 +105,13 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <param name="jobTag">换装布局的职业标签。</param>
     /// <param name="equipRoot">装备根目录。</param>
     /// <param name="holdTails">为真时冲刺攻击与空中攻击的最后一帧也写成 <see cref="HoldTailMs"/>(定住帧),测"策略也管这两类动画";缺省为假(冲刺攻击三帧各 100、空中攻击一帧 100)。</param>
+    /// <param name="demoWeaponPath">
+    /// 不为 null 时,在这个完整路径上多放一件武器装备脚本(本职业有 [animation job] 块、类型 [weapon]、一个合成图层):用来测"没穿武器时会不会被换上演示武器"——
+    /// 生产代码会去 <c>DemoHero.SwordmanEquipRoot + "/" + DemoHero.StarterWeapon</c> 找那把演示武器,测试把路径用这两个常量拼了传进来。缺省没有这件。
+    /// </param>
     /// <param name="jobs">在 character.lst 里都登记到这份角色脚本上的职业编号(缺省只有 <see cref="Job"/>)。</param>
     public GunnerShapedFixture(string chrPath = DefaultChrPath, string jobTag = DefaultJobTag, string equipRoot = DefaultEquipRoot, bool holdTails = false,
-        params int[] jobs)
+        string demoWeaponPath = null, params int[] jobs)
     {
         ChrPath = chrPath;
         JobTag = jobTag;
@@ -206,7 +222,25 @@ internal sealed class GunnerShapedFixture : IDisposable
             (BlobAnimationDir + "/damage2.ani", BuildBlobAni(false, (5, 10000))),
             (BlobAnimationDir + "/down.ani", BuildBlobAni(false, (6, 80), (7, 10000), (8, 500))),
             (BlobAnimationDir + "/attack1.ani", BuildBlobAni(false, (0, 80), (1, 80), (2, 80))),
+
+            // 单间房地图:五块全可走的瓦片、出生区中心 (330, 60)、地图自己的一只怪物 (360, 60)
+            (RoomMapPath, NewScript()
+                .Tag("[type]").Str("[normal]")
+                .Tag("[tile]").Str("tile/t0.til", "tile/t0.til", "tile/t0.til", "tile/t0.til", "tile/t0.til")
+                .Tag("[dungeon start area]").Int(300, MapMonsterY - 20, 60, 40)
+                .Tag("[monster]").Int(MonsterCode, 0, 0, MapMonsterX, MapMonsterY, 0, 1, 0).Str("[fixed]", "[normal]")
+                .Build()),
+            (RoomMapDir + "tile/t0.til", NewScript().Tag("[pass type]").Int(new int[14 * 6]).Build()),
         };
+        if (demoWeaponPath != null)
+        {
+            scripts.Add((demoWeaponPath, NewScript()
+                .Tag("[equipment type]").Str("[weapon]")
+                .Tag("[animation job]").Str(jobTag)
+                .Tag("[variation]").Int(3, 2)
+                .Tag("[layer variation]").Int(650).Str("wp_a")
+                .Tag("[sub type]").Int(0).Build()));
+        }
 
         var files = new List<TestData.PvfFileSpec>();
         var strings = new List<byte[]>();

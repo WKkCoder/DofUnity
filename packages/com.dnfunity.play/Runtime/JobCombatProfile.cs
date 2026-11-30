@@ -1,3 +1,5 @@
+using System;
+using Dnf.Data;
 using Dnf.Game;
 using Dnf.Render;
 
@@ -93,6 +95,41 @@ namespace Dnf.Play
                 return null;
             }
             return new JobCombatProfile(job, look.ChrPath, look.JobTag, look.EquipRoot, null, HoldFramePolicy.Placeholder, JobVoice.Gunner, true);
+        }
+
+        /// <summary>
+        /// 同 <see cref="For"/>,但没有档案(或档案没开战斗)时抛 <see cref="ArgumentOutOfRangeException"/>:进新战斗路径的入口(<see cref="RoomCombatSession.Create"/>、
+        /// <see cref="DemoCombat.CreateJobSession"/>、<see cref="HostedRoomCombat.CreateJobSession"/>)用它,不让一个没有档案的职业悄悄走成别的路径。
+        /// </summary>
+        internal static JobCombatProfile Require(int job, string paramName)
+        {
+            JobCombatProfile profile = For(job);
+            if (profile == null || !profile.CombatEnabled)
+            {
+                throw new ArgumentOutOfRangeException(paramName, job, "这个职业没有战斗档案");
+            }
+            return profile;
+        }
+
+        /// <summary>
+        /// 造这个职业进副本时主角的外观:枪手是它的基础形象(<see cref="JobOutfits.CreateBase"/>:默认的头发、上衣、裤子等,不穿武器;装备栏里穿着的武器由战斗会话在需要时换上)。
+        /// 职业 0 沿用 <see cref="JobOutfits.CreateBase"/> 的约定(鬼剑士的演示外观,带起手武器),只用来对照,宿主从不为它走新路径。
+        /// 读不出任何图层(<see cref="DnfFormatException"/>)返回 null,调用方据此退回老路径,不让一个半成品形象进副本。
+        /// </summary>
+        public AvatarOutfit CreateBaseOutfit(DnfAssets assets)
+        {
+            if (assets == null)
+            {
+                throw new ArgumentNullException(nameof(assets));
+            }
+            try
+            {
+                return JobOutfits.CreateBase(assets, Job);
+            }
+            catch (DnfFormatException)
+            {
+                return null;
+            }
         }
     }
 }
