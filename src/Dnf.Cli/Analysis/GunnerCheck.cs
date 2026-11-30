@@ -22,7 +22,7 @@ namespace Dnf.Cli.Analysis;
 /// 四段合起来:声音提示里没有鬼剑士专属的语音标签(起跳与落地两个通用音效不算)。</item>
 /// <item>⑤ 占位攻击对照(G-1c,<see cref="JobCombatPanel"/>,只在 <c>combat</c> 里、每个职业最后跑):没武器的枪手面板带一份"与同级鬼剑士起手武器持平"的攻击数值;
 /// 拿同一间房的真怪、同一组固定种子,比鬼剑士与枪手第 1 段普攻的原版公式伤害之比,再各让自动机打 <c>--seconds</c> 秒数"打死一只真怪要几击"。
-/// 因为带了占位的枪手清房很快、常常在被怪打到之前就清完,①③ 里"主角被打到"的那几项检查在没挨打时改成先站着不动、挨一下再打(见 <see cref="Fight"/> 的 <c>passiveUntilHit</c>)。</item>
+/// 因为带了占位的枪手清房很快、常常在被怪打到之前就清完,①③ 里"主角被打到"的那几项检查在没挨打时改成靠近怪但先不出手、挨一下再打(见 <see cref="Fight"/> 的 <c>passiveUntilHit</c>)。</item>
 /// </list>
 /// 只输出个数、毫秒数与通过与否;不输出路径、标签名、编号与数值内容(件数与毫秒数来自本机的数据,只在终端看,不要抄进入库的文件)。
 /// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击、枪手技能与真实成长。
@@ -488,14 +488,14 @@ internal static class GunnerCheck
 
         if (session.HeroHits == 0 && !opts.NoDamage)
         {
-            // G-1c:带占位的枪手清房很快,常常在怪碰到他之前就清完了,受击与死亡语音这一项就没被检验到:换一个新会话,先站着不动、挨到一次之后再让自动机打,下面的检查按这一次算
+            // G-1c:带占位的枪手清房很快,常常在怪碰到他之前就清完了,受击与死亡语音这一项就没被检验到:换一个新会话,主角靠近怪但先不出手、挨到一次之后再让自动机打,下面的检查按这一次算
             RoomCombatSession? waited = CreateSession(assets, mapPath, job, opts, true, true);
             if (waited != null)
             {
                 session = waited;
                 run = Fight(session, seconds, false, true);
                 expectedVoices = session.HeroHits - session.GuardBlocks;
-                Console.WriteLine("  ①′ 上面一次主角没被打到(怪在被清完之前没碰到他);换新会话,先站着不动、挨到一次之后再让自动机打 "
+                Console.WriteLine("  ①′ 上面一次主角没被打到(怪在被清完之前没碰到他);换新会话,主角靠近怪但先不出手、挨到一次之后再让自动机打 "
                     + (run.SimulatedMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture) + " 秒" + (run.Cleared ? "(房间清空后停)" : string.Empty) + ":命中 " + session.Hits
                     + ",击杀 " + session.Kills + ",主角被打 " + session.HeroHits + " 次(挡下 " + session.GuardBlocks + " 次)," + (session.HeroDead ? "主角倒下" : "主角活着"));
                 Console.WriteLine("     普攻打到过第 " + (run.MaxStage + 1) + " 段,攻击动画单帧最长停留 " + Ms(run.LongestHoldMs) + " 毫秒;主角受击语音 " + run.Cues.HurtCues + " 条、死亡语音 "
@@ -526,7 +526,7 @@ internal static class GunnerCheck
 
     /// <summary>让自动机打 <paramref name="seconds"/> 秒(房间里的怪都死了就提前停;<paramref name="stopOnDeath"/> 时主角倒下也停),逐步收集声音提示与攻击动画的停留。</summary>
     /// <param name="passiveUntilHit">
-    /// 为真时主角先站着不动(不攻击、不走),等怪过来打到他一次再交给自动机(G-1c:带占位的枪手清房很快,常常在被怪打到之前就清完,
+    /// 为真时主角照自动机的走位靠近怪,但不出手,等怪打到他一次再放手去打(G-1c:带占位的枪手清房很快,常常在被怪打到之前就清完,
     /// 要检验受击与死亡语音就得让他先挨一下;缺省 false 是原来的打法)。
     /// </param>
     private static CombatRun Fight(RoomCombatSession session, double seconds, bool stopOnDeath, bool passiveUntilHit = false)
@@ -546,9 +546,7 @@ internal static class GunnerCheck
                 bool attack = bot.NextInRoom(session, out int dirX, out int dirY);
                 if (passiveUntilHit && session.HeroHits == 0)
                 {
-                    attack = false;                                          // 先站着不动,等怪过来打到一次(G-1c)
-                    dirX = 0;
-                    dirY = 0;
+                    attack = false;                                          // 照自动机的走位靠近怪,但不出手,等挨到一次(G-1c)
                 }
                 session.Update(step, dirX, dirY, attack, false);
                 run.SimulatedMs += step;
@@ -859,13 +857,15 @@ internal static class GunnerCheck
         }
         session.Vitals.Damage(session.Vitals.Hp - 1);
         CombatRun run = Fight(session, seconds, true);
-        if (session.HeroHits == 0 && !session.HeroDead)
+        if (session.HeroHits == 0 && !session.HeroDead && session.Monsters.Count > 0)
         {
-            // G-1c:带占位的枪手清房很快,常常在怪碰到他之前就清完了,"挨一下就倒"没被检验到:换一个新会话,先站着不动等怪来打,下面的检查按这一次算
-            RoomCombatSession? waited = CreateSession(assets, mapPath, job, opts, true, true);
+            // G-1c:带占位的枪手清房很快,常常在怪碰到他之前就清完了,"挨一下就倒"没被检验到:换一个只留一只怪的新会话(几只怪同时扑上来会同一步打中好几下),
+            // 生命压到 1,主角靠近怪但不出手,等怪来打,下面的检查按这一次算
+            RoomCombatSession? waited = DemoCombat.CreateJobSession(assets, mapPath, job, opts.Seed, true, ExpCheck.ProgressFor(assets, opts),
+                OnlyMonster(session.Monsters[0].Code));
             if (waited != null && waited.Vitals != null)
             {
-                Console.WriteLine("  ③′ 上面一次主角没被打到就清完了房间;换新会话,生命压到 1,先站着不动等怪来打");
+                Console.WriteLine("  ③′ 上面一次主角没被打到就清完了房间;换只留一只怪的新会话,生命压到 1,主角靠近怪但不出手,等怪来打");
                 session = waited;
                 session.Vitals.Damage(session.Vitals.Hp - 1);
                 run = Fight(session, seconds, true, true);
@@ -1008,6 +1008,24 @@ internal static class GunnerCheck
         return run;
     }
 
+    /// <summary>只留一只怪的出生点计划:房间地图里第一个编号是 <paramref name="code"/> 的出生点(没有就一只也不留)。</summary>
+    private static Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> OnlyMonster(int code)
+    {
+        return map =>
+        {
+            var one = new List<RoomMonsterSpawn>();
+            foreach (RoomMonsterSpawn spawn in map.Monsters)
+            {
+                if (spawn.Code == code)
+                {
+                    one.Add(spawn);
+                    break;
+                }
+            }
+            return one;
+        };
+    }
+
     private static bool IsZero(EquipmentStats stats)
     {
         return stats.PhysicalAttack == 0 && stats.MagicalAttack == 0 && stats.PhysicalCritical == 0f && stats.MagicalCritical == 0f;
@@ -1106,20 +1124,7 @@ internal static class GunnerCheck
         tally.Check(ratio >= 1.0 / PlaceholderRatioLimit && ratio <= PlaceholderRatioLimit, name + " 鬼剑士 / 枪手的伤害总比 " + Ratio(ratio) + " 不在同一数量级");
 
         // 只留一只真怪(房间里第一只造得出来的那种),两边各让自动机打 --seconds 秒,数打死它要几击
-        int code = gunner.Monsters[0].Code;
-        Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> onlyOne = map =>
-        {
-            var one = new List<RoomMonsterSpawn>();
-            foreach (RoomMonsterSpawn spawn in map.Monsters)
-            {
-                if (spawn.Code == code)
-                {
-                    one.Add(spawn);
-                    break;
-                }
-            }
-            return one;
-        };
+        Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> onlyOne = OnlyMonster(gunner.Monsters[0].Code);
         RoomCombatSession? oneSword;
         RoomCombatSession? oneGunner;
         try
