@@ -629,6 +629,9 @@ namespace Dnf.Play
 
         // 声音提示(证据 E-089、E-090):逻辑只发提示,播放在别处
         private readonly SoundCueQueue _sounds = new SoundCueQueue();
+        // 职业战斗档案(G-1):没有档案(缺省)时语音表就是鬼剑士的、其余一切走原来的路径,声音与以前一字不变;枪手档案换成它自己的表,缺项(null)静音
+        private JobCombatProfile _profile;
+        private JobVoice _voice = JobVoice.Swordman;
         private WeaponSound _weaponSound;
         private HeroMotion _cueMotion;
         private long _cueSwing;
@@ -1455,6 +1458,26 @@ namespace Dnf.Play
         /// </summary>
         public CharacterDef Character { get; set; }
 
+        /// <summary>
+        /// 这一局按哪个职业的档案战斗(G-1,<see cref="Create"/> 的 <c>combatJob</c>):职业号;没有档案(缺省,鬼剑士的原路径)是 <see cref="JobCombatGate.None"/>(-1)。
+        /// 宿主据此知道新路径有没有真的用上(只有基本类型)。
+        /// </summary>
+        public int CombatJob => _profile != null ? _profile.Job : JobCombatGate.None;
+
+        /// <summary>
+        /// 装上职业战斗档案(<see cref="Create"/> 在造好会话后调用):换用这个职业的语音表(缺项静音),并让没穿武器时不再去换鬼剑士的演示武器
+        /// (<see cref="ApplyEquipment"/>)。档案为 null 什么也不做。
+        /// </summary>
+        internal void UseJobProfile(JobCombatProfile profile)
+        {
+            if (profile == null)
+            {
+                return;
+            }
+            _profile = profile;
+            _voice = profile.Voice;
+        }
+
         /// <summary>这座副本的经验权重(.dgn 的 [experience increasing point],证据 E-111);没有副本背景时是 1。</summary>
         public float ExpWeight { get; }
 
@@ -1594,12 +1617,12 @@ namespace Dnf.Play
                 bool isAir = motion == HeroMotion.Jump || motion == HeroMotion.JumpAttack;
                 if (!wasAir && motion == HeroMotion.Jump)
                 {
-                    _sounds.Add(SwordmanVoice.JumpStart, SoundCueKind.Effect);
-                    _sounds.Add(hero.IsBackStep ? SwordmanVoice.Backstep : SwordmanVoice.Jump, SoundCueKind.Voice);
+                    _sounds.Add(_voice.JumpStart, SoundCueKind.Effect);
+                    _sounds.Add(hero.IsBackStep ? _voice.Backstep : _voice.Jump, SoundCueKind.Voice);
                 }
                 else if (wasAir && !isAir && motion != HeroMotion.Hurt && motion != HeroMotion.Down)
                 {
-                    _sounds.Add(SwordmanVoice.JumpEnd, SoundCueKind.Effect);
+                    _sounds.Add(_voice.JumpEnd, SoundCueKind.Effect);
                 }
                 _cueMotion = motion;
             }
@@ -1622,15 +1645,15 @@ namespace Dnf.Play
             switch (hero.AttackKind)
             {
                 case HeroAttackKind.Normal:
-                    _sounds.Add(SwordmanVoice.Attack, SoundCueKind.Voice);
+                    _sounds.Add(_voice.Attack, SoundCueKind.Voice);
                     _sounds.Add(IsFinalCombo(hero) ? _weaponSound.SwingB : _weaponSound.SwingA, SoundCueKind.Effect);
                     break;
                 case HeroAttackKind.Dash:
-                    _sounds.Add(SwordmanVoice.Thrust, SoundCueKind.Voice);
+                    _sounds.Add(_voice.Thrust, SoundCueKind.Voice);
                     _sounds.Add(_weaponSound.SwingA, SoundCueKind.Effect);
                     break;
                 case HeroAttackKind.Jump:
-                    _sounds.Add(SwordmanVoice.JumpAttack, SoundCueKind.Voice);
+                    _sounds.Add(_voice.JumpAttack, SoundCueKind.Voice);
                     _sounds.Add(_weaponSound.SwingA, SoundCueKind.Effect);
                     break;
             }
@@ -1691,17 +1714,17 @@ namespace Dnf.Play
             {
                 if (cast.SkillId == SkillIds.UpperSlash)
                 {
-                    _sounds.Add(SwordmanVoice.UpperSlash, SoundCueKind.Effect);
+                    _sounds.Add(_voice.UpperSlash, SoundCueKind.Effect);
                 }
                 return;
             }
             switch (Skills.LastCastResult)
             {
                 case SkillCastResult.NoMp:
-                    _sounds.Add(SwordmanVoice.NoMana, SoundCueKind.Voice);
+                    _sounds.Add(_voice.NoMana, SoundCueKind.Voice);
                     break;
                 case SkillCastResult.Cooldown:
-                    _sounds.Add(SwordmanVoice.CoolTime, SoundCueKind.Voice);
+                    _sounds.Add(_voice.CoolTime, SoundCueKind.Voice);
                     break;
             }
         }
@@ -1780,14 +1803,24 @@ namespace Dnf.Play
         /// 计划返回 null 当作空表。为 null(缺省)时走原来的路,造怪的循环与序号一字不变。其余(装备、技能、掉落、召唤、脚本计数器)与缺省完全相同;
         /// 唯一的副作用:表里有缺席项时,脚本召唤怪的序号(接在 <see cref="Monsters"/> 长度之后)可能与某个出生点怪的序号相同,
         /// 它只影响音效声道键与随机种子,击杀观察者(<see cref="RoomKillWatcher"/>)本来就不交召唤怪。
+        /// <paramref name="combatJob"/>(G-1,联网枪手进副本用)缺省是 <see cref="JobCombatGate.None"/>:走原来的鬼剑士路径,一字不变。给了职业号(要有战斗档案,
+        /// <see cref="JobCombatProfile.For"/>,没有就抛 <see cref="ArgumentOutOfRangeException"/>)就按这个职业的角色脚本(<c>GetCharacter(职业)</c>)读攻击信息,
+        /// 快捷槽按它的初始技能表排(<c>HeroSkills.Create(data, chr, 职业)</c>,不用鬼剑士的技能簿),语音换成档案里的表(缺项静音),没穿武器时不换鬼剑士的演示武器。
+        /// 房间里的主角要由调用方按同一个档案造(角色脚本、外观、定住帧策略,见 <see cref="DemoCombat.CreateJobSession"/>)。生命魔法与攻击面板仍来自 <paramref name="progress"/>。
         /// </summary>
         public static RoomCombatSession Create(DnfAssets assets, RoomSession room, int seed = 1, bool heroVitals = true, HeroProgress progress = null,
             float expWeight = 1f, int difficulty = 0, DungeonDifficultyBonus dungeonBonus = null,
-            Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> spawnPlan = null)
+            Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> spawnPlan = null, int combatJob = JobCombatGate.None)
         {
             var data = new GameData(new PvfScriptSource(assets.Pvf));
             var strikes = new List<HeroStrikeInfo>();
             CharacterDef chr = data.GetCharacter(0);
+            JobCombatProfile profile = null;
+            if (combatJob != JobCombatGate.None)
+            {
+                profile = JobCombatProfile.Require(combatJob, nameof(combatJob));
+                chr = data.GetCharacter(profile.Job);
+            }
             // 装备栏里穿着武器时,外观与跟武器走的常量都按它来(证据 E-118);房间造出来时已经是这件的话什么也不做
             if (progress?.WeaponPath != null)
             {
@@ -1848,11 +1881,13 @@ namespace Dnf.Play
                 heroPanel = progress != null ? HeroPanel.FromStats(progress.Level, progress.Stats, worn) : HeroPanel.FromChr(chr, vitals.Level, worn);
             }
             // 技能快捷槽:有等级进度并接上了技能数据时按它的技能簿排(学会的技能、等级、快捷栏,M35);否则按角色的初始技能表(老行为)
-            HeroSkills heroSkills = progress != null && progress.HasSkillData ? HeroSkills.Create(data, chr, 0, progress.Skills) : HeroSkills.Create(data, chr, 0);
+            HeroSkills heroSkills = profile != null ? HeroSkills.Create(data, chr, profile.Job)
+                : progress != null && progress.HasSkillData ? HeroSkills.Create(data, chr, 0, progress.Skills) : HeroSkills.Create(data, chr, 0);
             var session = new RoomCombatSession(assets, room, actors, strikes, seed, dash, jump, heroSkills, hasWeapon ? weapon.StunMs : 0,
                 hasWeapon ? weapon.DelayRate : -1f, stunTable, vitals, vitals != null ? MonsterDamage.LoadConstants(assets) : null, weaponSound, heroPanel,
                 progress, expWeight, difficulty);
             session.Character = chr;
+            session.UseJobProfile(profile);                                          // 职业战斗档案(G-1):没有档案是空操作
             session.UseStatuses(data.ActiveStatuses);                                // 怪物招式带的异常状态(M43,E-136)
             // 脚本召唤([SUMMON MONSTER],E-134):造怪走同一个构造器,等级夹到难度表这一档的行数以内;要在 AttachActs 之前装,预读才知道读哪些怪物
             session.UseSummons((code, level, index) => builder.Build(index, new RoomMonsterSpawn(code, 0, 0, 0, 0, 0, 0, 0, "[fixed]", "[normal]"),
@@ -3334,6 +3369,10 @@ namespace Dnf.Play
         {
             TownHero hero = _room.Hero;
             string want = progress.WeaponPath ?? DemoHero.StarterWeapon;
+            if (_profile != null)
+            {
+                want = HeroLook.WantedWeapon(progress, _profile);   // 档案没有起手武器(枪手)时没穿武器 = null:保持基础外观,不去换鬼剑士的演示武器
+            }
             if (!HeroLook.SameEquipPath(want, HeroLook.WeaponPathOf(hero.Outfit)))
             {
                 HeroLook.TrySwapWeapon(_assets, hero, want);
@@ -4042,7 +4081,7 @@ namespace Dnf.Play
                 ApplyHeroStatuses(info, attackerFacingLeft, hero, killed);
                 // 声音:攻击信息的命中声,加主角的受击或死亡语音(客户端有"职业 → (受击, 死亡)"的全局表,证据 E-089)
                 _sounds.Add(info.HitWav, SoundCueKind.Effect);
-                _sounds.Add(killed ? SwordmanVoice.Die : SwordmanVoice.Hurt, SoundCueKind.Voice);
+                _sounds.Add(killed ? _voice.Die : _voice.Hurt, SoundCueKind.Voice);
             }
             int pause = HitStop.StunMs(info.HitValue, info.UseWeaponHitDelayRate, 0);
             if (pause > 0)
@@ -4312,7 +4351,7 @@ namespace Dnf.Play
             if (killed)
             {
                 _heroStatus.Clear();
-                _sounds.Add(SwordmanVoice.Die, SoundCueKind.Voice);
+                _sounds.Add(_voice.Die, SoundCueKind.Voice);
                 ReactHero(new HeroStrikeInfo(0, 0, false, reactionNone: true), !hero.FacingLeft, hero, true);
             }
         }
@@ -4700,6 +4739,25 @@ namespace Dnf.Play
         {
             RoomSession room = DemoRoom.CreateSession(assets, mapPath, progress?.WeaponPath ?? weaponEqu);   // 装备栏里穿着武器就用它(证据 E-118)
             return RoomCombatSession.Create(assets, room, seed, heroVitals, progress, spawnPlan: spawnPlan);
+        }
+
+        /// <summary>
+        /// 联网枪手进副本(G-1)的单房间造法,按 <paramref name="combatJob"/> 的职业档案(<see cref="JobCombatProfile.For"/>)造:主角用这个职业的角色脚本、
+        /// 基础形象(枪手没有起手武器,<see cref="JobCombatProfile.CreateBaseOutfit"/>)、攻击动画定住帧放行策略(<see cref="JobCombatProfile.HoldFramePolicy"/>),
+        /// 战斗会话按同一份档案(<see cref="RoomCombatSession.Create"/> 的 <c>combatJob</c>)。其余参数同 <see cref="CreateSession"/>。
+        /// 读不出这个职业的外观返回 null(宿主退回 <see cref="CreateSession"/> 的老路径);职业没有档案抛 <see cref="ArgumentOutOfRangeException"/>。
+        /// </summary>
+        public static RoomCombatSession CreateJobSession(DnfAssets assets, string mapPath, int combatJob, int seed = 1, bool heroVitals = true,
+            HeroProgress progress = null, Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> spawnPlan = null)
+        {
+            JobCombatProfile profile = JobCombatProfile.Require(combatJob, nameof(combatJob));
+            AvatarOutfit outfit = profile.CreateBaseOutfit(assets);
+            if (outfit == null)
+            {
+                return null;
+            }
+            RoomSession room = DemoRoom.CreateSession(assets, mapPath, outfit, profile.ChrPath, profile.HoldFramePolicy);
+            return RoomCombatSession.Create(assets, room, seed, heroVitals, progress, spawnPlan: spawnPlan, combatJob: combatJob);
         }
     }
 }

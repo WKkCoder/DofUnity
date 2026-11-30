@@ -25,6 +25,13 @@ namespace Dnf.Play
         /// <summary>是否因为服务端职业非鬼剑士而显式退回了鬼剑士外观与技能。</summary>
         public bool IsJobFallback { get; private set; }
 
+        /// <summary>
+        /// 联网主角在服务端档案里的真实职业号(<see cref="OnlineHeroProfile.Job"/>);离线主角是 0。
+        /// 与 <see cref="Job"/> 无关:<see cref="CreateOnline"/> 仍把 <see cref="Job"/> 写成鬼剑士的 0(进度、装备规则、成长都按鬼剑士算),
+        /// 这个只读属性只给"要不要走职业自己的战斗路径"的选择器(<see cref="JobCombatGate"/>)用(G-1)。
+        /// </summary>
+        public int OnlineJob { get; private set; }
+
         private Func<ItemInfo, bool> _combatWeaponFilter;
         private ItemInfo _combatWeaponChecked;
         private bool _combatWeaponAllowed;
@@ -169,6 +176,7 @@ namespace Dnf.Play
             progress.HeroName = profile.Name;
             progress.Job = chr.Job;
             progress.IsJobFallback = fallback;
+            progress.OnlineJob = profile.Job;
             progress.AttachSkills(SkillCatalog.Load(data, chr.Job), chr.Tags.Lines, grantTotalPoints: true);
             progress.SeedOnlineLook(profile.AppearanceSeed);   // 外观先以角色列表里的紧凑记录起步;进城后收到装备数据再以它为准(T-D)
             return progress;

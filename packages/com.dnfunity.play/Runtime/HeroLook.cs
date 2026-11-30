@@ -88,6 +88,19 @@ namespace Dnf.Play
         }
 
         /// <summary>
+        /// 主角"想穿"的武器(G-1):装备栏里穿着的优先;没穿时是档案的起手武器——没有档案(<paramref name="profile"/> 为 null)就是鬼剑士的起手武器
+        /// (<see cref="DemoHero.StarterWeapon"/>,与 <see cref="Apply(DnfAssets, TownHero, HeroProgress)"/> 一致),枪手档案没有起手武器,返回 null(表示"不去换演示武器")。
+        /// </summary>
+        public static string WantedWeapon(HeroProgress progress, JobCombatProfile profile)
+        {
+            if (progress == null)
+            {
+                throw new ArgumentNullException(nameof(progress));
+            }
+            return progress.WeaponPath ?? (profile != null ? profile.StarterWeapon : DemoHero.StarterWeapon);
+        }
+
+        /// <summary>
         /// 探针用(宿主的 -dnfbagat):按装备列表的编号从小到大找一件这个进度的职业与等级穿得上、画面上也穿得出来的武器(不是现在穿着或起手的那件),
         /// 放进背包;最多看 <paramref name="maxScan"/> 件。放进去了返回 true;找不到或背包放不下返回 false。
         /// </summary>

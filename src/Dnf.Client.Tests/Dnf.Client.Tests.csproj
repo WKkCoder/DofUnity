@@ -43,6 +43,8 @@
     <Compile Include="..\Dnf.Render.Tests\AvatarFixture.cs" Link="AvatarFixture.cs" />
     <Compile Include="..\Dnf.Play.Tests\HostedRoomFixture.cs" Link="HostedRoomFixture.cs" />
     <Compile Include="..\Dnf.Play.Tests\HostedGatedRoomFixture.cs" Link="HostedGatedRoomFixture.cs" />
+    <!-- 神枪手线 G-1 的"枪手形"合成数据(按职业档案造房间的整局测试用:角色脚本、基础外观、迷你怪物与一张房间地图,全是合成的) -->
+    <Compile Include="..\Dnf.Play.Tests\GunnerShapedFixture.cs" Link="GunnerShapedFixture.cs" />
   </ItemGroup>
 
   <ItemGroup>

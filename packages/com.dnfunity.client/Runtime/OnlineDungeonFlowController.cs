@@ -108,6 +108,11 @@ namespace Dnf.Client
     /// </summary>
     public static class OnlineDungeonRoomBuilder
     {
+        /// <param name="combatJob">
+        /// 按哪个职业的档案战斗(G-1,<see cref="JobCombatGate.Select"/> 的结果):缺省 <see cref="JobCombatGate.None"/> = 以前的鬼剑士路径,一字不变;
+        /// 给了职业号(宿主开着 <c>-dnfjobcombat</c> 且联网主角是枪手系)就用这个职业的角色脚本、基础形象与近战普攻造每一间房;
+        /// 读不出这个职业的基础外观(或造的时候出了意外)就写一行 <c>profile=off</c> 日志并退回以前的路径,不会让进副本失败。
+        /// </param>
         public static OnlineDungeonRoomBuildResult Build(
             OnlineDungeonRoomBuildContext context,
             DnfAssets assets,
@@ -115,7 +120,8 @@ namespace Dnf.Client
             int seed,
             bool damageOn,
             double returnDelayMs = DungeonSession.SettlementDelayMs,
-            Action<string> roomLog = null)
+            Action<string> roomLog = null,
+            int combatJob = JobCombatGate.None)
         {
             if (context == null)
             {
@@ -129,10 +135,10 @@ namespace Dnf.Client
             DungeonRoomPool pool = DungeonRoomPool.ReadFor(assets, context.DungeonPath);
             string weaponPath = progress?.WeaponPath ?? DemoHero.StarterWeapon;
             var room = new OnlineDungeonRoom(context.CombatRunner);
-            OnlineMultiRoomSetup multi = BuildMultiRoom(assets, context.DungeonPath, pool, progress, seed, damageOn, weaponPath, roomLog);
+            OnlineMultiRoomSetup multi = BuildMultiRoom(assets, context.DungeonPath, pool, progress, seed, damageOn, weaponPath, roomLog, combatJob);
 
             HostedRoomRun run = room.CreateRun(
-                plan => CreateSingleRoomFallback(assets, pool, context.StartMap.MapId, weaponPath, seed, damageOn, progress, plan, roomLog),
+                plan => CreateSingleRoomFallback(assets, pool, context.StartMap.MapId, weaponPath, seed, damageOn, progress, plan, roomLog, combatJob),
                 returnDelayMs,
                 multi);
 
@@ -152,7 +158,8 @@ namespace Dnf.Client
             bool damageOn,
             HeroProgress progress,
             Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan,
-            Action<string> roomLog)
+            Action<string> roomLog,
+            int combatJob)
         {
             string roomMap = OnlineDungeonRoom.PickRoomMap(pool.Rooms, mapId, path => CountRoomMonsters(assets, path), out _);
             if (roomMap == null)
@@ -160,7 +167,38 @@ namespace Dnf.Client
                 SafeLog(roomLog, OnlineDungeonRoom.LogPrefix + " status=NoRoomMap rooms=" + pool.Rooms.Count + " fallback=select");
                 return null;
             }
+            if (combatJob != JobCombatGate.None)
+            {
+                RoomCombatSession jobSession = TryJobSession(
+                    () => DemoCombat.CreateJobSession(assets, roomMap, combatJob, seed, damageOn, progress, plan), combatJob, roomLog);
+                if (jobSession != null)
+                {
+                    return jobSession;
+                }
+            }
             return DemoCombat.CreateSession(assets, roomMap, weaponPath, seed, damageOn, progress, plan);
+        }
+
+        /// <summary>
+        /// 按职业档案造一间房(G-1):读不出这个职业的基础外观(<paramref name="create"/> 返回 null)或造的时候出了意外,写一行 <c>profile=off</c> 日志、返回 null,
+        /// 调用方退回以前的路径。不让一个职业的数据问题把"进副本"本身弄失败;日志里只有职业号与枚举词(异常只留类型名)。
+        /// </summary>
+        private static RoomCombatSession TryJobSession(Func<RoomCombatSession> create, int combatJob, Action<string> roomLog)
+        {
+            try
+            {
+                RoomCombatSession session = create();
+                if (session == null)
+                {
+                    SafeLog(roomLog, JobCombatGate.DungeonLogLine(combatJob, false, "base_unavailable"));
+                }
+                return session;
+            }
+            catch (Exception e)
+            {
+                SafeLog(roomLog, JobCombatGate.DungeonLogLine(combatJob, false, "problem_" + e.GetType().Name));
+                return null;
+            }
         }
 
         private static OnlineMultiRoomSetup BuildMultiRoom(
@@ -171,7 +209,8 @@ namespace Dnf.Client
             int seed,
             bool damageOn,
             string weaponPath,
-            Action<string> roomLog)
+            Action<string> roomLog,
+            int combatJob)
         {
             try
             {
@@ -194,7 +233,7 @@ namespace Dnf.Client
                 }
                 return new OnlineMultiRoomSetup(
                     mazes,
-                    (entry, plan) => CreateMultiRoomSession(assets, pool, progress, seed, damageOn, weaponPath, entry, plan))
+                    (entry, plan) => CreateMultiRoomSession(assets, pool, progress, seed, damageOn, weaponPath, entry, plan, roomLog, combatJob))
                 {
                     MapAllowsExits = (mapId, exits) => pool.ById(mapId)?.HasDirection(exits) ?? true,
                     IsBossMap = mapId => pool.ById(mapId)?.IsBoss ?? false,
@@ -216,7 +255,9 @@ namespace Dnf.Client
             bool damageOn,
             string weaponPath,
             OnlineRoomEntry entry,
-            Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan)
+            Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan,
+            Action<string> roomLog,
+            int combatJob)
         {
             string mapPath = OnlineDungeonRoom.PickEntryMap(pool.Rooms, entry.MapId, entry.Exits, entry.Monsters > 0, path => CountRoomMonsters(assets, path), out _);
             if (mapPath == null)
@@ -230,6 +271,15 @@ namespace Dnf.Client
                 entry.Maze.GateSet,
                 side => OnlineDungeonRoom.GateKindAt(entry.Maze, entry.CellX, entry.CellY, side));
             DemoRoom.DefaultSpawn(map, out double x, out double y);
+            if (combatJob != JobCombatGate.None)
+            {
+                RoomCombatSession jobSession = TryJobSession(
+                    () => HostedRoomCombat.CreateJobSession(assets, map, gates, x, y, false, seed, damageOn, progress, plan, combatJob), combatJob, roomLog);
+                if (jobSession != null)
+                {
+                    return jobSession;
+                }
+            }
             RoomSession room = DemoRoom.CreateRoom(assets, map, gates, DemoRoom.DefaultOutfit(assets, weaponPath), x, y, false);
             return HostedRoomCombat.CreateSession(assets, room, seed, damageOn, progress, plan);
         }
