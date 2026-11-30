@@ -359,7 +359,7 @@ public sealed class FakeGameChannelServer : IDisposable
                         break;
 
                     case 15: // StartGame (1/15) -> 0/27 inside 561 envelope
-                        await conn.SendEnvelopeAsync(0, DungeonStartParser.PacketId, FakeWireCodec.BuildDungeonStart27()).ConfigureAwait(false);
+                        await conn.SendEnvelopeAsync(0, DungeonStartParser.PacketId, StrictTail(FakeWireCodec.BuildDungeonStart27())).ConfigureAwait(false);
                         break;
 
                     case 16: // SelectDungeon (1/16) -> 0/28 + 0/29 inside 561 envelopes
@@ -369,8 +369,8 @@ public sealed class FakeGameChannelServer : IDisposable
                                 : (ushort)901;
                             state.ResetDungeon(_scenario.Rooms);
                             FakeRoomSpec first = state.CurrentRoom;
-                            await conn.SendEnvelopeAsync(0, DungeonInfoParser.PacketId, FakeWireCodec.BuildDungeonInfo28(dungeonId)).ConfigureAwait(false);
-                            await conn.SendEnvelopeAsync(0, StartMapParser.PacketId, FakeWireCodec.BuildStartMap29(first.CellX, first.CellY, first.MapId, first.MonsterServerIds)).ConfigureAwait(false);
+                            await conn.SendEnvelopeAsync(0, DungeonInfoParser.PacketId, StrictTail(FakeWireCodec.BuildDungeonInfo28(dungeonId))).ConfigureAwait(false);
+                            await conn.SendEnvelopeAsync(0, StartMapParser.PacketId, StrictTail(FakeWireCodec.BuildStartMap29(first.CellX, first.CellY, first.MapId, first.MonsterServerIds))).ConfigureAwait(false);
                         }
                         break;
 
@@ -786,9 +786,24 @@ public sealed class FakeGameChannelServer : IDisposable
             default:
                 LogEvent(conn, "move_room_ok");
                 ArmLoadTimer(conn, atStart: false);
-                await conn.SendEnvelopeAsync(0, StartMapParser.PacketId, FakeWireCodec.BuildStartMap29(next.CellX, next.CellY, next.MapId, next.MonsterServerIds)).ConfigureAwait(false);
+                await conn.SendEnvelopeAsync(0, StartMapParser.PacketId, StrictTail(FakeWireCodec.BuildStartMap29(next.CellX, next.CellY, next.MapId, next.MonsterServerIds))).ConfigureAwait(false);
                 return Verdict.Handled;
         }
+    }
+
+    /// <summary>
+    /// 严格模式下,副本通知 0/27、0/28、0/29 的载荷末尾补 <see cref="FakeStrictRules.NoticeTailBytes"/> 个全零字节
+    /// (真服帧里这三类通知读完字段总剩 4 字节,T-L 4.(c)(d));默认模式原样返回,线上字节不变。
+    /// </summary>
+    private byte[] StrictTail(byte[] payload)
+    {
+        if (_strict == null)
+        {
+            return payload;
+        }
+        var padded = new byte[payload.Length + FakeStrictRules.NoticeTailBytes];
+        Buffer.BlockCopy(payload, 0, padded, 0, payload.Length);
+        return padded;
     }
 
     /// <summary>迷宫宽高:选项里给了就用,没给取剧本房间格坐标的包围盒。</summary>

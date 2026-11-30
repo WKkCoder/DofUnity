@@ -122,6 +122,14 @@ public static class FakeStrictRules
     /// <summary>放弃回城 1/45。</summary>
     public const ushort GiveUp = 45;
 
+    /// <summary>
+    /// 副本通知 0/27、0/28、0/29(含换房之后的 0/29)的载荷读完所有字段之后,真服帧里恒剩的字节数。
+    /// 依据:T-L 离线核对 4.(c)(d)——11 份真服 0/29、同批的 0/27 与 0/28 解析完"各恒剩 4 字节"(直连帧的包尾校验);
+    /// 换房之后的 0/29 没有真服样本,按同形处理是推测。严格模式的假服在这三类通知的载荷末尾补同样的 4 个字节(内容取全零占位,真服内容未知,是猜测),
+    /// 让宿主日志 <c>RoomEntered … trailing=</c> 在假服上也是 4(默认模式的字节不变,仍是 0)。
+    /// </summary>
+    public const int NoticeTailBytes = 4;
+
     /// <summary>换房命令的载荷长度(E-408:恰好 43 字节,读不满分发器断线)。</summary>
     public const int MoveRoomPayloadLength = 43;
 
