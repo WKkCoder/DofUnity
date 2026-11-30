@@ -33,6 +33,14 @@ internal sealed class GunnerShapedFixture : IDisposable
 
     public const string RoomMapPath = RoomMapDir + "room.map";
 
+    /// <summary>
+    /// 房间地图在 map/map.lst 里登记的编号(与联网假服默认房间的地图编号相同,按编号能对上),与按"目录与副本同名"约定找房间的合成副本定义路径
+    /// (<see cref="DungeonPath"/>:副本定义脚本本身不存在,房间候选只靠地图目录 <see cref="RoomMapDir"/> 找到;联网副本房间的生产路径 <c>OnlineDungeonRoomBuilder.Build</c> 用)。
+    /// </summary>
+    public const int RoomMapId = 905;
+
+    public const string DungeonPath = "dungeon/gtest/gtest.dgn";
+
     public const int MapMonsterX = 360;
 
     public const int MapMonsterY = 60;
@@ -231,6 +239,10 @@ internal sealed class GunnerShapedFixture : IDisposable
                 .Tag("[monster]").Int(MonsterCode, 0, 0, MapMonsterX, MapMonsterY, 0, 1, 0).Str("[fixed]", "[normal]")
                 .Build()),
             (RoomMapDir + "tile/t0.til", NewScript().Tag("[pass type]").Int(new int[14 * 6]).Build()),
+
+            // 副本目录与地图目录:副本目录里没有 DungeonPath 这个副本(房间候选改按地图目录与副本同名的老约定找),地图目录登记这间房
+            ("dungeon/dungeon.lst", NewScript().Int(99).Str("Other/Other.dgn").Build()),
+            ("map/map.lst", NewScript().Int(RoomMapId).Str("gtest/room.map").Build()),
         };
         if (demoWeaponPath != null)
         {
