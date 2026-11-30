@@ -115,6 +115,22 @@ public class OnlineItemSyncRejectLogTests
     }
 
     [Fact]
+    public void Numbers_of_four_or_more_digits_are_written_without_group_separators()
+    {
+        // 大仓库的空间包,载荷长度与读取偏移都可能上千;逗号既是帧分隔符又在白名单里,
+        // 千分位逗号会让整行有歧义却不会被白名单挡住,只有字面量能发现
+        string line = OnlineItemSyncLog.FormatRejectLine(
+            Snapshot(
+                1500,
+                F(PacketClass.Noti, 13, 1234, ItemFrameRejectReason.Malformed, 2, ItemEntryFault.Truncated, 1203),
+                F(PacketClass.Noti, 105, 20000, ItemFrameRejectReason.Malformed, offset: 1000)));
+
+        Assert.Equal(
+            "PROBE_ITEMS_REJECT n=1502 frames=0/13:len=1234:Malformed:space=2:fault=Truncated@1203,0/105:len=20000:Malformed:at=1000 more=1500",
+            line);
+    }
+
+    [Fact]
     public void A_space_without_a_position_comes_right_after_the_reason()
     {
         string line = OnlineItemSyncLog.FormatRejectLine(Snapshot(0, F(PacketClass.Noti, 14, 3, ItemFrameRejectReason.Malformed, space: 4)));
