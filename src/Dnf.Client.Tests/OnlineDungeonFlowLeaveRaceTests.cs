@@ -174,4 +174,41 @@ public sealed class OnlineDungeonFlowLeaveRaceTests
             stall.Release();
         }
     }
+
+    [Fact]
+    public void An_auto_abort_whose_fight_ended_on_its_own_before_sending_is_resent_once_and_still_lands_as_an_abort_and_not_as_the_fights_timeout()
+    {
+        // 保护:房间中止触发的离开(来源 AutoAbort),放弃请求排给战斗跑器后,跑器在发出 1/45 之前先因整局超时收了场(结局 Timeout):
+        //  1) 兜底补发恰好一次 1/45(场景台的假服务端照常回回城串,确认落点);
+        //  2) 战斗跑器那份 Timeout 结果不是这一局的结局——只有玩家放弃才沿用"战斗跑器自己的结局就是这一局的结局"的旧口径;
+        //     中止收场的提示仍是"中止"(Aborted),不是战斗的"超时"(Timeout)。离开行与失败行的原因也仍是房间中止的原因 MoveTimeout。
+        using var rig = new Rig();
+        var stall = new KillStall();
+        ServeRoomDungeon(rig, onCommand: stall.OnCommand);
+        EnterDungeon(rig);
+        HostedRoomRun run = Assert.IsType<HostedRoomRun>(rig.Flow.Run);
+        try
+        {
+            Assert.True(rig.LastContext.CombatRunner.PostKill(0, 0));
+            Assert.True(stall.WaitUntilStalled(), "战斗跑器没有卡在击杀命令的发送里");
+            run.Abort(HostedAbort.MoveTimeout);
+            rig.Poll();
+            Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+
+            SetFightOverallTimeout(rig.LastContext.CombatRunner, TimeSpan.FromMilliseconds(1));
+            stall.Release();
+            rig.PumpUntilIdle();
+
+            Assert.Equal(1, GiveUpCommands(rig));
+            Assert.Contains(P + "event=leave reason=MoveTimeout reported=0 dropped=0 rooms=1 confirmed=true belief=in", rig.Logs());
+            Assert.Contains(P + "event=fail reason=MoveTimeout step=Combat", rig.Logs());
+            Assert.Equal(DungeonSelectNoticeKind.Aborted, rig.Ctrl.ActiveNotice?.Kind);
+            Assert.Equal(GameStage.Town, rig.Flow.Stage);
+            Assert.Equal(0, rig.Disconnects);
+        }
+        finally
+        {
+            stall.Release();
+        }
+    }
 }
