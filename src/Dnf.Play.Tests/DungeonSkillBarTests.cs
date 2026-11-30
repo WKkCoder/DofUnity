@@ -216,7 +216,10 @@ public sealed class DungeonSkillBarTests
             new[] { 191, 192, 193, 194, 195, 196 }, new[] { 1, 1, 1, 1, 1, 1 });
         HeroProgress allUnknown = world.HeroWith(DungeonSkillWorld.GunnerJob, unknown);
         Assert.Equal(new[] { 191, 192, 193, 194, 195, 196 }, allUnknown.OnlineExtensionCells);
-        Assert.Null(DungeonSkillBar.For(Gunner, allUnknown).ExtensionStates());
+        DungeonSkillBar unknownBar = DungeonSkillBar.For(Gunner, allUnknown);
+        Assert.Null(unknownBar.ExtensionStates());
+        Assert.Null(unknownBar.ExtensionStates());
+        Assert.Equal(1, unknownBar.ExtensionRebuildCount);                             // 有数据:排一次得出"没有可画的",之后同样的数据不再重排
 
         // 扩展行六格都是空格
         HeroProgress empty = world.HeroWith(DungeonSkillWorld.GunnerJob,
@@ -229,6 +232,8 @@ public sealed class DungeonSkillBarTests
         DungeonSkillBar bar = DungeonSkillBar.For(null, slayerNoSync);
         Assert.NotNull(bar);                                                           // 主簿接上了技能目录,所以是 C 类;只是扩展行没有数据
         Assert.Null(bar.ExtensionStates());
+        Assert.Null(bar.ExtensionStates());
+        Assert.Equal(0, bar.ExtensionRebuildCount);                                    // 没有数据:早早返回,一次排序都不做(逐帧什么也不分配)
     }
 
     [Fact]
@@ -296,6 +301,36 @@ public sealed class DungeonSkillBarTests
         IReadOnlyList<HudSkillState> second = bar.ExtensionStates();
         Assert.Equal(2, bar.ExtensionRebuildCount);
         Assert.Equal(9, Assert.Single(second).Level);
+        Assert.Same(second, bar.ExtensionStates());
+        Assert.Equal(2, bar.ExtensionRebuildCount);
+    }
+
+    [Fact]
+    public void Applying_the_very_same_data_object_again_still_rebuilds_because_the_view_book_is_a_new_object()
+    {
+        using var world = new DungeonSkillWorld();
+        OnlineSkillSyncData data = DungeonSkillWorld.MixedSync();
+        HeroProgress hero = world.HeroWith(DungeonSkillWorld.GunnerJob, data);
+        DungeonSkillBar bar = DungeonSkillBar.For(Gunner, hero);
+        IReadOnlyList<HudSkillState> first = bar.ExtensionStates();
+        Assert.Equal(1, bar.ExtensionRebuildCount);
+        SkillBook firstBook = hero.OnlineSkillView.Skills;
+        IReadOnlyList<int> firstCells = hero.OnlineExtensionCells;
+
+        // 同一个数据对象再落一次("同一份数据应用两次,结果一样"):视图簿是新建的另一个对象,六格数据还是同一份引用,
+        // 新簿落完之后的变化次数也与旧簿落完时一样——三个缓存键里只有"簿的引用"看得出换了簿
+        hero.ApplyOnlineSkills(data);
+        SkillBook secondBook = hero.OnlineSkillView.Skills;
+        Assert.NotSame(firstBook, secondBook);
+        Assert.Same(firstCells, hero.OnlineExtensionCells);
+        Assert.Equal(firstBook.Version, secondBook.Version);
+
+        IReadOnlyList<HudSkillState> second = bar.ExtensionStates();
+
+        Assert.Equal(2, bar.ExtensionRebuildCount);                                    // 簿的引用换了就重排,不留着旧簿的技能定义
+        Assert.NotSame(first, second);
+        Assert.Equal(first.Select(s => (s.Slot, s.Def.Id, s.Level)).ToArray(), second.Select(s => (s.Slot, s.Def.Id, s.Level)).ToArray());   // 内容一样
+        Assert.Same(secondBook.Catalog.Find(176), second[1].Def);                     // 取的是新簿的目录
         Assert.Same(second, bar.ExtensionStates());
         Assert.Equal(2, bar.ExtensionRebuildCount);
     }

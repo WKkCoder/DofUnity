@@ -62,4 +62,51 @@ public sealed class HeroSkillsSlotImplementedTests
         Assert.True(slayerTable.IsSlotImplemented(slayerOnly));
         Assert.False(slayerTable.IsSlotImplemented(unknown));
     }
+
+    [Fact]
+    public void A_slot_that_carries_its_own_recipe_buff_guard_or_throw_counts_as_implemented_even_when_the_id_lookup_says_no()
+    {
+        // 技能号 9999 按默认配方表查是放不出来的;但槽上自己挂了哪一种放法(配方表可以是别的一份,造槽时挂上去),这一槽就放得出来——与 Cast 第一道检查同一个判断
+        const int Orphan = 9999;
+        const int Job = DungeonSkillWorld.GunnerJob;
+        Assert.False(HeroSkills.IsImplemented(Job, Orphan));
+        var table = new HeroSkills(new HeroSkillSlot[0], null, Job);
+
+        var bare = new HeroSkillSlot(SkillKeys.A, Orphan, 1, null);
+        var withRecipe = new HeroSkillSlot(SkillKeys.A, Orphan, 1, null)
+        {
+            Recipe = new SkillRecipe(Orphan, new[] { new SkillStageSpec(0, 0, 0, 0, -1, 0) }, 0, 0, 0, 0, 0),
+        };
+        var withBuff = new HeroSkillSlot(SkillKeys.A, Orphan, 1, null) { Buff = new BuffRecipe(Orphan, BuffStat.JumpPower, 0, 0, -1) };
+        var withGuard = new HeroSkillSlot(SkillKeys.A, Orphan, 1, null) { Guard = new GuardRecipe(Orphan, 0, 0, 0, 1, 2, 3) };
+        var withThrow = new HeroSkillSlot(SkillKeys.A, Orphan, 1, null) { Throw = new ThrowRecipe(Orphan, 0, 1, 2, 1, new[] { new SkillObjectSpec(1, 0, 0, 0, 0) }) };
+
+        Assert.False(table.IsSlotImplemented(bare));
+        Assert.True(table.IsSlotImplemented(withRecipe));
+        Assert.True(table.IsSlotImplemented(withBuff));
+        Assert.True(table.IsSlotImplemented(withGuard));
+        Assert.True(table.IsSlotImplemented(withThrow));
+    }
+
+    [Theory]
+    [InlineData(DungeonSkillWorld.GunnerJob)]
+    [InlineData(DungeonSkillWorld.FemaleGunnerJob)]
+    public void A_table_laid_out_with_another_recipe_set_counts_the_cell_whose_recipe_comes_from_that_set(int job)
+    {
+        using var rig = new DungeonSkillRig(job);
+        HeroProgress progress = rig.World.HeroWith(job, DungeonSkillWorld.MixedSync());
+        OnlineSkillView view = progress.OnlineSkillView;
+        CharacterDef chr = rig.Data.GetCharacter(job);
+
+        // 主行第二格是技能 102:默认配方表里没有它的放法,换一份给它配一个基类通用增益的配方表,这一格就有放法了;其余格不变
+        var recipes = new SkillRecipes(new SkillRecipe[0], new[] { new BuffRecipe(102, BuffStat.JumpPower, 0, 0, -1) });
+        HeroSkills plain = HeroSkills.Create(rig.Data, chr, job, view.Skills);
+        HeroSkills own = HeroSkills.Create(rig.Data, chr, job, view.Skills, recipes);
+
+        Assert.Equal(new[] { 169, 102, 175, 104, 190, 106 }, own.Slots.Select(s => s.SkillId).ToArray());
+        Assert.NotNull(own.Slots[1].Buff);
+        Assert.Null(plain.Slots[1].Buff);
+        Assert.Equal(new[] { true, false, true, false, true, false }, plain.Slots.Select(plain.IsSlotImplemented).ToArray());
+        Assert.Equal(new[] { true, true, true, false, true, false }, own.Slots.Select(own.IsSlotImplemented).ToArray());
+    }
 }
