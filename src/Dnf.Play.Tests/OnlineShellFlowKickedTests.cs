@@ -1,3 +1,4 @@
+using System.Reflection;
 using Dnf.Render;
 
 namespace Dnf.Play.Tests;
@@ -282,6 +283,56 @@ public sealed class OnlineShellFlowKickedTests
 
         Assert.Equal(OnlineShellStage.InGame, rig.Flow.Stage);
         Assert.Null(rig.Flow.Notice);
+    }
+
+    /// <summary>
+    /// 补改只在登录阶段做。上一条里不在登录阶段时本来就没有提示,看不出阶段这道守卫;而正常流程里"连接断开"只会挂在登录页上
+    /// (每次换阶段都先清提示),所以要看到这道守卫,得手动摆出"不在登录阶段、却挂着连接断开提示"的状态:这里用反射调外壳自己的设提示方法摆出来。
+    /// </summary>
+    [Fact]
+    public void Refining_outside_the_login_stage_leaves_even_a_disconnect_notice_alone()
+    {
+        var rig = new ShellRig();
+        rig.ReachInGame();
+        var stray = new OnlineNotice(OnlineNoticeKind.Disconnected);
+        typeof(OnlineShellFlow).GetMethod("SetNotice", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(rig.Flow, new object[] { stray });
+        Assert.Equal(OnlineShellStage.InGame, rig.Flow.Stage);
+        Assert.Same(stray, rig.Flow.Notice);
+
+        rig.Flow.RefineDisconnectNotice(ShellDisconnectCause.Kicked);
+
+        Assert.Equal(OnlineShellStage.InGame, rig.Flow.Stage);
+        Assert.Same(stray, rig.Flow.Notice);
+    }
+
+    /// <summary>
+    /// 已经在登录页、"连接断开"的提示还挂着,又来一次掉线通知(无原因或原因是掉线):只是把标志取走,提示仍是原来那一条对象,也没有重新走一遍回登录;
+    /// 只有"被踢"的通知才会去补改提示(上面几条)。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_second_loss_notification_at_the_login_page_leaves_the_disconnect_notice_as_it_is(bool spellOutTheCause)
+    {
+        ShellRig rig = LoginPageAfterALoss();
+        OnlineNotice before = rig.Flow.Notice;
+        int serial = rig.Flow.StageSerial;
+        int lines = rig.Lines.Count;
+
+        if (spellOutTheCause)
+        {
+            rig.Flow.NotifyDisconnected(ShellDisconnectCause.Lost);
+        }
+        else
+        {
+            rig.Flow.NotifyDisconnected();
+        }
+        rig.Poll();
+
+        Assert.Same(before, rig.Flow.Notice);
+        Assert.Equal(LostText, Text(rig));
+        Assert.Equal(serial, rig.Flow.StageSerial);
+        Assert.Equal(lines, rig.Lines.Count);
     }
 
     // ------------------------------------------------------------------ 画面
