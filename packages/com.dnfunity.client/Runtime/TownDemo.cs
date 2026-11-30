@@ -1603,6 +1603,7 @@ namespace Dnf.Client
             {
                 return;
             }
+            PumpOnlineQuit();          // 联网退出收尾(先放弃/回城再断开,S-03):暂停中也要推进,所以在暂停闸之前;没在收尾里什么也不做
             if (_onlineDungeon != null && (_onlineTown == null || _flow == null))
             {
                 DisposeOnlineDungeon();
@@ -1662,6 +1663,10 @@ namespace Dnf.Client
                 }
                 _quitAfterSeconds = -1f;
                 _quitAfterSimSeconds = -1.0;
+                if (BeginOnlineQuit(OnlineQuitDriver.SourceQuitAfter, 0))
+                {
+                    return;                              // 到点时还在联网副本、结算、进图握手里(S-03):先放弃/回城再断开,收尾结束后 PumpOnlineQuit 替它退出
+                }
                 Application.Quit(0);
             }
         }
@@ -2183,6 +2188,7 @@ namespace Dnf.Client
             List<SceneSprite> online = BuildOnlineTownOverlay();
             List<SceneSprite> onlineDungeon = BuildOnlineDungeonOverlay();
             List<SceneSprite> menu = BuildMenuOverlay();
+            menu = WithOnlineQuitOverlay(menu);      // 联网退出收尾期间叠"正在退出…"(S-03,压在最上面);没在收尾里原样
             if (hud == null)
             {
                 hud = quest;
@@ -2471,6 +2477,10 @@ namespace Dnf.Client
                 Debug.Log("DNF_FLOW quit from character select");
                 Quit();                              // 选角界面上的"结束游戏"(或 Esc):流程不动,宿主退出
                 return;
+            }
+            if (_flow.QuitRequested && DeferMenuQuit())
+            {
+                return;                              // 联网副本、结算、进图握手里选了"退出游戏"(S-03):先放弃/回城再断开,收尾结束后 PumpOnlineQuit 替它退出
             }
             if (_flow.QuitRequested)
             {
@@ -3027,6 +3037,7 @@ namespace Dnf.Client
                     {
                         break;         // 联网外壳占着屏幕:输入由 PumpOnlineShell 读,这里不画调试文字、不响应按键(Esc 不能退出整个程序)
                     }
+                    ConsumeOnlineQuitInput(e);   // 联网退出收尾期间吃掉键盘鼠标事件(S-03),下面的输入处理看到的是已用掉的事件;没在收尾里什么也不做
                     HandleRunningInput(e);
                     if (_hud)
                     {

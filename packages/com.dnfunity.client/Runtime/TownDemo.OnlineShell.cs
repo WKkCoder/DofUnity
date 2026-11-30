@@ -354,6 +354,10 @@ namespace Dnf.Client
             }
             int exitCode = _onlineAutoDriver.ExitCode;
             _onlineAutoDriver = null;
+            if (BeginOnlineQuit(OnlineQuitDriver.SourceAuto, exitCode))
+            {
+                return;                              // 还在联网副本、结算、进图握手里(S-03):先放弃/回城再断开,收尾结束后 PumpOnlineQuit 带着这个退出码退出
+            }
             PrepareOnlineDungeonForQuit();
             QuitOnlineAware(exitCode);
         }
