@@ -603,6 +603,9 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>两层:gunb 两帧、gunc 只有一帧(整件要每一层都齐才算画得全)。</summary>
     public LookItem GunHalf { get; private set; }
 
+    /// <summary>两层,与 <see cref="GunHalf"/> 反过来:gunb 只有一帧、gunc 两帧(缺的是第一层,最后一层齐)。</summary>
+    public LookItem GunHalfFirst { get; private set; }
+
     // ---- 时装
 
     /// <summary>帽子,两层(cap_a 键 3000、cap_b 键 3100),各两帧。</summary>
@@ -711,6 +714,10 @@ internal sealed class GunnerShapedFixture : IDisposable
         GunHalf = Add(8, 10, "[weapon]", "weapon/gun", "g1b_gun_half.equ", 3, 9, new[] { (2000, "gunb"), (2100, "gunc") }, subType: 0);
         Img(weaponRoot + "/gun0009b.img", 2, 120, 60, 60);
         Img(weaponRoot + "/gun0009c.img", 1, 60, 60, 120);
+        // 与 GunHalf 反过来:第一层(gunb)只有一帧、最后一层(gunc)两帧——"并集"与"只看最后一层"在它上面分得开
+        GunHalfFirst = Add(26, 10, "[weapon]", "weapon/gun", "g1b_gun_halfb.equ", 3, 10, new[] { (2000, "gunb"), (2100, "gunc") }, subType: 0);
+        Img(weaponRoot + "/gun0010b.img", 1, 70, 70, 70);
+        Img(weaponRoot + "/gun0010c.img", 2, 70, 70, 140);
 
         // 时装
         CapA = Add(11, 0, "[hat avatar]", "avatar/cap", "g1b_cap_a.equ", 1, 2, new[] { (3000, "cap_a"), (3100, "cap_b") });
@@ -772,17 +779,21 @@ internal sealed class GunnerShapedFixture : IDisposable
         string animDir = ChrDir + "animation/";
         string bodyImage = Av("skin", "gt_body0000.img");
         SetChrPath = ChrDir + "g1bset.chr";
+        // 每个标签都写了不止一个动画(除 attack 外只该取第一个非空的那个;每个标签的第二个动画与第一个不同,多取一个就会多出一个动作)
         scripts.Add((SetChrPath, NewScript()
             .Tag("[rest motion]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
-            .Tag("[waiting motion]").Str("", "animation/g1b_c.ani")
+            .Tag("[waiting motion]").Str("", "animation/g1b_c.ani", "animation/g1b_a.ani")
             .Tag("[move motion]").Str("animation/g1b_missing.ani", "animation/g1b_a.ani")
-            .Tag("[dash motion]").Str("animation/g1b_empty.ani")
+            .Tag("[dash motion]").Str("animation/g1b_empty.ani", "animation/g1b_a.ani")
             .Tag("[attack motion]").Str("animation/g1b_a.ani", "animation/g1b_missing.ani", "animation/g1b_c.ani")
-            .Tag("[jump motion]").Str("animation/g1b_a.ani")
-            .Tag("[jump motion]").Str("animation/g1b_c.ani")
-            .Tag("[buff motion]").Str("animation/g1b_c.ani")
-            .Tag("[damage motion 1]").Str("animation/g1b_a.ani")
-            .Tag("[damage motion 2]").Str("animation/g1b_c.ani")
+            .Tag("[dashattack motion]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[jump motion]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[jump motion]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[jumpattack motion]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[buff motion]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[damage motion 1]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[damage motion 2]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[down motion]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
             .Tag("[sit motion]").Str("animation/g1b_a.ani")
             .Tag("[etc motion]").Str("animation/g1b_c.ani")
             .Build()));

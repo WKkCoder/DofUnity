@@ -260,6 +260,31 @@ public sealed class JobCombatLookCombatTests
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_session_created_in_server_equipment_gives_the_constants_and_the_look_back_when_everything_is_taken_off(int job)
+    {
+        // 起步就穿着枪(常量在造会话时取好、"上次取常量时的武器"是这把枪):之后全脱了,常量退回空手的值、外观回到基础外观
+        using var w = new GunnerLookWorld(job);
+        GunnerShapedFixture fx = w.Fx;
+        HeroProgress progress = w.NewHeroWearing(fx.GunA, fx.CapA);
+        RoomCombatSession s = w.CreateSession(progress, false, 360);
+        Assert.Equal((GunnerShapedFixture.GunStunMs, GunnerShapedFixture.GunDelayRate, "hit_b"), (s.WeaponStunMs, s.WeaponDelayRate, s.HeroWeaponSound.HitB));
+
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync());
+        s.SyncProgress();
+
+        Assert.Equal(LookExpect.Base(w), GunnerLookWorld.Print(s.Hero.Outfit));
+        Assert.Equal((0, -1f, true), (s.WeaponStunMs, s.WeaponDelayRate, s.HeroWeaponSound.IsEmpty));
+        Assert.Equal<OnlineLookReport?>(new OnlineLookReport(job, OnlineWeaponLook.None, 0, 0), s.JobLookReport);
+
+        // 再穿回去:常量再回到枪的
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.GunA));
+        s.SyncProgress();
+        Assert.Equal((GunnerShapedFixture.GunStunMs, GunnerShapedFixture.GunDelayRate, "sw_b"), (s.WeaponStunMs, s.WeaponDelayRate, s.HeroWeaponSound.SwingB));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
     public void A_change_that_only_moves_the_avatar_list_or_only_the_seed_weapon_still_reaches_the_dungeon_look(int job)
     {
         // 装备栏版本没动的两种外观变化:时装清单(服务端的时装一类)与只靠角色列表紧凑记录起步的武器——SyncProgress 里"装备版本没动"的那条分支要接住它们

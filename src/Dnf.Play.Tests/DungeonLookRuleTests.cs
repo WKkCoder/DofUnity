@@ -79,10 +79,11 @@ public sealed class DungeonLookRuleTests
 
         DungeonMotionSet set = DungeonMotionSet.Read(fx.Assets, fx.SetChrPath);
 
-        // 小角色脚本的写法(见夹具):
-        //   rest:两个动画,只取第一个(a,帧 3、2、3 → {2,3});waiting:空串跳过、取第一个非空的(c,帧 7、0 → {0,7});
-        //   move:第一个非空动画读不出 → 这个标签没有动作(第二个不接力);dash:动画没有帧 → 当不存在;
-        //   attack:三个里读不出的跳过、其余全取(a、c);jump:有两行,只读第一行(a);buff:c;damage 1:a、damage 2:c;sit 与 etc 不算
+        // 小角色脚本的写法(见夹具;a 的帧号 3、2、3 → {2,3},c 的帧号 7、0 → {0,7};每个标签都写了第二个动画,多取了就会多出动作):
+        //   rest:a、c 两个,只取第一个(a);waiting:空串跳过、取第一个非空的(c),后面的 a 不取;
+        //   move:第一个非空动画读不出 → 这个标签没有动作(第二个 a 不接力);dash:第一个动画没有帧 → 当不存在(第二个 a 也不接力);
+        //   attack:三个里读不出的跳过、其余全取(a、c);dashattack:a;jump:有两行,只读第一行的第一个(a);jumpattack:c;
+        //   damage 1:a、damage 2:c(两个都算种类 damage);down:a;buff:c;sit 与 etc 不算
         string d = fx.ChrDir + "animation/";
         var expected = new (DungeonMotionKind Kind, string Path, string Frames)[]
         {
@@ -90,13 +91,16 @@ public sealed class DungeonLookRuleTests
             (DungeonMotionKind.Waiting, d + "g1b_c.ani", "0,7"),
             (DungeonMotionKind.Attack, d + "g1b_a.ani", "2,3"),
             (DungeonMotionKind.Attack, d + "g1b_c.ani", "0,7"),
+            (DungeonMotionKind.DashAttack, d + "g1b_a.ani", "2,3"),
             (DungeonMotionKind.Jump, d + "g1b_a.ani", "2,3"),
+            (DungeonMotionKind.JumpAttack, d + "g1b_c.ani", "0,7"),
             (DungeonMotionKind.Damage, d + "g1b_a.ani", "2,3"),
             (DungeonMotionKind.Damage, d + "g1b_c.ani", "0,7"),
+            (DungeonMotionKind.Down, d + "g1b_a.ani", "2,3"),
             (DungeonMotionKind.Buff, d + "g1b_c.ani", "0,7"),
         };
         Assert.Equal(expected, set.Motions.Select(m => (m.Kind, m.Path, string.Join(",", m.Frames))).ToArray());
-        Assert.Equal(new[] { 3, 7, 3, 7, 3, 3, 7, 7 }, set.Motions.Select(m => m.MaxFrame).ToArray());
+        Assert.Equal(new[] { 3, 7, 3, 7, 3, 3, 7, 3, 7, 3, 7 }, set.Motions.Select(m => m.MaxFrame).ToArray());
     }
 
     [Fact]
@@ -195,6 +199,11 @@ public sealed class DungeonLookRuleTests
         var rule = new DungeonLookRule(fx.Assets, cls, withEmptyMotion);
         Assert.Equal((1 << (int)DungeonMotionKind.Buff) | (1 << (int)DungeonMotionKind.Down), rule.MissingMotions(noImage));
 
+        // 图层连路径都没有(武器图按名字找不到)的同理:每个种类都缺,包括没有帧的那个
+        AvatarItem noPath = ReadItem(fx, cls, fx.GunNoImage);
+        Assert.Null(noPath.Layers[0].ImagePath);
+        Assert.Equal((1 << (int)DungeonMotionKind.Buff) | (1 << (int)DungeonMotionKind.Down), rule.MissingMotions(noPath));
+
         // 图在(一帧)时,没有帧的动作(-1)与只用第 0 帧的动作(0)都够用(1 > -1、1 > 0);没有任何动作时什么都不缺,哪怕图缺失
         AvatarItem oneFrame = ReadItem(fx, cls, fx.WaistShort);
         Assert.Equal(0, rule.MissingMotions(oneFrame));
@@ -219,6 +228,7 @@ public sealed class DungeonLookRuleTests
             (fx.GunShort, OneFrameMissing),    // 一层、一帧
             (fx.GunNoImage, AllKinds),         // 图包里没有这张图(武器图按名字找不到,图层没有路径)
             (fx.GunHalf, OneFrameMissing),     // 两层:gunb 两帧(齐)、gunc 一帧(缺)→ 取并集,整件缺
+            (fx.GunHalfFirst, OneFrameMissing),// 两层:gunb 一帧(缺)、gunc 两帧(齐)→ 缺的在第一层,同样整件缺
             (fx.CapA, 0),
             (fx.HairB, 0),
             (fx.FaceA, 0),
