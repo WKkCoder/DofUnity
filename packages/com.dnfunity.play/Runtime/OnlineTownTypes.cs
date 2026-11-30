@@ -168,11 +168,22 @@ namespace Dnf.Play
             LookByJob = lookByJob;
         }
 
-        /// <summary>物品/装备/金币同步状态(默认 false,同步落地后按实际写入置位);技能本轮恒为 false。</summary>
+        /// <summary>物品/装备/金币同步状态(默认 false,同步落地后按实际写入置位)。</summary>
         public bool InventorySynced { get; private set; }
         public bool EquipsSynced { get; private set; }
         public bool GoldSynced { get; private set; }
-        public bool SkillsSynced => false;
+
+        /// <summary>
+        /// 进城技能树已落到主角(I-2:鬼剑士落主技能簿、其它职业落显示视图;<see cref="ApplySkillSyncState"/> 置位)。
+        /// 没收到、读不通、这个主角没有可落的技能目录时保持 false。默认 false。
+        /// </summary>
+        public bool SkillsSynced { get; private set; }
+
+        /// <summary>更新技能同步标志:宿主在技能树真的落下数据之后传 true;不影响金币、背包、装备栏标志。</summary>
+        public void ApplySkillSyncState(bool skillsSynced)
+        {
+            SkillsSynced = skillsSynced;
+        }
 
         /// <summary>更新金币、背包、装备栏同步标志(不影响技能标志)。</summary>
         public void ApplyItemSyncState(bool goldSynced, bool inventorySynced, bool equipsSynced)
