@@ -392,4 +392,49 @@ public class ItemReadFailureTests
         Assert.False(EquipListReader.TryReadDetailed(new PacketReader(bad), null, 10, 21, out ItemEntry[] c));
         Assert.Null(c);
     }
+
+    // ======== 不可达的失败点(变异自检里判"等价"的证据) ========
+
+    // 冷却/效果恢复表(0/172、174):循环前的守卫 count * 8 > 剩余 已保证循环里的读取不会失败,
+    // 所以读不通时偏移只可能是 1(个数字节之后),不会落在循环里;循环里那一处记录偏移的代码没有输入能走到。
+    [Fact]
+    public void Continuous_item_table_can_only_fail_at_the_count_guard_never_inside_the_loop()
+    {
+        for (int count = 0; count <= 40; count++)
+        {
+            for (int length = 1; length <= count * 8 + 12; length++)
+            {
+                byte[] payload = new byte[length];
+                payload[0] = (byte)count;
+
+                bool ok = ContinuousItemListParser.TryParse(payload, out _, out ItemReadFailure failure);
+
+                Assert.Equal(length - 1 >= count * 8, ok);
+                if (!ok)
+                {
+                    Assert.Equal(1, failure.Offset);
+                    Assert.Null(failure.Fault);
+                }
+            }
+        }
+    }
+
+    // 快捷键选项(0/452):头部守卫 94 * 2 > 剩余 已保证循环里的读取不会失败,读不通时偏移只可能是 5(类型字节加长度前缀之后)。
+    [Fact]
+    public void Hotkey_option_can_only_fail_at_the_header_guard_never_inside_the_loop()
+    {
+        for (int bodyLength = 0; bodyLength <= 94 * 2 + 8; bodyLength++)
+        {
+            byte[] payload = new NoticePayloadBuilder().U8(3).U32(0xBC).Raw(new byte[bodyLength]).ToArray();
+
+            bool ok = HotkeyOptionParser.TryParse(payload, out _, out ItemReadFailure failure);
+
+            Assert.Equal(bodyLength >= 94 * 2, ok);
+            if (!ok)
+            {
+                Assert.Equal(5, failure.Offset);
+                Assert.Null(failure.Fault);
+            }
+        }
+    }
 }
