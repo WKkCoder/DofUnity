@@ -111,6 +111,14 @@ namespace Dnf.Net.Session
         public uint ClientVersion { get; set; }
 
         /// <summary>
+        /// 物品类型判定回调(可选,缺省 null):进城后解析物品下行包(<see cref="ItemSyncParser"/>)时,条目后半段有没有装扮块取决于物品类型,
+        /// 而线上不带类型,要由宿主按物品号告知(联网端拿不到离线物品目录时只能由宿主接进来)。缺省 null 时不传回调,行为与没有这个设置项时完全一致:
+        /// 宠物栏与身上装备增量里需要类型的条目会计入 <see cref="ItemSyncSnapshot.FramesKindUnresolved"/> 并整包拒绝。
+        /// 回调必须无副作用、不抛异常(见 <see cref="IItemKindResolver"/>);同一个回调对象会被 <see cref="CloneWithoutCredentials"/> 的副本共用。
+        /// </summary>
+        public IItemKindResolver ItemKindResolver { get; set; }
+
+        /// <summary>
         /// 复制一份入参,账号与口令留空(给只存"模板"、登录时才由界面输入凭据的宿主用);鼠标口令密文复制成新数组,其余设置项原样带上。
         /// 以前宿主各自抄一张固定的字段表,E-441 加客户端版本号时漏抄了两处,版本号在到达会话之前就丢了(E-453);
         /// 现在统一走这里,测试用反射钉住:<see cref="OnlineEntrySettings"/> 新增任何公开设置项而这里没抄,测试就失败。
@@ -127,6 +135,7 @@ namespace Dnf.Net.Session
                 MaxSlots = MaxSlots,
                 ServerGroup = ServerGroup,
                 ClientVersion = ClientVersion,
+                ItemKindResolver = ItemKindResolver,
             };
         }
     }
@@ -237,7 +246,7 @@ namespace Dnf.Net.Session
         /// <summary>
         /// 进城回程里物品下行包归约出的只读快照(没进城为 null;进城后永不为 null,没有任何物品帧时为空快照)。
         /// 喂给解析器的帧与 <see cref="Snapshot"/> 是同一批(窗口范围见 <see cref="Snapshot"/>,各一遍),进副本阶段的帧不在其中。
-        /// 解析时不传物品类型回调(<see cref="IItemKindResolver"/> 为 null):宠物栏与身上装备增量里需要判定的条目会计入
+        /// 解析时用的物品类型回调取自 <see cref="OnlineEntrySettings.ItemKindResolver"/>,缺省 null(不传):宠物栏与身上装备增量里需要判定的条目会计入
         /// <see cref="ItemSyncSnapshot.FramesKindUnresolved"/>,这是探测阶段的预期行为,不是错误。
         /// 只是附加信息:不影响阶段与失败判定。
         /// </summary>
@@ -402,9 +411,9 @@ namespace Dnf.Net.Session
             TownEntrySnapshot snapshot = TownEntryParser.Parse(entryFrames, slot);
             DungeonPermissionSnapshot permissions = DungeonPermissionParser.Collect(entryFrames);
             SelectCharacterResult selectResult = outcome.SelectResult ?? FirstSelectSuccess(tail);
-            // 不传物品类型回调(kindResolver 为 null):宠物栏与身上装备增量里需要类型判定的条目会计入 FramesKindUnresolved,这是探测阶段的预期行为;
+            // 物品类型回调取自设置(缺省 null,即不传):不传时宠物栏与身上装备增量里需要类型判定的条目会计入 FramesKindUnresolved,这是探测阶段的预期行为;
             // 空列表或没有物品帧时产生空的 ItemSyncSnapshot(Fail 路径传 null)。
-            ItemSyncSnapshot itemSync = ItemSyncParser.Parse(entryFrames, kindResolver: null);
+            ItemSyncSnapshot itemSync = ItemSyncParser.Parse(entryFrames, _settings.ItemKindResolver);
             // 技能下行包(0/19)与物品包同一批帧;没有 0/19 时是 NotReceived 的空快照,不是 null(Fail 路径才是 null)。
             SkillSyncSnapshot skillSync = SkillSyncParser.Parse(entryFrames);
             return new OnlineTownSelection(new OnlineEntryResult(OnlineStage.Done, OnlineFailure.None, null, slot,

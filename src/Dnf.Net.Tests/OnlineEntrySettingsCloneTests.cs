@@ -22,6 +22,15 @@ public sealed class OnlineEntrySettingsCloneTests
         return typeof(OnlineEntrySettings).GetProperties(BindingFlags.Public | BindingFlags.Instance);
     }
 
+    /// <summary>反射夹具用的物品类型判定替身:只需要是一个非 null、与缺省值(null)不同的对象。</summary>
+    private sealed class FixtureKindResolver : IItemKindResolver
+    {
+        public ResolvedItemKind Resolve(uint itemId)
+        {
+            return ResolvedItemKind.Unknown;
+        }
+    }
+
     // 给每个公开设置项一个与新建对象缺省值不同、彼此也不同的值;遇到不认识的类型就明说要补这里
     private static object NonDefaultValue(PropertyInfo property, int index)
     {
@@ -32,6 +41,7 @@ public sealed class OnlineEntrySettingsCloneTests
         if (type == typeof(int)) return 4000 + index;
         if (type == typeof(ushort)) return (ushort)(7 + index);
         if (type == typeof(GatewayOptions)) return Gateway();
+        if (type == typeof(IItemKindResolver)) return new FixtureKindResolver();
         throw new Xunit.Sdk.XunitException("OnlineEntrySettings 新增了类型为 " + type.Name + " 的公开设置项 " + property.Name
             + ":请在 NonDefaultValue 里补一个取值,并在 CloneWithoutCredentials 里复制它");
     }

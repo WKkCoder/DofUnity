@@ -364,6 +364,8 @@ namespace Dnf.Net.Session
                 MaxSlots = settings.MaxSlots,
                 ServerGroup = settings.ServerGroup,
                 ClientVersion = settings.ClientVersion,
+                // 会话内部的 OnlineTownEntry 用的是这份私有副本:漏了它,物品类型回调在 RunAsync 与分阶段会话里就悄悄失效(只有 EnterOnSessionAsync 直接用原设置时才生效)。
+                ItemKindResolver = settings.ItemKindResolver,
             };
             _entry = new OnlineTownEntry(_settings);
             _onStage = onStage;
