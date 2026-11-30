@@ -8,7 +8,7 @@ namespace Dnf.Play
     /// <summary>一个技能快捷槽此刻的状态(画底栏用)。</summary>
     public readonly struct HudSkillState
     {
-        /// <summary>第几个槽(0 = A,1 = S,2 = D,3 = F,4 = G,5 = H)。</summary>
+        /// <summary>第几个槽(0 = A,1 = S,2 = D,3 = F,4 = G,5 = H);给扩展行用时同样 0 到 5,对应 Q W E R T Y。</summary>
         public int Slot { get; }
 
         /// <summary>技能定义(取图标用);没有图标时这个槽只画空格。</summary>
@@ -97,6 +97,10 @@ namespace Dnf.Play
     /// 经验条(证据 E-111):<see cref="HudExp"/> 给了才画——hud.img 的 #4(625×4)放在 (88, 591),只露出前 <see cref="ExpBarWidth"/> 列;等级 85 再盖 #60。
     /// 技能槽(证据 E-112):图标之上是 "Lv.N" 小字(自己的 3×5 点阵,金色加黑边,不是原版字体)、冷却遮罩(图标自上而下盖一层 (8,8,8) 半透明,盖住行数随冷却减少),
     /// 热键字母最后画、不受遮罩影响;右球下方的 SP 框里画剩余技能点(<c>sp.img</c> 的数字,居中)。
+    /// 扩展技能栏(服务端槽 198..203,热键 Q W E R T Y):主行上方的第二行六格,<see cref="Build"/> 给了 <c>extension</c> 才画——
+    /// 每格先画一块半透明的黑色圆角底(<c>exskillquickslot.img</c> 帧 0,读不到就退回不透明度结构相同的复刻),再画图标、"Lv.N" 小字与冷却遮罩(画法同主行),
+    /// 最后画六个热键字母(取自 <c>keyshortcut.img</c> 的原版字形帧,缺了的字母不画)。格的坐标来自客户端的快捷栏构造;
+    /// 字母位置按字形帧自带的偏移摆(推断:同主行,字形帧的原点 = 格的左上角),没有扩展行的基线截图。
     /// 物品快捷槽(证据 E-120):左边 6 个 28×28 的槽(<see cref="HudItemState"/>),图标取物品脚本的 [icon],右上角画件数(自己的点阵字),冷却遮罩同技能槽,
     /// 右下角的数字标签 1 到 6 来自同一张 hud.img 的 #45 条(位置与基线逐像素吻合;件数小字的位置是量出来的近似)。
     /// 疲劳条:数据有了(<see cref="HudFatigue"/>,<see cref="HeroProgress.FatigueHud"/> 取),条的图与位置没有读,所以没画。
@@ -189,6 +193,35 @@ namespace Dnf.Play
         /// <summary>最多有几个技能槽(A S D F G H)。</summary>
         public const int SlotCount = 6;
 
+        // ----- 扩展技能栏(服务端槽 198..203,热键 Q W E R T Y):主行上方的第二行六格,格 28×28、格距同主行
+        /// <summary>扩展行的格数(服务端快捷栏 198 到 203 号槽)。</summary>
+        public const int ExtensionSlotCount = 6;
+
+        /// <summary>扩展行第一格的左上角:客户端快捷栏构造里的固定坐标 (538 + 30n, 520),比主行高 38 像素(格高 28 加 10 像素的空隙)。</summary>
+        public const int ExtensionSlotX = 538;
+        public const int ExtensionSlotY = 520;
+
+        /// <summary>
+        /// 扩展行每格的背景:<c>sprite/interface/exskillquickslot.img</c> 帧 0(28×28,只有这一帧)。真实数据里它是纯黑的半透明圆角方块:
+        /// 四角透明,外圈一圈不透明度 0x99,内圈四个内角 0x88,其余内部 0x66。
+        /// </summary>
+        public const string ExtensionSlotImage = "sprite/interface/exskillquickslot.img";
+        public const int ExtensionSlotFrame = 0;
+
+        /// <summary>图包里没有背景图时的替身(复刻真实那一帧的不透明度结构,颜色纯黑):内部、外圈、内角的不透明度。</summary>
+        public const int ExtensionBackdropInnerAlpha = 0x66;
+        public const int ExtensionBackdropEdgeAlpha = 0x99;
+        public const int ExtensionBackdropInnerCornerAlpha = 0x88;
+
+        /// <summary>
+        /// 键名标签图:<c>sprite/interface/keyshortcut.img</c>,帧号 = 键码 id(字母 A..Z 是 55..80,即虚拟键码减 10)。每一帧都是 28×28 的画布,
+        /// 字形靠右下(6 宽的偏移 (22,21),7 宽的 (21,21));A S D F G H 的同名帧与 <see cref="KeyLabelStripFrame"/> 条里的主行字母逐像素相同。
+        /// </summary>
+        public const string KeyShortcutImage = "sprite/interface/keyshortcut.img";
+
+        /// <summary>扩展行六个热键字母 Q W E R T Y 在 <see cref="KeyShortcutImage"/> 里的帧号(= 虚拟键码 − 10)。</summary>
+        public static readonly int[] ExtensionKeyFrames = { 71, 77, 59, 72, 74, 79 };
+
         // ----- 物品快捷槽(1 到 6;证据 E-120):图标 28×28,在技能槽的左边,同一行、同样的间距;数字标签在每个槽的右下角
         /// <summary>物品快捷槽的个数(服务端快捷栏是 6 格)。</summary>
         public const int ItemSlotCount = 6;
@@ -223,6 +256,7 @@ namespace Dnf.Play
         private readonly Dictionary<string, SpriteFrame> _frames = new Dictionary<string, SpriteFrame>(StringComparer.Ordinal);
         private readonly Dictionary<string, SpriteFrame> _labelTexts = new Dictionary<string, SpriteFrame>(StringComparer.Ordinal);
         private readonly Dictionary<int, SpriteFrame> _shades = new Dictionary<int, SpriteFrame>();
+        private SpriteFrame _extensionBackdrop;
 
         private HudArt(ISpriteSource sprites, SpriteFrame bar, SpriteFrame hpFull, SpriteFrame mpFull, SpriteFrame strip)
         {
@@ -344,9 +378,12 @@ namespace Dnf.Play
         /// 把底栏的全部精灵按从下到上的顺序加进 <paramref name="into"/>(<paramref name="order"/> 一路递增)。
         /// 顺序:底栏 → 血球液体 → 魔法球液体 → 经验条(给了才画)→ 等级牌 → SP 数字(给了才画)→ 菜单图标 → 菜单、商城按钮 → "I" 按钮
         /// → 每个技能槽的图标、"Lv.N" 小字、冷却遮罩 → 热键字母。
+        /// <paramref name="extension"/>(扩展技能栏,<see cref="HudSkillState.Slot"/> 0 到 5 对应 Q W E R T Y)给了(非 null,哪怕是空列表)才画:
+        /// 六块背景插在菜单按钮之后、主行技能图标之前;扩展行的图标、小字与遮罩接在主行技能图标之后、物品槽之前;六个热键字母排在主行字母之后。
+        /// 不给(默认)时画出的精灵序列与没有这个参数时逐个相同。
         /// </summary>
         public void Build(List<SceneSprite> into, ref int order, int level, int hp, int hpMax, int mp, int mpMax, IReadOnlyList<HudSkillState> skills,
-            HudExp? exp = null, int? skillPoints = null, IReadOnlyList<HudItemState> items = null)
+            HudExp? exp = null, int? skillPoints = null, IReadOnlyList<HudItemState> items = null, IReadOnlyList<HudSkillState> extension = null)
         {
             PlaceBlock(into, ref order, _bar, BarX, BarY, "hud-bar");
 
@@ -384,27 +421,17 @@ namespace Dnf.Play
                 PlaceBlock(into, ref order, info, InfoButtonX, InfoButtonY, "hud-info");
             }
 
+            if (extension != null)
+            {
+                AddExtensionBackdrops(into, ref order);
+            }
             if (skills != null)
             {
-                foreach (HudSkillState s in skills)
-                {
-                    if (s.Slot < 0 || s.Slot >= SlotCount || s.Def == null)
-                    {
-                        continue;
-                    }
-                    SpriteFrame normal = IconFrame(s.Def.IconImage, s.Def.IconFrame);
-                    SpriteFrame gray = IconFrame(s.Def.IconDisabledImage, s.Def.IconDisabledFrame);
-                    SpriteFrame pick = s.Usable ? normal ?? gray : gray ?? normal;
-                    if (pick != null)
-                    {
-                        // 位置是亮图标的像素块位置;灰图标的偏移若不同,按各自偏移相对同一个原点摆
-                        SpriteFrame anchor = normal ?? pick;
-                        int slotX = SkillSlotX + SkillSlotPitch * s.Slot;
-                        PlaceFrom(into, ref order, pick, anchor, slotX, SkillSlotY, "hud-skill");
-                        AddSkillLevel(into, ref order, s, slotX, SkillSlotY);
-                        AddCooldownShade(into, ref order, s.CooldownFraction, slotX, SkillSlotY);
-                    }
-                }
+                AddSkillIcons(into, ref order, skills, SkillSlotX, SkillSlotY, SlotCount, "hud-skill", "hud-skill-level", "hud-skill-cooldown");
+            }
+            if (extension != null)
+            {
+                AddSkillIcons(into, ref order, extension, ExtensionSlotX, ExtensionSlotY, ExtensionSlotCount, "hud-ext-skill", "hud-ext-skill-level", "hud-ext-skill-cooldown");
             }
             if (items != null)
             {
@@ -421,6 +448,109 @@ namespace Dnf.Play
             {
                 into.Add(OverlayArt.Place(_labels[i], KeyLabelX + SkillSlotPitch * i, KeyLabelY, order++, "hud-key"));
             }
+            if (extension != null)
+            {
+                AddExtensionKeys(into, ref order);
+            }
+        }
+
+        /// <summary>
+        /// 一排技能格(主行或扩展行)的图标、"Lv.N" 小字与冷却遮罩:第 n 格的左上角是 (<paramref name="originX"/> + 30n, <paramref name="originY"/>)。
+        /// 槽号越界、没有技能定义、没有可用图标的状态不画。
+        /// </summary>
+        private void AddSkillIcons(List<SceneSprite> into, ref int order, IReadOnlyList<HudSkillState> states, int originX, int originY, int slotCount,
+            string iconTag, string levelTag, string shadeTag)
+        {
+            foreach (HudSkillState s in states)
+            {
+                if (s.Slot < 0 || s.Slot >= slotCount || s.Def == null)
+                {
+                    continue;
+                }
+                SpriteFrame normal = IconFrame(s.Def.IconImage, s.Def.IconFrame);
+                SpriteFrame gray = IconFrame(s.Def.IconDisabledImage, s.Def.IconDisabledFrame);
+                SpriteFrame pick = s.Usable ? normal ?? gray : gray ?? normal;
+                if (pick != null)
+                {
+                    // 位置是亮图标的像素块位置;灰图标的偏移若不同,按各自偏移相对同一个原点摆
+                    SpriteFrame anchor = normal ?? pick;
+                    int slotX = originX + SkillSlotPitch * s.Slot;
+                    PlaceFrom(into, ref order, pick, anchor, slotX, originY, iconTag);
+                    AddSkillLevel(into, ref order, s, slotX, originY, levelTag);
+                    AddCooldownShade(into, ref order, s.CooldownFraction, slotX, originY, shadeTag);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 扩展行六格的背景:图包里的 <see cref="ExtensionSlotImage"/> 帧 0,按"帧原点 = 格的左上角"摆(真实那一帧偏移为 0);
+        /// 图包里没有就用 <see cref="ExtensionBackdrop"/>(同一个对象,GPU 端按帧对象缓存贴图)。
+        /// </summary>
+        private void AddExtensionBackdrops(List<SceneSprite> into, ref int order)
+        {
+            SpriteFrame backdrop = Frame(ExtensionSlotImage, ExtensionSlotFrame) ?? ExtensionBackdrop();
+            for (int i = 0; i < ExtensionSlotCount; i++)
+            {
+                into.Add(OverlayArt.Place(backdrop, ExtensionSlotX + SkillSlotPitch * i + backdrop.OffsetX, ExtensionSlotY + backdrop.OffsetY, order++, "hud-ext-slot"));
+            }
+        }
+
+        /// <summary>
+        /// 扩展行六个热键字母 Q W E R T Y:取 <see cref="KeyShortcutImage"/> 里的原版字形帧,按帧自带的偏移摆在格内(帧原点 = 格的左上角,
+        /// 6 宽的字母落在 (560 + 30n, 541),7 宽的 W、T、Y 偏移少 1);图包里没有那一帧的字母不画(不拿别的字形顶替,免得画错字母)。
+        /// </summary>
+        private void AddExtensionKeys(List<SceneSprite> into, ref int order)
+        {
+            for (int i = 0; i < ExtensionSlotCount; i++)
+            {
+                if (Frame(KeyShortcutImage, ExtensionKeyFrames[i]) is SpriteFrame key)
+                {
+                    into.Add(OverlayArt.Place(key, ExtensionSlotX + SkillSlotPitch * i + key.OffsetX, ExtensionSlotY + key.OffsetY, order++, "hud-ext-key"));
+                }
+            }
+        }
+
+        /// <summary>
+        /// 扩展行背景的替身(图包里没有 <see cref="ExtensionSlotImage"/> 时用):28×28、纯黑,不透明度的结构照真实那一帧复刻——
+        /// 四角透明,外圈一圈 <see cref="ExtensionBackdropEdgeAlpha"/>,内圈四个内角 <see cref="ExtensionBackdropInnerCornerAlpha"/>,其余内部 <see cref="ExtensionBackdropInnerAlpha"/>。
+        /// 只在缺图时用,所以是复刻不是原图;同一个 <see cref="HudArt"/> 里总是同一个对象。
+        /// </summary>
+        private SpriteFrame ExtensionBackdrop()
+        {
+            if (_extensionBackdrop != null)
+            {
+                return _extensionBackdrop;
+            }
+            const int n = SkillIconSize;
+            var rgba = new byte[n * n * 4];
+            for (int y = 0; y < n; y++)
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    bool edgeX = x == 0 || x == n - 1;
+                    bool edgeY = y == 0 || y == n - 1;
+                    int alpha;
+                    if (edgeX && edgeY)
+                    {
+                        alpha = 0;
+                    }
+                    else if (edgeX || edgeY)
+                    {
+                        alpha = ExtensionBackdropEdgeAlpha;
+                    }
+                    else if ((x == 1 || x == n - 2) && (y == 1 || y == n - 2))
+                    {
+                        alpha = ExtensionBackdropInnerCornerAlpha;
+                    }
+                    else
+                    {
+                        alpha = ExtensionBackdropInnerAlpha;
+                    }
+                    rgba[(y * n + x) * 4 + 3] = (byte)alpha;
+                }
+            }
+            _extensionBackdrop = new SpriteFrame(n, n, 0, 0, n, n, rgba);
+            return _extensionBackdrop;
         }
 
         /// <summary>
@@ -528,7 +658,7 @@ namespace Dnf.Play
         }
 
         /// <summary>技能图标右上角的 "Lv.N":"Lv." 三个字的填充从图标内 (10, 1) 起,数字串的填充右端落在图标内 x = 26;帧比填充多一圈描边。</summary>
-        private void AddSkillLevel(List<SceneSprite> into, ref int order, HudSkillState s, int slotX, int slotY)
+        private void AddSkillLevel(List<SceneSprite> into, ref int order, HudSkillState s, int slotX, int slotY, string tag)
         {
             if (s.Level <= 0)
             {
@@ -536,8 +666,8 @@ namespace Dnf.Play
             }
             SpriteFrame prefix = LabelText("Lv.", s.LabelGray);
             SpriteFrame number = LabelText(s.Level.ToString(System.Globalization.CultureInfo.InvariantCulture), s.LabelGray);
-            into.Add(OverlayArt.Place(prefix, slotX + LabelPrefixX - 1, slotY + LabelRowY - 1, order++, "hud-skill-level"));
-            into.Add(OverlayArt.Place(number, slotX + LabelNumberRight - (number.Width - 2), slotY + LabelRowY - 1, order++, "hud-skill-level"));
+            into.Add(OverlayArt.Place(prefix, slotX + LabelPrefixX - 1, slotY + LabelRowY - 1, order++, tag));
+            into.Add(OverlayArt.Place(number, slotX + LabelNumberRight - (number.Width - 2), slotY + LabelRowY - 1, order++, tag));
         }
 
         /// <summary>
