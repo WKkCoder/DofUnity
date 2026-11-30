@@ -158,7 +158,8 @@ namespace Dnf.Play
 
         /// <summary>
         /// 宿主已经让主角按服务端职业显示外观(默认 false:界面与日志用旧文案"暂按鬼剑士显示")。只有宿主确认外观工厂造成功之后才置位(<see cref="ApplyLookState"/>);
-        /// 置位后状态条改成"外观按职业显示,副本战斗与技能暂按鬼剑士";技能树也已落下(<see cref="SkillsSynced"/>)时改成"外观与城镇技能栏按职业显示,副本战斗暂按鬼剑士"。
+        /// 置位后状态条改成"外观按职业显示,副本战斗与技能暂按鬼剑士";技能树也已落下(<see cref="SkillsSynced"/>)时改成"外观与城镇技能栏按职业显示,副本战斗暂按鬼剑士"
+        /// (副本战斗按职业档案打时,即 <see cref="JobCombat"/>,后一句改说"副本战斗为近战占位")。
         /// </summary>
         public bool LookByJob { get; private set; }
 
@@ -185,6 +186,18 @@ namespace Dnf.Play
             SkillsSynced = skillsSynced;
         }
 
+        /// <summary>
+        /// 这一局副本战斗按职业档案打(I-6:宿主的 -dnfjobcombat 开着且职业是枪手系,即 <see cref="JobCombatGate.Select"/> 的结果不是 <see cref="JobCombatGate.None"/>)。默认 false:
+        /// 文案与以前一字不变。只在按职业显示外观(<see cref="LookByJob"/>)且技能树已落下(<see cref="SkillsSynced"/>)时才影响状态条:"副本战斗暂按鬼剑士" 改说 "副本战斗为近战占位"。
+        /// </summary>
+        public bool JobCombat { get; private set; }
+
+        /// <summary>宿主在知道这一局会不会按职业档案战斗之后置位;只影响文案,不影响别的标志。</summary>
+        public void ApplyJobCombatState(bool jobCombat)
+        {
+            JobCombat = jobCombat;
+        }
+
         /// <summary>更新金币、背包、装备栏同步标志(不影响技能标志)。</summary>
         public void ApplyItemSyncState(bool goldSynced, bool inventorySynced, bool equipsSynced)
         {
@@ -202,7 +215,7 @@ namespace Dnf.Play
             }
             if (LookByJob)
             {
-                return OnlineTownOverlay.LookByJobMessage(hasFonts, SkillsSynced);
+                return OnlineTownOverlay.LookByJobMessage(hasFonts, SkillsSynced, JobCombat);
             }
             return hasFonts ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示" : "ONLY SWORDMAN LOOK/SKILLS SUPPORTED; FALLBACK ACTIVE";
         }
