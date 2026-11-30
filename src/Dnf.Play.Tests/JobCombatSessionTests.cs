@@ -182,6 +182,50 @@ public sealed class JobCombatSessionTests
         Assert.Throws<ArgumentNullException>(() => JobCombatProfile.For(JobCombatProfile.GunnerJob).CreateBaseOutfit(null));
     }
 
+    // ------------------------------------------------------------------ 造房函数把参数原样交给下一层:主角有没有生命、等级进度、朝向、出口
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void DemoCombat_CreateJobSession_hands_the_vitals_flag_and_the_progress_on(int job)
+    {
+        using var fx = FixtureFor(job);
+        HeroProgress progress = ExpTests.Progress();
+
+        RoomCombatSession bare = DemoCombat.CreateJobSession(fx.Assets, GunnerShapedFixture.RoomMapPath, job, heroVitals: false);
+        RoomCombatSession full = DemoCombat.CreateJobSession(fx.Assets, GunnerShapedFixture.RoomMapPath, job, 1, true, progress);
+
+        Assert.Null(bare.Vitals);                                                  // 主角没有生命值:怪物打不到他
+        Assert.Null(bare.Progress);
+        Assert.NotNull(full.Vitals);
+        Assert.Same(progress, full.Progress);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void HostedRoomCombat_CreateJobSession_hands_facing_exits_vitals_and_progress_on(int job)
+    {
+        using var fx = FixtureFor(job);
+        HeroProgress progress = ExpTests.Progress();
+        var gate = new RoomGate(fx.Assets, new GateObject(900, "synthetic/gate", "[normal]", new List<GatePart>(), null), GateSide.Right, 1096, 100);
+
+        RoomCombatSession full = HostedRoomCombat.CreateJobSession(
+            fx.Assets, EmptyMap(), new List<RoomGate> { gate }, 300, 100, true, 1, true, progress, PlanAt(), job);
+        RoomCombatSession bare = HostedRoomCombat.CreateJobSession(
+            fx.Assets, EmptyMap(), new List<RoomGate>(), 300, 100, false, 1, false, null, PlanAt(), job);
+
+        Assert.True(full.Hero.FacingLeft);
+        Assert.Same(gate, Assert.Single(full.Room.Content.Gates));                  // 宿主给的出口原样摆进房间(没有出口主角走不出去)
+        Assert.NotNull(full.Vitals);
+        Assert.Same(progress, full.Progress);
+
+        Assert.False(bare.Hero.FacingLeft);
+        Assert.Empty(bare.Room.Content.Gates);
+        Assert.Null(bare.Vitals);
+        Assert.Null(bare.Progress);
+    }
+
     // ------------------------------------------------------------------ 没有档案:一字不变
 
     [Fact]
@@ -242,10 +286,16 @@ public sealed class JobCombatSessionTests
 
         foreach (int bad in new[] { 1, 3, 10, 99, -2 })
         {
-            Assert.Throws<ArgumentOutOfRangeException>(() => RoomCombatSession.Create(fx.Assets, room, combatJob: bad));
-            Assert.Throws<ArgumentOutOfRangeException>(() => DemoCombat.CreateJobSession(fx.Assets, GunnerShapedFixture.RoomMapPath, bad));
-            Assert.Throws<ArgumentOutOfRangeException>(() =>
+            // 异常里带着出错的参数名与出错的职业号(调用方据此知道是哪个参数、哪个值)
+            var viaCreate = Assert.Throws<ArgumentOutOfRangeException>(() => RoomCombatSession.Create(fx.Assets, room, combatJob: bad));
+            var viaDemo = Assert.Throws<ArgumentOutOfRangeException>(() => DemoCombat.CreateJobSession(fx.Assets, GunnerShapedFixture.RoomMapPath, bad));
+            var viaHosted = Assert.Throws<ArgumentOutOfRangeException>(() =>
                 HostedRoomCombat.CreateJobSession(fx.Assets, EmptyMap(), new List<RoomGate>(), 300, 100, false, 1, false, null, null, bad));
+            foreach (ArgumentOutOfRangeException e in new[] { viaCreate, viaDemo, viaHosted })
+            {
+                Assert.Equal("combatJob", e.ParamName);
+                Assert.Equal(bad, e.ActualValue);
+            }
         }
     }
 
@@ -351,6 +401,7 @@ public sealed class JobCombatSessionTests
 
         HeroProgress gunnerProgress = ExpTests.Progress();
         RoomCombatSession gunner = CreateJob(fx, JobCombatProfile.GunnerJob, new int[0], gunnerProgress);
+        Assert.Same(gunnerProgress, gunner.Progress);                               // 会话确实接着这份进度(下面的 SyncProgress 才有东西可同步)
         gunnerProgress.AddItem(Gear(2, "equipment/test/ring.equ", EquipmentParts.Ring));
         Assert.Equal(EquipResult.Ok, gunnerProgress.Equip(0));                      // 戒指:装备栏变了,但没穿武器
         gunner.SyncProgress();
