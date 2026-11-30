@@ -202,6 +202,12 @@ namespace Dnf.Play
         public int Assigns { get; private set; }
 
         /// <summary>
+        /// 联网的非鬼剑士(<see cref="HeroProgress.IsJobFallback"/>)在城镇按 K 被拒绝的累计次数(I-2)。窗口里的技能树与学、退都是鬼剑士主技能簿的,
+        /// 这个职业的真技能只显示在底栏(<see cref="OnlineSkillView"/>),所以窗口暂不为它打开;宿主看到计数增加就写一行日志(<see cref="OnlineSkillTownLog.WindowRefused"/>)。
+        /// </summary>
+        public int UnsupportedRefusals { get; private set; }
+
+        /// <summary>
         /// 把"文字引用(种类编号 + 键)"换成文字的函数;没设就用全进程共用的 <see cref="WorldTexts.Shared"/>(宿主有字体时才装),都没有就不取名字与说明。
         /// </summary>
         public Func<int, string, string> TextSource { get; set; }
@@ -248,7 +254,8 @@ namespace Dnf.Play
         // ------------------------------------------------------------------ 打开与关闭
 
         /// <summary>
-        /// 打开技能窗口:只有城镇有;没接进度或没有技能数据(<see cref="HeroProgress.HasSkillData"/>)打不开。返回有没有打开。
+        /// 打开技能窗口:只有城镇有;没接进度或没有技能数据(<see cref="HeroProgress.HasSkillData"/>)打不开;
+        /// 联网的非鬼剑士(<see cref="HeroProgress.IsJobFallback"/>)也不打开(窗口里是鬼剑士的技能树,<see cref="UnsupportedRefusals"/> 记次数)。返回有没有打开。
         /// </summary>
         public bool Show(GameStage stage)
         {
@@ -258,6 +265,11 @@ namespace Dnf.Play
             }
             if (stage != GameStage.Town || _hero == null || !_hero.HasSkillData)
             {
+                return false;
+            }
+            if (_hero.IsJobFallback)
+            {
+                UnsupportedRefusals++;
                 return false;
             }
             Open = true;

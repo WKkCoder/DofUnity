@@ -7,7 +7,7 @@ namespace Dnf.Play
     /// 形如 <c>DNF_ONLINE stage=town event=skills outcome=applied mode=view learned=41 quick=6 ext=6 unknown=0 clamped=0 dropped=0</c>。
     /// 前缀与 <see cref="OnlineTownLog"/> 的各行一致:联网端到端验证脚本只认 <c>DNF_ONLINE stage=小写 event=小写</c> 的形状,
     /// 并拒绝含 <c> event=fail</c>、<c> result=fail </c> 或 <c>Exception:</c> 的行;这一行的取值词都是小写字母,永远不含这些。
-    /// 一次进城只写一行(宿主保证)。
+    /// <c>skills</c> 行一次进城只写一行(宿主保证);技能窗口拒绝非鬼剑士时另写 <c>skillwindow</c> 行(<see cref="WindowRefused"/>,每次拒绝一行)。
     /// </summary>
     public static class OnlineSkillTownLog
     {
@@ -31,6 +31,19 @@ namespace Dnf.Play
                 + " unknown=" + Number(r.UnknownSkillCount)
                 + " clamped=" + Number(r.LevelClampedCount)
                 + " dropped=" + Number(r.QuickDroppedCount);
+        }
+
+        /// <summary>技能窗口拒绝非鬼剑士时写进日志的话(也是 <see cref="WindowRefused"/> 的 <c>note=</c> 部分)。</summary>
+        public const string WindowRefusedNote = "技能窗口暂未支持该职业";
+
+        /// <summary>
+        /// 联网的非鬼剑士在城镇按 K、技能窗口拒绝打开时的一行(<see cref="SkillWindow.UnsupportedRefusals"/>):
+        /// <c>DNF_ONLINE stage=town event=skillwindow outcome=unsupported refused=N note=技能窗口暂未支持该职业</c>;
+        /// <paramref name="refused"/> 是窗口累计拒绝次数。只有次数与固定的话,不含职业、技能与角色信息。
+        /// </summary>
+        public static string WindowRefused(int refused)
+        {
+            return "DNF_ONLINE stage=town event=skillwindow outcome=unsupported refused=" + Number(refused) + " note=" + WindowRefusedNote;
         }
 
         private static string OutcomeToken(OnlineSkillSyncOutcome outcome, OnlineSkillSyncReport report)
