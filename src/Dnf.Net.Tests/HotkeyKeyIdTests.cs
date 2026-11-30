@@ -122,6 +122,30 @@ public sealed class HotkeyKeyIdTests
     }
 
     [Fact]
+    public void The_key_id_constants_are_the_values_from_the_report()
+    {
+        // 这些常量在产品里只做 LabelOf 的分支与文档;Scroll Lock 没有标签,只有这里能钉住它的值(报告:Scroll Lock 是 108 = 0x6C)
+        Assert.Equal(0, HotkeyKeyId.Left);
+        Assert.Equal(1, HotkeyKeyId.Right);
+        Assert.Equal(2, HotkeyKeyId.Up);
+        Assert.Equal(3, HotkeyKeyId.Down);
+        Assert.Equal(8, HotkeyKeyId.Shift);
+        Assert.Equal(13, HotkeyKeyId.Space);
+        Assert.Equal(26, HotkeyKeyId.Escape);
+        Assert.Equal(27, HotkeyKeyId.Semicolon);
+        Assert.Equal(28, HotkeyKeyId.Period);
+        Assert.Equal(31, HotkeyKeyId.Tab);
+        Assert.Equal(45, HotkeyKeyId.Digit0);
+        Assert.Equal(55, HotkeyKeyId.LetterA);
+        Assert.Equal(81, HotkeyKeyId.F1);
+        Assert.Equal(104, HotkeyKeyId.LeftBracket);
+        Assert.Equal(105, HotkeyKeyId.RightBracket);
+        Assert.Equal(106, HotkeyKeyId.Apostrophe);
+        Assert.Equal(0x6C, HotkeyKeyId.ScrollLock);
+        Assert.Equal(0x6B, HotkeyKeyId.LabelFrameLimit);
+    }
+
+    [Fact]
     public void Full_sweep_labels_exactly_the_documented_ids_and_nothing_else()
     {
         var expected = new Dictionary<int, string>

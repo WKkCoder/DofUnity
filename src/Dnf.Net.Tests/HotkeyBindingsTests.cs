@@ -229,6 +229,53 @@ public sealed class HotkeyBindingsTests
         Assert.Equal(0x37, bindings.KeyIdOfQuickCell(0));   // 邻格不受影响
     }
 
+    [Fact]
+    public void Item_quick_cell_6_is_outside_the_row_even_when_function_38_is_bound()
+    {
+        // 物品快捷键只有 6 个(功能号 32..37);序号 6 换算出的功能号 38 在表里,可它不是物品快捷键,不能读出它的键
+        ushort[] table = SampleTable();
+        table[38] = 0x20;
+
+        HotkeyBindings bindings = Bindings(table);
+
+        Assert.Equal(0x20, bindings.KeyIdOf(38));
+        Assert.Equal(0x86, bindings.KeyIdOfItemQuick(6));
+        Assert.Equal(51, bindings.KeyIdOfItemQuick(5));
+    }
+
+    // ---------- 公开常量 ----------
+
+    [Fact]
+    public void The_public_constants_are_the_report_values_and_agree_with_the_function_arithmetic()
+    {
+        Assert.Equal(94, HotkeyBindings.FunctionCount);
+        Assert.Equal(6, HotkeyBindings.SkillFunction);
+        Assert.Equal(7, HotkeyBindings.Skill2Function);
+        Assert.Equal(20, HotkeyBindings.SkillQuickFunctionFirst);
+        Assert.Equal(26, HotkeyBindings.ExtensionQuickFunctionFirst);
+        Assert.Equal(32, HotkeyBindings.ItemQuickFunctionFirst);
+        Assert.Equal(6, HotkeyBindings.QuickCellsPerRow);
+        Assert.Equal(12, HotkeyBindings.SkillQuickCellCount);
+        Assert.Equal(0xFFFF, (int)HotkeyBindings.RawEmpty);
+        Assert.Equal(0x5E, HotkeyBindings.EmptyKeyId);
+        Assert.Equal(0x86, HotkeyBindings.UnboundKeyId);
+
+        // 与"快捷格序号 + 20 = 功能号"互相一致:主行第一格、扩展行第一格(序号 6)、最后一格(序号 11)
+        Assert.Equal(HotkeyBindings.SkillQuickFunctionFirst, HotkeyBindings.FunctionOfQuickCell(0));
+        Assert.Equal(HotkeyBindings.ExtensionQuickFunctionFirst, HotkeyBindings.FunctionOfQuickCell(HotkeyBindings.QuickCellsPerRow));
+        Assert.Equal(HotkeyBindings.ItemQuickFunctionFirst - 1, HotkeyBindings.FunctionOfQuickCell(HotkeyBindings.SkillQuickCellCount - 1));
+
+        // 用常量去读样本表,读到的就是报告里的键
+        HotkeyBindings bindings = Bindings(SampleTable());
+        Assert.Equal(0x50, bindings.KeyIdOf(HotkeyBindings.SkillFunction));
+        Assert.Equal(0x0D, bindings.KeyIdOf(HotkeyBindings.Skill2Function));
+        Assert.Equal(0x37, bindings.KeyIdOf(HotkeyBindings.SkillQuickFunctionFirst));
+        Assert.Equal(0x47, bindings.KeyIdOf(HotkeyBindings.ExtensionQuickFunctionFirst));
+        Assert.Equal(46, bindings.KeyIdOf(HotkeyBindings.ItemQuickFunctionFirst));
+        Assert.Equal(HotkeyBindings.EmptyKeyId, HotkeyBindings.NormalizeKeyId(HotkeyBindings.RawEmpty));
+        Assert.Equal(HotkeyBindings.UnboundKeyId, HotkeyBindings.NormalizeKeyId((ushort)HotkeyBindings.UnboundKeyId));
+    }
+
     // ---------- 计数 ----------
 
     [Fact]
