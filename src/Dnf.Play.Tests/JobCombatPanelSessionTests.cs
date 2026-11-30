@@ -9,7 +9,7 @@ namespace Dnf.Play.Tests;
 /// 神枪手线 G-1c:占位攻击数值在战斗会话里的接线(<see cref="RoomCombatSession.Create"/> 造面板、装备栏变了重算面板两个调用点)与它不进背包窗口数值的保证。
 /// 数据全是 <see cref="GunnerShapedFixture"/> 的合成数据(见 <see cref="PlaceholderKit"/>:占位武器 100、60、2.5、1.5;真枪 40、7、0.5、0.25;戒指 5、3、0.25、0),
 /// 1 级进度的面板物攻 50、魔攻 40(<see cref="ExpTests"/> 的成长表)。期望值是手算的字面数。
-/// 钉住的事:没穿武器的枪手(职业 2、5)面板的装备加成就是占位的四个数;外观里有武器、装备栏里有武器各自都让占位让位;穿上去掉、脱下补回、戴戒指不受影响;
+/// 钉住的事:没穿武器的枪手(职业 2、5)面板的装备加成就是占位的四个数;外观里有武器、装备栏里有武器各自都让占位让位;穿上去掉、脱下补回、戴戒指不受影响;外观里已有武器的会话在装备栏变了重算面板之后占位依旧让位;
 /// 造面板与重算面板结果一致;升级保留;占位读不出或全零时与没有这一层逐项相同;鬼剑士档案与没有档案的会话没有占位;没有生命值的会话没有面板;
 /// 背包窗口"实际穿戴的数值"不含占位。
 /// </summary>
@@ -145,6 +145,26 @@ public sealed class JobCombatPanelSessionTests
         Assert.True(progress.Unequip(EquipmentParts.Ring));
         s.SyncProgress();
         Assert.Equal(Placeholder, Of(s.Panel.Equipment));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_weapon_in_the_outfit_keeps_the_placeholder_away_when_an_equipment_change_recomputes_the_panel(int job)
+    {
+        using GunnerShapedFixture fx = Fixture(job);
+        JobCombatProfile profile = JobCombatProfile.For(job);
+        AvatarOutfit armed = OutfitWithWeapon(fx, profile.CreateBaseOutfit(fx.Assets), GunPath(job));
+        HeroProgress progress = ExpTests.Progress();
+        RoomCombatSession s = CreateWith(fx, armed, profile.ChrPath, profile.HoldFramePolicy, progress, job);
+        Assert.Equal(Gun, Of(s.Panel.Equipment));                                                           // 前提:造的时候只有真枪的数
+
+        Wear(progress, Gear(2, RingPath, EquipmentParts.Ring));                                              // 戴戒指:装备栏版本变了,会话重算面板
+        s.SyncProgress();
+
+        // 前提:装备栏里没有武器、档案没有起手武器,重算时不去换外观,外观里的枪还在(若以后"脱下武器退回空手"改了这一点,这条前提要跟着改)
+        Assert.True(HeroLook.SameEquipPath(GunPath(job), HeroLook.WeaponPathOf(s.Hero.Outfit)));
+        Assert.Equal((45, 10, 0.75f, 0.25f), Of(s.Panel.Equipment));                                        // 真枪 + 戒指(5、3、0.25、0),重算后占位依旧让位
     }
 
     [Theory]
