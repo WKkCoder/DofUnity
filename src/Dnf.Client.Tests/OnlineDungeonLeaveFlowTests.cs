@@ -131,6 +131,56 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(0, rig.Disconnects);
     }
 
+    [Fact]
+    public void A_1_15_the_frame_layer_refuses_to_send_keeps_the_belief_at_none_so_no_1_45_is_even_attempted()
+    {
+        // 保护:1/15 根本没发出去(帧层拒绝发送,没收到 0/27):服务端什么也没收到,与"被明确拒绝"同属 None → 一条 1/45 也不试、不写"离开"行,
+        // 直接回选择屏并弹"失败"提示(不是断线收场)。端口的 Commands 连发不出去的命令也记,所以只有那条 1/15。
+        using var rig = new Rig4();
+        rig.Port.SendStatus = _ => FrameStatus.NoCipher;
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(new[] { 15 }, rig.Port.Commands.Select(c => c.PacketId).ToArray());
+        Assert.Contains(P + "event=fail reason=SendFailed step=SendStartGame", rig.Logs());
+        Assert.DoesNotContain(rig.Logs(), l => l.Contains("event=leave", StringComparison.Ordinal));
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(DungeonSelectNoticeKind.Failed, rig.Flow.Select.Notice.Kind);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
+    [Fact]
+    public void A_1_16_the_frame_layer_refuses_to_send_still_means_the_server_took_the_1_15_so_one_1_45_follows()
+    {
+        // 保护:1/15 已受理(0/27 来过)、1/16 发不出去:服务端状态已是 5,信念 In(0/27 的证据压过"发送失败"这条失败种类)→ 发一次 1/45,等到回城串才回选择屏,
+        // "离开"行(原因取进图的失败名)带 confirmed=true belief=in。1/15 与 1/45 各走一个会话,发送序号各自从 0 数,所以只让进图会话的第 2 次发送(序号 1,即 1/16)失败。
+        using var rig = new Rig4();
+        rig.Port.SendStatus = index => index == 1 ? FrameStatus.NoCipher : FrameStatus.Ok;
+        rig.Port.SetResponder((cls, id, _) =>
+        {
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId)
+            {
+                return LoadingFrames();
+            }
+            return cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId
+                ? ReturnStringFrames()
+                : Array.Empty<CombatKit.ServerFrame>();
+        });
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(new[] { 15, 16, 45 }, rig.Port.Commands.Select(c => c.PacketId).ToArray());
+        Assert.Contains(P + "event=leave reason=SendFailed reported=0 dropped=0 rooms=0 confirmed=true belief=in", rig.Logs());
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(DungeonSelectNoticeKind.Failed, rig.Flow.Select.Notice.Kind);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
     // ---------- 信念决定的收场 ----------
 
     [Fact]
