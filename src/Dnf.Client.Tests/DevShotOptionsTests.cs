@@ -206,4 +206,164 @@ public sealed class DevShotOptionsTests
         Assert.Null(options);
         Assert.Null(note);
     }
+
+    // ------------------------------------------------------------------ 定时截图 -dnfshotevery
+
+    private const string BadEveryLine = "DNF_SHOT ignored reason=bad_every";
+
+    [Fact]
+    public void The_every_flag_has_its_documented_name_and_ceiling()
+    {
+        Assert.Equal("-dnfshotevery", DevShotOptions.EveryFlag);
+        Assert.Equal(3600, DevShotOptions.MaxEverySeconds);
+    }
+
+    [Fact]
+    public void Without_the_every_flag_the_period_is_zero()
+    {
+        Assert.Equal(0, ParseDev(out _, "-dnfshotdir", "shots").EverySeconds);
+        Assert.Equal(0, ParseDev(out _, "-dnfshotdir", "shots", "-dnfshotauto").EverySeconds);
+    }
+
+    [Fact]
+    public void Every_with_a_dir_turns_auto_on_by_itself_and_carries_the_seconds_in_any_order()
+    {
+        DevShotOptions first = ParseDev(out string note1, "-dnfshotdir", "shots", "-dnfshotevery", "5");
+        DevShotOptions second = ParseDev(out string note2, "-dnfshotevery", "5", "-dnfshotdir", "shots");
+        DevShotOptions third = ParseDev(out string note3, "-dnfroot", "x", "-dnfshotevery", "5", "-dnfquitafter", "5", "-dnfshotdir", "shots", "-dnfshotauto");
+
+        foreach (DevShotOptions options in new[] { first, second, third })
+        {
+            Assert.NotNull(options);
+            Assert.Equal("shots", options.Directory);
+            Assert.True(options.Auto);
+            Assert.Equal(5, options.EverySeconds);
+        }
+        Assert.Null(note1);
+        Assert.Null(note2);
+        Assert.Null(note3);
+    }
+
+    [Theory]
+    [InlineData("1", 1)]
+    [InlineData("8", 8)]
+    [InlineData("60", 60)]
+    [InlineData("3600", 3600)]
+    [InlineData("007", 7)]
+    public void Every_accepts_plain_digits_from_one_to_the_ceiling(string value, int expected)
+    {
+        DevShotOptions options = ParseDev(out string note, "-dnfshotdir", "d", "-dnfshotevery", value);
+
+        Assert.NotNull(options);
+        Assert.Null(note);
+        Assert.Equal(expected, options.EverySeconds);
+    }
+
+    [Theory]
+    [InlineData("-dnfshotdir|d|-dnfshotevery")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|0")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|00")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|-1")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|+5")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|3601")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|99999999999")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|5.5")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|5s")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|abc")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery| 5")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|5 ")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery|-dnfshotauto")]
+    [InlineData("-dnfshotevery|x|-dnfshotdir|d")]
+    public void A_missing_or_unusable_every_value_disables_everything_with_one_line(string joined)
+    {
+        DevShotOptions options = DevShotOptions.Parse(joined.Split('|'), true, out string note);
+
+        Assert.Null(options);
+        Assert.Equal(BadEveryLine, note);
+    }
+
+    [Fact]
+    public void Null_every_value_counts_as_missing()
+    {
+        DevShotOptions options = DevShotOptions.Parse(new string[] { "-dnfshotdir", "d", "-dnfshotevery", null }, true, out string note);
+
+        Assert.Null(options);
+        Assert.Equal(BadEveryLine, note);
+    }
+
+    [Fact]
+    public void Every_without_a_dir_is_ignored_with_the_same_explanatory_line_as_auto()
+    {
+        Assert.Null(ParseDev(out string note1, "-dnfshotevery", "5"));
+        Assert.Equal(AutoNeedsDirLine, note1);
+
+        Assert.Null(ParseDev(out string note2, "-dnfroot", "x", "-dnfshotevery", "5", "-dnfnohud"));
+        Assert.Equal(AutoNeedsDirLine, note2);
+    }
+
+    [Fact]
+    public void A_broken_dir_is_reported_before_a_broken_every()
+    {
+        Assert.Null(ParseDev(out string note, "-dnfshotdir", "-dnfshotevery", "abc"));
+        Assert.Equal(BadDirLine, note);
+    }
+
+    [Fact]
+    public void A_broken_every_is_reported_even_without_a_dir()
+    {
+        Assert.Null(ParseDev(out string note, "-dnfshotevery", "abc"));
+        Assert.Equal(BadEveryLine, note);
+    }
+
+    [Fact]
+    public void Repeated_every_flag_takes_the_last_one_but_any_broken_occurrence_disables_everything()
+    {
+        DevShotOptions last = ParseDev(out string note1, "-dnfshotdir", "d", "-dnfshotevery", "5", "-dnfshotevery", "9");
+        Assert.NotNull(last);
+        Assert.Equal(9, last.EverySeconds);
+        Assert.Null(note1);
+
+        Assert.Null(ParseDev(out string note2, "-dnfshotdir", "d", "-dnfshotevery", "5", "-dnfshotevery", "0"));
+        Assert.Equal(BadEveryLine, note2);
+
+        Assert.Null(ParseDev(out string note3, "-dnfshotdir", "d", "-dnfshotevery", "x", "-dnfshotevery", "5"));
+        Assert.Equal(BadEveryLine, note3);
+    }
+
+    [Fact]
+    public void Release_build_ignores_the_every_flag_completely_and_says_nothing()
+    {
+        DevShotOptions options = DevShotOptions.Parse(new[] { "-dnfshotdir", "shots", "-dnfshotevery", "5" }, false, out string note);
+
+        Assert.Null(options);
+        Assert.Null(note);
+    }
+
+    [Theory]
+    [InlineData("-dnfshotevery5")]
+    [InlineData("-dnfshotevery=5")]
+    [InlineData("-dnfshotevery5|-dnfshotdir|d")]
+    [InlineData("-dnfshotdir|d|-dnfshotevery=5")]
+    [InlineData("-dnfshoteveryx|5|-dnfshotdir|d")]
+    [InlineData("-DNFSHOTEVERY|5|-dnfshotdir|d")]
+    [InlineData("--dnfshotevery|5|-dnfshotdir|d")]
+    [InlineData("dnfshotevery|5|-dnfshotdir|d")]
+    public void Similar_looking_every_arguments_are_not_ours(string joined)
+    {
+        DevShotOptions options = DevShotOptions.Parse(joined.Split('|'), true, out string note);
+
+        // 带了目录的那几条:只有目录生效,定时没开;没带目录的:整体不认
+        if (joined.Contains("-dnfshotdir"))
+        {
+            Assert.NotNull(options);
+            Assert.Equal(0, options.EverySeconds);
+            Assert.False(options.Auto);
+        }
+        else
+        {
+            Assert.Null(options);
+        }
+        Assert.Null(note);
+    }
 }

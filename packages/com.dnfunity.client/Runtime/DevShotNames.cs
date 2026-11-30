@@ -151,10 +151,17 @@ namespace Dnf.Client
         /// <summary>启动时一行,说明截图已开(不含目录)。</summary>
         public static string Enabled(bool auto)
         {
+            return Enabled(auto, 0);
+        }
+
+        /// <summary>同上;开了定时截图时行尾多一段 <c>every=&lt;秒&gt;</c>,没开就和不带定时的那行完全一样。</summary>
+        public static string Enabled(bool auto, int everySeconds)
+        {
             return Prefix + "on auto=" + (auto ? "on" : "off")
                 + " keys=" + DevShotHotkeys.Description
                 + " max=" + DevShotBudget.MaxTotal.ToString(CultureInfo.InvariantCulture)
-                + " autoMax=" + DevShotBudget.MaxAuto.ToString(CultureInfo.InvariantCulture);
+                + " autoMax=" + DevShotBudget.MaxAuto.ToString(CultureInfo.InvariantCulture)
+                + (everySeconds > 0 ? " every=" + everySeconds.ToString(CultureInfo.InvariantCulture) : string.Empty);
         }
 
         /// <summary>

@@ -86,6 +86,7 @@ namespace Dnf.Client
     /// 最新阶段与"上一张自动截图的阶段"不同 = 新阶段,从第一次观察到起等 <see cref="SettleDelayMs"/> 毫秒再拍(等界面画出来);
     /// 同一个阶段标签距它上一张自动截图不足 <see cref="SameLabelWindowMs"/> 毫秒就不拍(阶段来回抖动时不刷屏),等窗口过去再拍;
     /// 等待期间阶段又变了就重新计时,变回已经拍过的阶段就取消等待;还没见过任何阶段(<c>null</c>)不拍。
+    /// 另有可选的定时截图(<see cref="PollPeriodic"/>):间隔由构造参数给,0 就是不开。
     /// </summary>
     public sealed class DevShotAutoPlanner
     {
@@ -96,9 +97,23 @@ namespace Dnf.Client
         public const long SameLabelWindowMs = 2000;
 
         private readonly Dictionary<string, long> _lastShotAtMs = new Dictionary<string, long>(StringComparer.Ordinal);
+        private readonly long _periodicMs;
         private string _lastShotStage;
         private string _pendingStage;
         private long _pendingSinceMs;
+        private bool _periodicArmed;
+        private long _periodicSinceMs;
+
+        public DevShotAutoPlanner()
+            : this(0)
+        {
+        }
+
+        /// <param name="periodicMs">定时截图的间隔(毫秒);0 或负数表示不开定时。</param>
+        public DevShotAutoPlanner(long periodicMs)
+        {
+            _periodicMs = periodicMs > 0 ? periodicMs : 0;
+        }
 
         /// <summary>
         /// 每帧问一次:以 <paramref name="stage"/> 为最新阶段、<paramref name="nowMs"/> 为现在,该不该拍。
@@ -132,7 +147,27 @@ namespace Dnf.Client
             return true;
         }
 
-        /// <summary>记下"在 <paramref name="nowMs"/> 对阶段 <paramref name="stage"/> 拍了一张自动截图"。</summary>
+        /// <summary>
+        /// 定时截图:开了定时(间隔大于 0)、已经见过阶段,且距"定时器起点"满一个间隔才返回 true。
+        /// 起点是第一次见到阶段的那一刻;之后每次 <see cref="Commit"/>(新阶段截图或定时截图)都重新起算,所以定时截图不会紧挨着阶段截图,
+        /// 也不受"同标签 2 秒窗口"约束(用户明确要的就是每隔这么久一张)。同样,返回 true 后宿主占到配额再调 <see cref="Commit"/>。
+        /// </summary>
+        public bool PollPeriodic(string stage, long nowMs)
+        {
+            if (_periodicMs <= 0 || stage == null)
+            {
+                return false;
+            }
+            if (!_periodicArmed)
+            {
+                _periodicArmed = true;
+                _periodicSinceMs = nowMs;
+                return false;
+            }
+            return nowMs - _periodicSinceMs >= _periodicMs;
+        }
+
+        /// <summary>记下"在 <paramref name="nowMs"/> 对阶段 <paramref name="stage"/> 拍了一张自动截图"(也重新起算定时)。</summary>
         public void Commit(string stage, long nowMs)
         {
             if (stage == null)
@@ -141,6 +176,8 @@ namespace Dnf.Client
             }
             _lastShotStage = stage;
             _lastShotAtMs[stage] = nowMs;           // 等待中的标记不用清:下一次 Poll 发现阶段等于"上一张的阶段"时会清掉
+            _periodicArmed = true;
+            _periodicSinceMs = nowMs;
         }
     }
 
@@ -153,14 +190,21 @@ namespace Dnf.Client
     {
         private readonly bool _auto;
         private readonly DevShotBudget _budget = new DevShotBudget();
-        private readonly DevShotAutoPlanner _planner = new DevShotAutoPlanner();
+        private readonly DevShotAutoPlanner _planner;
         private volatile string _stage;
         private bool _autoStopped;
         private bool _totalLimitReported;
 
         public DevShotCore(bool auto)
+            : this(auto, 0)
+        {
+        }
+
+        /// <param name="everySeconds">定时截图的间隔(秒);0 表示不开定时(只有 <paramref name="auto"/> 为 true 时才会自动拍)。</param>
+        public DevShotCore(bool auto, int everySeconds)
         {
             _auto = auto;
+            _planner = new DevShotAutoPlanner(everySeconds > 0 ? everySeconds * 1000L : 0L);
         }
 
         /// <summary>当前阶段标签:最近一条带 <c>stage=</c> 的联网日志里的值;还没见过就是 <see cref="DevShotNames.AppLabel"/>。</summary>
@@ -215,7 +259,7 @@ namespace Dnf.Client
                 return default;
             }
             string stage = _stage;
-            if (!_planner.Poll(stage, nowMs))
+            if (!_planner.Poll(stage, nowMs) && !_planner.PollPeriodic(stage, nowMs))
             {
                 return default;
             }

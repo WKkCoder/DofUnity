@@ -6,7 +6,7 @@ using UnityEngine;
 namespace Dnf.Client
 {
     /// <summary>
-    /// 窗口内截图的 Unity 胶水:命令行 <c>-dnfshotdir &lt;目录&gt;</c> 打开,<c>-dnfshotauto</c> 再加自动截图;只在开发构建与编辑器里挂上
+    /// 窗口内截图的 Unity 胶水:命令行 <c>-dnfshotdir &lt;目录&gt;</c> 打开,<c>-dnfshotauto</c> 再加自动截图,<c>-dnfshotevery &lt;秒&gt;</c> 再加定时截图;只在开发构建与编辑器里挂上
     /// (条件与 <c>-dnfnetroot</c> 相同),发布构建里这个组件根本不会被创建。
     /// 按 F10 或 Ctrl+Shift+O 把当前整帧(含 OnGUI 画的控件)存成 <c>shot-&lt;序号&gt;-&lt;阶段&gt;-&lt;时分秒&gt;.png</c>。
     /// 这里只做引擎的活:读键、等帧尾、抓屏、编码、写盘、打日志;文件名、阶段标签、配额、自动判定都在纯逻辑里(DevShotCore 等,有单测)。
@@ -50,7 +50,7 @@ namespace Dnf.Client
 
         private void Begin(DevShotOptions options)
         {
-            _core = new DevShotCore(options.Auto);
+            _core = new DevShotCore(options.Auto, options.EverySeconds);
             try
             {
                 _dir = Path.GetFullPath(options.Directory);
@@ -62,7 +62,7 @@ namespace Dnf.Client
             }
             Application.logMessageReceivedThreaded += OnLogMessage;
             _hooked = true;
-            Debug.Log(DevShotLog.Enabled(options.Auto));
+            Debug.Log(DevShotLog.Enabled(options.Auto, options.EverySeconds));
         }
 
         private void OnDestroy()

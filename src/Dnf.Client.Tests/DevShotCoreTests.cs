@@ -548,4 +548,197 @@ public sealed class DevShotCoreTests
 
         Assert.Matches("^t[0-3]$", core.StageLabel);
     }
+
+    // ------------------------------------------------------------------ 定时截图
+
+    [Fact]
+    public void Planner_without_a_period_never_fires_periodically()
+    {
+        var off = new DevShotAutoPlanner();
+        var zero = new DevShotAutoPlanner(0);
+        var negative = new DevShotAutoPlanner(-5000);
+
+        foreach (DevShotAutoPlanner p in new[] { off, zero, negative })
+        {
+            Assert.False(p.PollPeriodic("town", 0));
+            Assert.False(p.PollPeriodic("town", 1000));
+            Assert.False(p.PollPeriodic("town", 10_000_000));
+        }
+    }
+
+    [Fact]
+    public void Planner_periodic_arms_on_the_first_stage_it_sees_and_fires_one_period_later()
+    {
+        var p = new DevShotAutoPlanner(5000);
+
+        Assert.False(p.PollPeriodic(null, 0));              // 还没见过阶段:不起算
+        Assert.False(p.PollPeriodic(null, 90_000));
+        Assert.False(p.PollPeriodic("town", 1000));         // 第一次见到阶段:从这里起算
+        Assert.False(p.PollPeriodic("town", 1001));
+        Assert.False(p.PollPeriodic("town", 5999));
+        Assert.True(p.PollPeriodic("town", 6000));
+        Assert.True(p.PollPeriodic("town", 6001));          // 没 Commit 之前一直是"到点"
+        Assert.True(p.PollPeriodic("dungeon", 7000));       // 阶段换了也照样到点:定时只看间隔
+    }
+
+    [Fact]
+    public void Planner_periodic_restarts_after_every_commit_and_a_null_commit_does_not()
+    {
+        var p = new DevShotAutoPlanner(5000);
+        Assert.False(p.PollPeriodic("town", 0));
+        p.Commit(null, 4000);
+        Assert.True(p.PollPeriodic("town", 5000));          // 没有阶段的提交不算
+
+        p.Commit("town", 6200);
+        Assert.False(p.PollPeriodic("town", 6201));
+        Assert.False(p.PollPeriodic("town", 11_199));
+        Assert.True(p.PollPeriodic("town", 11_200));
+        p.Commit("town", 11_200);
+        Assert.False(p.PollPeriodic("town", 16_199));
+        Assert.True(p.PollPeriodic("town", 16_200));
+    }
+
+    [Fact]
+    public void Planner_commit_before_any_poll_arms_the_period_from_the_commit()
+    {
+        var p = new DevShotAutoPlanner(5000);
+        p.Commit("login", 1000);
+
+        Assert.False(p.PollPeriodic("login", 5999));
+        Assert.True(p.PollPeriodic("login", 6000));
+    }
+
+    [Fact]
+    public void Core_with_a_period_takes_a_stage_shot_then_one_shot_per_period_in_the_same_stage()
+    {
+        var core = new DevShotCore(true, 5);
+        core.ObserveLogLine(Line("town"));
+
+        Assert.Equal(DevShotAction.None, core.PollAuto(0, T0).Action);
+        Assert.Equal(DevShotAction.None, core.PollAuto(499, T0).Action);
+        DevShotDecision stageShot = core.PollAuto(500, T0);
+        Assert.Equal(DevShotAction.Capture, stageShot.Action);
+        Assert.Equal("shot-0001-town-090503.png", stageShot.FileName);
+
+        for (long t = 501; t < 5500; t += 100)
+        {
+            Assert.Equal(DevShotAction.None, core.PollAuto(t, T0).Action);
+        }
+        DevShotDecision periodic = core.PollAuto(5500, T0.AddSeconds(5));
+        Assert.Equal(DevShotAction.Capture, periodic.Action);
+        Assert.True(periodic.IsAuto);
+        Assert.Equal("town", periodic.StageLabel);
+        Assert.Equal("shot-0002-town-090508.png", periodic.FileName);
+
+        Assert.Equal(DevShotAction.None, core.PollAuto(5501, T0).Action);
+        Assert.Equal(DevShotAction.None, core.PollAuto(10_499, T0).Action);
+        DevShotDecision again = core.PollAuto(10_500, T0.AddSeconds(10));
+        Assert.Equal(DevShotAction.Capture, again.Action);
+        Assert.Equal("shot-0003-town-090513.png", again.FileName);
+
+        Assert.Equal(3, core.Taken);
+        Assert.Equal(3, core.AutoTaken);
+    }
+
+    [Fact]
+    public void Core_periodic_shot_uses_the_label_of_the_latest_stage()
+    {
+        var core = new DevShotCore(true, 4);
+        core.ObserveLogLine(Line("dungeon"));
+        core.PollAuto(0, T0);
+        Assert.Equal(DevShotAction.Capture, core.PollAuto(500, T0).Action);       // dungeon 的阶段截图
+
+        DevShotDecision d = core.PollAuto(4500, T0);
+        Assert.Equal(DevShotAction.Capture, d.Action);
+        Assert.Equal("dungeon", d.StageLabel);
+    }
+
+    [Fact]
+    public void Core_periodic_shot_after_a_stage_change_does_not_pile_on_top_of_the_stage_shot()
+    {
+        var core = new DevShotCore(true, 5);
+        core.ObserveLogLine(Line("town"));
+        core.PollAuto(0, T0);
+        Assert.Equal(DevShotAction.Capture, core.PollAuto(500, T0).Action);       // town 阶段截图,定时从 500 起算
+
+        core.ObserveLogLine(Line("dungeon"));
+        Assert.Equal(DevShotAction.None, core.PollAuto(3000, T0).Action);
+        DevShotDecision stage = core.PollAuto(3500, T0);                          // dungeon 阶段截图,定时从 3500 起算
+        Assert.Equal(DevShotAction.Capture, stage.Action);
+        Assert.Equal("dungeon", stage.StageLabel);
+
+        Assert.Equal(DevShotAction.None, core.PollAuto(5500, T0).Action);         // 按 town 那张算已经到点,按这一张算还没到
+        Assert.Equal(DevShotAction.None, core.PollAuto(8499, T0).Action);
+        Assert.Equal(DevShotAction.Capture, core.PollAuto(8500, T0).Action);
+    }
+
+    [Fact]
+    public void Core_does_not_take_periodic_shots_before_any_stage_is_known_and_arms_when_one_appears()
+    {
+        var core = new DevShotCore(true, 5);
+
+        Assert.Equal(DevShotAction.None, core.PollAuto(0, T0).Action);
+        Assert.Equal(DevShotAction.None, core.PollAuto(10_000, T0).Action);
+        Assert.Equal(DevShotAction.None, core.PollAuto(100_000, T0).Action);
+
+        core.ObserveLogLine(Line("login"));
+        Assert.Equal(DevShotAction.None, core.PollAuto(100_000, T0).Action);
+        Assert.Equal(DevShotAction.Capture, core.PollAuto(100_500, T0).Action);   // 阶段截图
+        Assert.Equal(DevShotAction.None, core.PollAuto(105_499, T0).Action);
+        Assert.Equal(DevShotAction.Capture, core.PollAuto(105_500, T0).Action);   // 定时:从阶段截图起算一个间隔
+    }
+
+    [Fact]
+    public void Core_without_auto_never_takes_periodic_shots_even_with_a_period()
+    {
+        var core = new DevShotCore(false, 1);
+        core.ObserveLogLine(Line("town"));
+
+        for (long t = 0; t <= 60_000; t += 250)
+        {
+            Assert.Equal(DevShotAction.None, core.PollAuto(t, T0).Action);
+        }
+        Assert.Equal(0, core.Taken);
+    }
+
+    [Fact]
+    public void Core_periodic_shots_spend_the_auto_budget_and_stop_at_a_hundred_with_one_limit_line()
+    {
+        var core = new DevShotCore(true, 1);
+        core.ObserveLogLine(Line("town"));
+
+        int captures = 0;
+        int limits = 0;
+        for (long t = 0; t <= 400_000; t += 250)
+        {
+            DevShotDecision d = core.PollAuto(t, T0);
+            if (d.Action == DevShotAction.Capture)
+            {
+                captures++;
+            }
+            else if (d.Action == DevShotAction.Limit)
+            {
+                limits++;
+            }
+        }
+
+        Assert.Equal(DevShotBudget.MaxAuto, captures);
+        Assert.Equal(1, limits);
+        Assert.Equal(DevShotBudget.MaxAuto, core.AutoTaken);
+        Assert.Equal(DevShotBudget.MaxAuto, core.Taken);
+        Assert.True(core.RequestManual(T0).Action == DevShotAction.Capture);       // 手动不受自动上限影响
+    }
+
+    [Fact]
+    public void Core_manual_shots_do_not_restart_the_period()
+    {
+        var core = new DevShotCore(true, 5);
+        core.ObserveLogLine(Line("town"));
+        core.PollAuto(0, T0);
+        Assert.Equal(DevShotAction.Capture, core.PollAuto(500, T0).Action);       // 定时从 500 起算
+
+        Assert.Equal(DevShotAction.Capture, core.RequestManual(T0).Action);
+        Assert.Equal(DevShotAction.None, core.PollAuto(5499, T0).Action);
+        Assert.Equal(DevShotAction.Capture, core.PollAuto(5500, T0).Action);
+    }
 }

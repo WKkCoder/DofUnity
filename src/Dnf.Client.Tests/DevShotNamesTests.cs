@@ -384,4 +384,22 @@ public sealed class DevShotNamesTests
         Assert.True(DevShotHotkeys.IsTriggered(false, true, true, true));
         Assert.True(DevShotHotkeys.IsTriggered(true, false, false, false));
     }
+
+    // ------------------------------------------------------------------ 启动说明行
+
+    [Fact]
+    public void The_enabled_line_without_a_period_is_exactly_the_old_one()
+    {
+        Assert.Equal("DNF_SHOT on auto=off keys=F10,Ctrl+Shift+O max=300 autoMax=100", DevShotLog.Enabled(false));
+        Assert.Equal("DNF_SHOT on auto=on keys=F10,Ctrl+Shift+O max=300 autoMax=100", DevShotLog.Enabled(true));
+        Assert.Equal(DevShotLog.Enabled(true), DevShotLog.Enabled(true, 0));
+        Assert.Equal(DevShotLog.Enabled(true), DevShotLog.Enabled(true, -3));
+    }
+
+    [Fact]
+    public void The_enabled_line_with_a_period_ends_with_the_seconds()
+    {
+        Assert.Equal("DNF_SHOT on auto=on keys=F10,Ctrl+Shift+O max=300 autoMax=100 every=5", DevShotLog.Enabled(true, 5));
+        Assert.Equal("DNF_SHOT on auto=on keys=F10,Ctrl+Shift+O max=300 autoMax=100 every=3600", DevShotLog.Enabled(true, 3600));
+    }
 }
