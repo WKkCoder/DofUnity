@@ -285,6 +285,31 @@ public sealed class JobCombatLookCombatTests
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_look_that_fails_on_a_change_hands_that_same_change_to_the_old_path_in_the_same_call(int job)
+    {
+        // 外观链出错的那一次换装由老路接着办(ApplyJobLookEquipment 返回 false):老路按装备栏里穿着的武器给基础外观换枪、重取常量。
+        // 生产路径的进度带战斗用武器筛子(装备栏里的枪不当战斗武器),老路在那里什么也不换;这里造一个不带筛子的进度,老路才有枪可换,看得出接力。
+        using var w = new GunnerLookWorld(job);
+        GunnerShapedFixture fx = w.Fx;
+        HeroProgress progress = w.NewHero(productionFilter: false);
+        RoomCombatSession s = w.CreateSession(progress, false, 360);
+        Assert.True(s.JobLookActive);
+        Assert.Equal(LookExpect.Base(w), GunnerLookWorld.Print(s.Hero.Outfit));
+
+        // 枪(画得出来)与灵气(图片被截断,抛异常)同一次下发:外观链先穿上枪、在时装一侧出错 → 退回基础外观并记为已失败
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.GunA, fx.AuroraCorrupt));
+        s.SyncProgress();
+
+        Assert.False(s.JobLookActive);
+        Assert.Equal<OnlineLookReport?>(new OnlineLookReport(job, OnlineWeaponLook.Skipped, 1, 0), s.JobLookReport);
+        Assert.True(HeroLook.SameEquipPath(w.Equ("weapon/gun/g1b_gun_a.equ"), HeroLook.WeaponPathOf(s.Hero.Outfit)));   // 老路换上的
+        Assert.Equal((GunnerShapedFixture.GunStunMs, GunnerShapedFixture.GunDelayRate), (s.WeaponStunMs, s.WeaponDelayRate));
+        Assert.DoesNotContain(w.Equ("avatar/aurora/g1b_aurora_corrupt.equ"), GunnerLookWorld.ItemPaths(s.Hero.Outfit));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
     public void A_change_that_only_moves_the_avatar_list_or_only_the_seed_weapon_still_reaches_the_dungeon_look(int job)
     {
         // 装备栏版本没动的两种外观变化:时装清单(服务端的时装一类)与只靠角色列表紧凑记录起步的武器——SyncProgress 里"装备版本没动"的那条分支要接住它们
