@@ -97,6 +97,8 @@ namespace Dnf.Client
                 _onlineAutoDriver = _onlineAutoOptions != null ? new OnlineAutoDriver(_onlineAutoOptions, line => Debug.Log(line)) : null;
                 _onlineAutoStartMs = (long)(Time.realtimeSinceStartupAsDouble * 1000.0);
                 _shellDir = dir;
+                _hud = HostInputPolicy.HudOnAtStart(true, Application.isMobilePlatform, _noHudArg, _hudArg);   // 联网下调试文字层默认关(-dnfhud 开,F1 随时切换)
+                Input.imeCompositionMode = IMECompositionMode.Off;   // 外壳的输入框只收直接键入的字符:关掉输入法组字,免得半成品字符混进账号与口令(LoginScreen.Type 另有兜底过滤)
                 _shell.TakeViewChange();         // 第一个视图就是下面造的这一个
                 _view = new TownView(_assets, _shell.Flow.Scene, StageBackground);
                 Debug.Log("DNF_TOWN_DEMO online source=" + setup.Source + " configured=" + setup.Configured + " dev=" + dev + " serverui=" + _serverUi);

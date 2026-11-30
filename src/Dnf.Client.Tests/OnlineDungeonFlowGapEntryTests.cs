@@ -185,11 +185,12 @@ public sealed class OnlineDungeonFlowGapEntryTests
     // ------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// 保护"选择屏上遇到被禁条目":就在原屏上收口——同一个选择屏对象不换、忙标志清掉、提示换成"空提示"(种类 None 而不是 null),
-    /// 不进入进副本阶段、不碰独占收包、不发任何命令,只写一行 blocked 日志。
+    /// 保护"选择屏上遇到被禁条目"(M-04):和不在选择屏时一样走失败回退——重建选择屏(换成新对象、Outcome 清零、忙标志与旧提示清掉),
+    /// 停在原条目与难度上,切换原因写明被禁的种类;不进入进副本阶段、不碰独占收包、不发任何命令,只写一行 blocked 日志。
+    /// (旧行为是原屏就地清忙标志:原屏的 Outcome 仍是 Enter,流程每帧再交一次,见下一条现场复现。)
     /// </summary>
     [Fact]
-    public void Blocked_entry_on_the_select_screen_keeps_the_same_screen_clears_busy_and_resets_the_notice()
+    public void Blocked_entry_on_the_select_screen_reopens_the_select_screen_with_a_clean_slate()
     {
         using var rig = new Rig();
         rig.Start();
@@ -202,20 +203,56 @@ public sealed class OnlineDungeonFlowGapEntryTests
 
         rig.Flow.OnlineStartDungeon(rig.Entries[0], 2);
 
-        Assert.Same(screen, rig.Flow.Select);
+        Assert.NotSame(screen, rig.Flow.Select);                 // 重建了选择屏
         Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
-        Assert.Equal(serial, rig.Flow.StageSerial);
-        Assert.Equal(history, rig.Flow.History.Count);
-        Assert.False(screen.Busy);
-        Assert.NotNull(screen.Notice);
-        Assert.Equal(DungeonSelectNoticeKind.None, screen.Notice.Kind);
+        Assert.Equal(serial + 1, rig.Flow.StageSerial);
+        Assert.Equal(history + 1, rig.Flow.History.Count);
+        Assert.Equal("select blocked ServerRejected", rig.Flow.History[rig.Flow.History.Count - 1].Reason);
+        Assert.Equal(SelectOutcome.None, rig.Flow.Select.Outcome);
+        Assert.Equal(0, rig.Flow.Select.Index);                  // 停在原条目上
+        Assert.Equal(2, rig.Flow.Select.Difficulty);             // 难度 2 在副本 A 的上限 3 之内原样保留
+        Assert.False(rig.Flow.Select.Busy);
+        Assert.Null(rig.Flow.Select.Notice);                     // 旧屏上的"失败"提示不带过来,也不是"空提示"对象
         Assert.Equal(OnlineDungeonFlowPhase.Idle, rig.Ctrl.Phase);
         Assert.Null(rig.Ctrl.ActiveNotice);
         Assert.Equal(0, rig.Port.EnterExclusiveCalls);
         Assert.Equal(0, rig.Port.CreateRunnerCalls);
         Assert.Empty(rig.Port.Commands);
-        // 难度 2 在副本 A 的上限 3 之内原样保留;原因取被禁的种类名
         Assert.Equal(new[] { P + "event=select outcome=blocked difficulty=2 max=3 reason=ServerRejected" }, rig.Logs());
+    }
+
+    /// <summary>
+    /// M-04 的现场复现:玩家在选择屏上确认(此刻副本 A 还能进,选择屏记下 Outcome = Enter),流程接手之前服务器推来许可更新、A 变成被禁。
+    /// 控制器判禁用后必须重建选择屏(Outcome 清零);否则同一次确认每帧都会再交给控制器——日志每帧刷一行 blocked,
+    /// 选择屏又因"已经有结果"不再响应上下键、难度键和 Esc,整屏冻住,只能关窗口。
+    /// </summary>
+    [Fact]
+    public void A_permission_update_between_confirm_and_the_flow_poll_does_not_freeze_the_select_screen()
+    {
+        using var rig = new Rig();
+        rig.Start();
+        DungeonSelectScreen first = rig.Flow.Select;
+        first.Confirm();
+        Assert.Equal(SelectOutcome.Enter, first.Outcome);        // 确认的那一刻 A 还能进
+        rig.Table.MarkServerRejected(DungeonAId, 14);            // 确认之后、流程接手之前:服务器说 A 现在不能进
+
+        Assert.True(rig.Flow.Poll());                            // 流程把这次确认交给控制器 → 控制器判禁用
+
+        Assert.NotSame(first, rig.Flow.Select);
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(SelectOutcome.None, rig.Flow.Select.Outcome);
+
+        // 之后每帧都不再重复这次确认:多轮询几帧,日志里仍然只有一行 blocked
+        for (int i = 0; i < 3; i++)
+        {
+            rig.Flow.Poll();
+        }
+        Assert.Equal(new[] { P + "event=select outcome=blocked difficulty=0 max=3 reason=ServerRejected" }, rig.Logs());
+
+        // 选择屏还活着:Esc 能退回城镇
+        rig.Flow.Select.Back();
+        Assert.True(rig.Flow.Poll());
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
     }
 
     /// <summary>保护"不在选择屏时遇到被禁条目":改走失败回退——重新打开选择屏停在原条目与(夹紧后的)难度上,不带提示,切换原因写明被禁的种类。</summary>
@@ -239,6 +276,30 @@ public sealed class OnlineDungeonFlowGapEntryTests
         Assert.Equal("select blocked ServerRejected", rig.Flow.History[rig.Flow.History.Count - 1].Reason);
         Assert.Equal(OnlineDungeonFlowPhase.Idle, rig.Ctrl.Phase);
         Assert.Equal(new[] { P + "event=select outcome=blocked difficulty=1 max=1 reason=ServerRejected" }, rig.Logs());
+    }
+
+    /// <summary>
+    /// 保护"被禁条目的回退落在夹紧后的难度上":请求难度负数夹到 0、超出该副本上限夹到上限、范围内原样,日志里写的就是最终的难度。
+    /// (控制器先夹一次再交给流程,选择屏的构造函数拿同一个上限又夹一次:两道夹法的结果相同,所以只去掉前一道看不出区别;这条钉的是最终落点。)
+    /// </summary>
+    [Theory]
+    [InlineData(0, -4, 0, 3)]   // 副本 A 上限 3:负数 → 0
+    [InlineData(0, 2, 2, 3)]    // 范围内原样
+    [InlineData(0, 9, 3, 3)]    // 超出 → 上限 3
+    [InlineData(1, 3, 1, 1)]    // 副本 B 上限 1:3 → 1
+    [InlineData(1, 0, 0, 1)]    // 难度 0 原样
+    public void A_blocked_entry_reopens_the_select_screen_on_the_clamped_difficulty(int entryIndex, int requested, int expected, int expectedMax)
+    {
+        using var rig = new Rig();
+        rig.Flow.EnterTown("boot");
+        rig.Table.MarkServerRejected(entryIndex == 0 ? DungeonAId : DungeonBId, null);
+
+        rig.Flow.OnlineStartDungeon(rig.Entries[entryIndex], requested);
+
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(entryIndex, rig.Flow.Select.Index);
+        Assert.Equal(expected, rig.Flow.Select.Difficulty);
+        Assert.Equal(new[] { P + "event=select outcome=blocked difficulty=" + expected + " max=" + expectedMax + " reason=ServerRejected" }, rig.Logs());
     }
 
     /// <summary>

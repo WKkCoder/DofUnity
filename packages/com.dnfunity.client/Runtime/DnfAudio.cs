@@ -612,7 +612,7 @@ namespace Dnf.Client
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                Debug.LogWarning("DNF_AUDIO temp directory: " + e.Message);
+                Debug.LogWarning("DNF_AUDIO temp directory: " + HostFailureText.Describe(e));
             }
         }
 
