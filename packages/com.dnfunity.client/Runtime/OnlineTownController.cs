@@ -169,7 +169,7 @@ namespace Dnf.Client
             if (applyInitial)
             {
                 OnlineItemSyncReport report = _itemLiveSync.ApplyCurrent(progress, Profile);
-                if (report.EquipsApplied > 0)
+                if (report.EquipsApplied > 0 || report.AvatarsApplied > 0)
                 {
                     _onEquipsChanged?.Invoke();
                 }
@@ -198,8 +198,10 @@ namespace Dnf.Client
             if (!_exiting && _itemLiveSync != null && _boundProgress != null)
             {
                 int beforeEquipVersion = _boundProgress.EquipVersion;
+                int beforeAvatarVersion = _boundProgress.OnlineAvatarVersion;
                 OnlineItemSyncReport liveReport = _itemLiveSync.DrainAndApply(_boundProgress, Profile);
-                if (liveReport != null && _boundProgress.EquipVersion != beforeEquipVersion)
+                if (liveReport != null
+                    && (_boundProgress.EquipVersion != beforeEquipVersion || _boundProgress.OnlineAvatarVersion != beforeAvatarVersion))
                 {
                     _onEquipsChanged?.Invoke();
                 }

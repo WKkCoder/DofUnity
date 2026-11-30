@@ -129,7 +129,14 @@ namespace Dnf.Play
         public int EquippedCount => Worn.EquippedCount;
 
         /// <summary>穿着的武器的脚本路径(.equ,规范化的小写 PVF 路径);没有穿武器返回 null(这时用起手的演示武器)。</summary>
-        public string WeaponPath => Worn.Get(EquipmentParts.Weapon)?.Path;
+        public string WeaponPath
+        {
+            get
+            {
+                ItemInfo weapon = Worn.Get(EquipmentParts.Weapon);
+                return weapon == null || !AllowsCombatWeapon(weapon) ? null : weapon.Path;
+            }
+        }
 
         /// <summary>
         /// 穿上背包装备页第 <paramref name="bagIndex"/> 格的装备(规则见 <see cref="EquipRules"/>,用主角现在的职业与等级);

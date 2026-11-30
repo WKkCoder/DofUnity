@@ -62,13 +62,15 @@ namespace Dnf.Play
             int unmodeledCargoCount = 0,
             int unmodeledPetBagCount = 0,
             int unmodeledAccountCargoCount = 0,
-            int unmodeledExpandEquipCount = 0)
+            int unmodeledExpandEquipCount = 0,
+            IEnumerable<OnlineItemSlotEntry> wornAvatars = null)
         {
             HasGold = hasGold;
             Gold = gold;
             BagEntries = CopyReadOnly(bagEntries);
             QuickEntries = CopyReadOnly(quickEntries);
             WornEquips = CopyReadOnly(wornEquips);
+            WornAvatars = CopyReadOnly(wornAvatars);
             HasBagData = hasBagData;
             HasEquipData = hasEquipData;
             UnmodeledAvatarBagCount = unmodeledAvatarBagCount < 0 ? 0 : unmodeledAvatarBagCount;
@@ -83,6 +85,9 @@ namespace Dnf.Play
         public IReadOnlyList<OnlineItemSlotEntry> BagEntries { get; }
         public IReadOnlyList<OnlineItemSlotEntry> QuickEntries { get; }
         public IReadOnlyList<OnlineItemSlotEntry> WornEquips { get; }
+
+        /// <summary>身上穿着的时装(槽 0 到 9,外观用,不进装备栏;没给就是空表)。只在 <see cref="HasEquipData"/> 为真时才会被应用。</summary>
+        public IReadOnlyList<OnlineItemSlotEntry> WornAvatars { get; }
         public bool HasBagData { get; }
         public bool HasEquipData { get; }
         public int UnmodeledAvatarBagCount { get; }
@@ -128,7 +133,8 @@ namespace Dnf.Play
             int unmodeledCargoCount,
             int unmodeledPetBagCount,
             int unmodeledAccountCargoCount,
-            int unmodeledExpandEquipCount)
+            int unmodeledExpandEquipCount,
+            int avatarsApplied = 0)
         {
             GoldSynced = goldSynced;
             InventorySynced = inventorySynced;
@@ -144,6 +150,7 @@ namespace Dnf.Play
             UnmodeledPetBagCount = unmodeledPetBagCount;
             UnmodeledAccountCargoCount = unmodeledAccountCargoCount;
             UnmodeledExpandEquipCount = unmodeledExpandEquipCount;
+            AvatarsApplied = avatarsApplied < 0 ? 0 : avatarsApplied;
         }
 
         public bool GoldSynced { get; }
@@ -160,6 +167,9 @@ namespace Dnf.Play
         public int UnmodeledPetBagCount { get; }
         public int UnmodeledAccountCargoCount { get; }
         public int UnmodeledExpandEquipCount { get; }
+
+        /// <summary>这次同步里记成外观的时装件数(槽 0 到 9 里认得出、部位对得上的件;能不能画出来是外观那边的事,见 <see cref="OnlineLookReport"/>)。</summary>
+        public int AvatarsApplied { get; }
     }
 
     /// <summary>

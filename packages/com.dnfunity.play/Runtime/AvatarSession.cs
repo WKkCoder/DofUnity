@@ -48,6 +48,14 @@ namespace Dnf.Play
         private readonly string _starterWeapon;
         private readonly Dictionary<int, bool> _showable = new Dictionary<int, bool>();
 
+        // 联网按服务端职业显示外观(T-E)用的状态;离线与鬼剑士的会话里 _look 是 null、其余字段不参与
+        private readonly JobLook _look;
+        private string _rejectedWeapon;                                                          // 按职业模式:刚判定画不出来的武器路径,同一把不重复读脚本
+        private int _avatarSeen;                                                                 // 已对账的 Progress.OnlineAvatarVersion
+        private readonly int[] _onlineAvatarCode = new int[AvatarWardrobe.PartCount];            // 服务端时装:每个部位已处理到哪件(物品编号,0 是没有;画不出来的也记着,不重复读)
+        private readonly AvatarItem[] _onlineAvatarShown = new AvatarItem[AvatarWardrobe.PartCount]; // 服务端时装:每个部位真穿在衣柜上的那件(没穿是 null)
+        private OnlineLookReport? _lookReport;
+
         /// <summary>用游戏数据里的默认外观(<see cref="DemoHero.CreateOutfit"/>,起手武器)做衣柜底座。</summary>
         public AvatarSession(DnfAssets assets, HeroProgress progress)
             : this(assets, progress, null)
@@ -59,10 +67,36 @@ namespace Dnf.Play
         /// <param name="baseOutfit">衣柜底座的工厂(默认外观加武器);没给就用 <see cref="DemoHero.CreateOutfit"/>。读不出底座(角色脚本不在)时衣柜是 null、<see cref="Ready"/> 为 false。</param>
         /// <param name="starterWeapon">没穿武器时外观上的那把(装备脚本路径);没给就是 <see cref="DemoHero.StarterWeapon"/>,与 <see cref="HeroLook.Apply"/> 一致。测试里换成合成素材里的那一把。</param>
         public AvatarSession(DnfAssets assets, HeroProgress progress, Func<AvatarOutfit> baseOutfit, string starterWeapon = null)
+            : this(assets, progress, baseOutfit, starterWeapon, null)
+        {
+        }
+
+        /// <summary>
+        /// 联网主角按服务端职业显示外观(T-E):衣柜的底座是这个职业的基础形象(<see cref="JobLook.CreateBase"/>,不带武器),
+        /// <see cref="Sync"/> 时穿上服务端下发的武器(<see cref="HeroProgress.WornWeaponPath"/>)与时装(<see cref="HeroProgress.OnlineAvatarItems"/>):
+        /// 画不出来的(脚本不在、没有本职业的图层、图片缺)整件跳过、不抛异常,计数见 <see cref="LookReport"/>;没有武器就空手(没有起手武器)。
+        /// 这只管外观:副本里的战斗仍按鬼剑士(<see cref="HeroProgress.RestrictCombatWeapon"/>)。<paramref name="baseOutfit"/> 给了就用它做底座(测试里换成合成的)。
+        /// 读不出底座时 <see cref="Ready"/> 为 false,调用方应退回 <see cref="AvatarSession(DnfAssets, HeroProgress)"/>。
+        /// </summary>
+        public static AvatarSession ForJob(DnfAssets assets, HeroProgress progress, JobLook look, Func<AvatarOutfit> baseOutfit = null)
+        {
+            if (look == null)
+            {
+                throw new ArgumentNullException(nameof(look));
+            }
+            if (assets == null)
+            {
+                throw new ArgumentNullException(nameof(assets));
+            }
+            return new AvatarSession(assets, progress, baseOutfit ?? (() => look.CreateBase(assets)), null, look);
+        }
+
+        private AvatarSession(DnfAssets assets, HeroProgress progress, Func<AvatarOutfit> baseOutfit, string starterWeapon, JobLook look)
         {
             _assets = assets ?? throw new ArgumentNullException(nameof(assets));
             Progress = progress ?? throw new ArgumentNullException(nameof(progress));
-            _starterWeapon = starterWeapon ?? DemoHero.StarterWeapon;
+            _look = look;
+            _starterWeapon = look != null ? null : starterWeapon ?? DemoHero.StarterWeapon;
             try
             {
                 AvatarOutfit start = baseOutfit != null ? baseOutfit() : DemoHero.CreateOutfit(assets);
@@ -84,6 +118,14 @@ namespace Dnf.Play
 
         /// <summary>装扮功能能不能用(衣柜造出来了)。不能用时穿一律得到 <see cref="EquipResult.NotShowable"/>(规则链没过的仍是规则链的结果)。</summary>
         public bool Ready => _wardrobe != null;
+
+        /// <summary>
+        /// 联网主角最近一次 <see cref="Sync"/> 之后外观与服务端数据的对账(武器去向、时装件数与跳过数,只有计数);离线主角与还没 Sync 过时为 null。
+        /// </summary>
+        public OnlineLookReport? LookReport => _lookReport;
+
+        /// <summary>这个会话是不是按服务端职业显示外观(<see cref="ForJob"/> 造的)。</summary>
+        public bool IsJobLook => _look != null;
 
         /// <summary>背包装备页里的时装与装扮栏的视图(调用时刻的快照;背包或装扮栏变了要重建)。职业与等级取主角现在的。</summary>
         public AvatarBagView View()
@@ -145,7 +187,16 @@ namespace Dnf.Play
             {
                 return false;
             }
-            AlignWeapon();
+            if (_look != null)
+            {
+                AlignJobWeapon();
+            }
+            else
+            {
+                AlignWeapon();
+            }
+            AlignOnlineAvatars();
+            UpdateLookReport();
             if (ReferenceEquals(hero.Outfit, _wardrobe.Current))
             {
                 return false;
@@ -264,6 +315,116 @@ namespace Dnf.Play
             return shown != null && _wardrobe.CanShow(shown);
         }
 
+        /// <summary>
+        /// 按职业模式:衣柜底座穿服务端的武器(<see cref="HeroProgress.WornWeaponPath"/>)。没穿就空手;这把画不出来(<see cref="OnlineLook.TryReadWeapon"/>)就跳过、
+        /// 空手(同一把只判一次);已经是这把什么也不做。
+        /// </summary>
+        private void AlignJobWeapon()
+        {
+            string want = Progress.WornWeaponPath;
+            string have = HeroLook.WeaponPathOf(_wardrobe.Base);
+            if (want == null)
+            {
+                _rejectedWeapon = null;
+                if (have != null)
+                {
+                    _wardrobe.SetWeapon(null);
+                }
+                return;
+            }
+            if (HeroLook.SameEquipPath(want, have) || HeroLook.SameEquipPath(want, _rejectedWeapon))
+            {
+                return;
+            }
+            if (OnlineLook.TryReadWeapon(_assets, _wardrobe.Base.Class, want, out AvatarItem weapon))
+            {
+                _rejectedWeapon = null;
+                _wardrobe.SetWeapon(weapon);
+            }
+            else
+            {
+                _rejectedWeapon = want;
+                if (have != null)
+                {
+                    _wardrobe.SetWeapon(null);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 衣柜穿服务端下发的时装(<see cref="HeroProgress.OnlineAvatarItems"/>):清单没变(<see cref="HeroProgress.OnlineAvatarVersion"/>)什么也不做;
+        /// 变了就按部位比对,换了的部位重读脚本,画不出来(<see cref="OnlineLook.TryReadAvatar"/>)的整件跳过(原来穿的脱掉),不在清单里的部位脱掉。
+        /// 离线主角的清单恒为空,所以这里永远什么也不做。
+        /// </summary>
+        private void AlignOnlineAvatars()
+        {
+            int version = Progress.OnlineAvatarVersion;
+            if (version == _avatarSeen)
+            {
+                return;
+            }
+            _avatarSeen = version;
+            var wanted = new ItemInfo[AvatarWardrobe.PartCount];
+            foreach (ItemInfo info in Progress.OnlineAvatarItems)
+            {
+                if ((uint)info.Part < (uint)wanted.Length)
+                {
+                    wanted[info.Part] = info;
+                }
+            }
+            for (int part = 0; part < wanted.Length; part++)
+            {
+                ItemInfo info = wanted[part];
+                if (info == null)
+                {
+                    _onlineAvatarCode[part] = 0;
+                    if (_onlineAvatarShown[part] != null)
+                    {
+                        _wardrobe.TakeOff(part);
+                        _onlineAvatarShown[part] = null;
+                    }
+                    continue;
+                }
+                if (_onlineAvatarCode[part] == info.Code)
+                {
+                    continue;
+                }
+                _onlineAvatarCode[part] = info.Code;
+                if (OnlineLook.TryReadAvatar(_assets, _wardrobe, info.Path, part, out AvatarItem item) && _wardrobe.Wear(item))
+                {
+                    _onlineAvatarShown[part] = item;
+                }
+                else if (_onlineAvatarShown[part] != null)
+                {
+                    _wardrobe.TakeOff(part);
+                    _onlineAvatarShown[part] = null;
+                }
+            }
+        }
+
+        /// <summary>联网主角:把武器去向与时装件数记成 <see cref="LookReport"/>;离线主角不记。</summary>
+        private void UpdateLookReport()
+        {
+            if (!Progress.IsOnline)
+            {
+                return;
+            }
+            // 按职业显示时看服务端穿的那把(含紧凑记录起步的);鬼剑士老路只认装备栏里的(与 AlignWeapon 同一个来源),所以对账也用它
+            string want = _look != null ? Progress.WornWeaponPath : Progress.WeaponPath;
+            OnlineWeaponLook weapon = want == null
+                ? OnlineWeaponLook.None
+                : HeroLook.SameEquipPath(want, HeroLook.WeaponPathOf(_wardrobe.Base)) ? OnlineWeaponLook.Shown : OnlineWeaponLook.Skipped;
+            int shown = 0;
+            foreach (AvatarItem item in _onlineAvatarShown)
+            {
+                if (item != null)
+                {
+                    shown++;
+                }
+            }
+            _lookReport = new OnlineLookReport(_look != null ? _look.Job : EquipRules.SwordmanJob, weapon, Progress.OnlineAvatarItems.Count, shown);
+        }
+
         /// <summary>衣柜的底座穿装备栏里的武器(没穿用起手武器);读不出这件武器的外观(或它不是武器)时保持原样。</summary>
         private void AlignWeapon()
         {
@@ -287,6 +448,13 @@ namespace Dnf.Play
         private bool IsWornAvatar(string path)
         {
             foreach (ItemInfo item in Slots.Items)
+            {
+                if (HeroLook.SameEquipPath(item.Path, path))
+                {
+                    return true;
+                }
+            }
+            foreach (ItemInfo item in Progress.OnlineAvatarItems)
             {
                 if (HeroLook.SameEquipPath(item.Path, path))
                 {
