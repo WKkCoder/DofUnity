@@ -1878,6 +1878,7 @@ namespace Dnf.Play
             if (vitals != null)
             {
                 EquipmentStats worn = HeroPanel.WornEquipment(assets, room.Hero, progress);
+                worn = JobCombatPanel.WithPlaceholder(worn, assets, profile, room.Hero, progress);   // 没穿武器的枪手补一份与同级鬼剑士持平的占位(G-1c);其余情形原样
                 heroPanel = progress != null ? HeroPanel.FromStats(progress.Level, progress.Stats, worn) : HeroPanel.FromChr(chr, vitals.Level, worn);
             }
             // 技能快捷槽:有等级进度并接上了技能数据时按它的技能簿排(学会的技能、等级、快捷栏,M35);否则按角色的初始技能表(老行为)
@@ -3394,6 +3395,7 @@ namespace Dnf.Play
             if (_heroPanel != null)
             {
                 EquipmentStats worn = HeroPanel.WornEquipment(_assets, hero, progress);
+                worn = JobCombatPanel.WithPlaceholder(worn, _assets, _profile, hero, progress);   // 同 Create:穿上武器就让位,脱下又补回来(G-1c)
                 _heroPanel = new HeroPanel(_heroPanel.Level, _heroPanel.PhysicalAttack, _heroPanel.MagicalAttack, worn);
                 _attacker = _heroPanel.ToAttacker();
             }
