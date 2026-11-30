@@ -324,6 +324,51 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(1, rig.Logs().Count(l => l.Contains("event=leave", StringComparison.Ordinal)));
     }
 
+    [Fact]
+    public void A_settlement_timeout_abort_whose_leave_has_started_is_not_handed_to_a_subscriber_that_only_appears_while_it_runs()
+    {
+        // 保护:战斗在结算等待里超时、此刻没有任何订阅者 → 不是"交给结算 UI"的收场,本端决定中止,走统一离开过程(发 1/45、等回城串)。
+        // 订阅者是离开途中才出现的(服务端收到 1/45 的那一刻):这一局已经决定要离开,收场不能再改成交接——
+        // 否则回城串都收到了,结算 UI 还会被叫起来展示"超时"菜单。订阅者一次也不被调用,不写"离开(SettlementTimeout)"那一行,
+        // 照常写"离开(Timeout,已确认)"与"失败"、记一次失败回城镇。
+        int handoffs = 0;
+        using var rig = new Rig(o => o.CombatOptions = CombatKit.Options(pollMilliseconds: 10, settlementSeconds: 0.08));
+        ServeSettlementDungeon(rig);   // 房间夹具与建房工厂;回应下一行换掉
+        var combatServer = new FakeCombatServer(CombatKit.Sequential(2));
+        rig.Port.SetResponder((cls, id, payload) =>
+        {
+            CombatKit.ServerFrame[] entry = EntryReply(cls, id);
+            if (entry != null)
+            {
+                return entry;
+            }
+            if (cls == PacketClass.Cmd && id == OnlineDungeonCombat.SettlementPacketId)
+            {
+                return new[] { SettlementFrames()[0] };   // 只回结算通知 A,B 一直不来:战斗在结算等待里超时
+            }
+            if (cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId)
+            {
+                rig.Ctrl.SettlementStarted += _ => Interlocked.Increment(ref handoffs);   // 离开途中才出现的订阅者
+                return ReturnStringFrames();
+            }
+            return combatServer.Handle(cls, id, payload);
+        });
+
+        EnterDungeon(rig);
+        KillAll(rig);
+        rig.PumpUntilIdle();
+
+        string[] logs = rig.Logs();
+        Assert.Equal(0, Volatile.Read(ref handoffs));
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=Timeout reported=2 dropped=0 rooms=1 confirmed=true belief=in", logs);
+        Assert.DoesNotContain(logs, l => l.Contains("reason=SettlementTimeout", StringComparison.Ordinal));
+        Assert.Contains(P + "event=fail reason=Timeout step=Combat", logs);
+        Assert.Contains("online abort Timeout", Reasons(rig.Flow));
+        Assert.Equal(1, rig.Flow.Failures);
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
