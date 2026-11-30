@@ -43,6 +43,19 @@ public class OnlineSlotLookTests
     }
 
     [Fact]
+    public void ACharacterDressedWithoutAnyEquipmentRecordHasNoReportAfterwards()
+    {
+        using var world = new LookWorld();
+        var look = new OnlineSlotLook(world.Assets, world.Lookup);
+        CharacterSlot noRecord = Online(2);
+
+        AvatarOutfit dressed = look.Dress(noRecord, world.BareBase);
+
+        Assert.Same(world.BareBase, dressed);
+        Assert.Null(look.ReportOf(noRecord));                                            // 没有装备记录就算没穿过:不留对账(同一个角色条目)
+    }
+
+    [Fact]
     public void ItNeedsGameData()
     {
         Assert.Throws<ArgumentNullException>(() => new OnlineSlotLook(null));
@@ -160,6 +173,40 @@ public class OnlineSlotLookTests
 
         Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 1, 1), look.ReportOf(slot));   // 帽子读不到,裤子照穿
         Assert.Contains(WardrobeFixture.PantsArt.Path, dressed.Layers.Select(l => l.ImagePath));
+    }
+
+    [Fact]
+    public void AMissingEntryInTheEquipmentListIsSkippedWithoutAnException()
+    {
+        using var world = new LookWorld();
+        var look = new OnlineSlotLook(world.Assets, world.Lookup);
+        CharacterSlot slot = Online(2, null, Of(world, WardrobeFixture.Hat), null);
+
+        AvatarOutfit dressed = look.Dress(slot, world.BareBase);
+
+        Assert.Contains(WardrobeFixture.HatArt.Path, dressed.Layers.Select(l => l.ImagePath));
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 1, 1), look.ReportOf(slot));
+    }
+
+    [Fact]
+    public void ADressingThatFailsInTheKnownWaysFallsBackToTheBaseAndStillWritesTheJobIntoTheReport()
+    {
+        var world = new LookWorld();
+        try
+        {
+            var look = new OnlineSlotLook(world.Assets, world.Lookup);
+            CharacterSlot slot = Online(7, Of(world, WardrobeFixture.Hat), Of(world, LookFixture.WeaponTwoLayer));
+            world.Assets.Dispose();                                                      // 素材释放之后再读脚本与图都会失败
+
+            AvatarOutfit dressed = look.Dress(slot, world.BareBase);
+
+            Assert.Same(world.BareBase, dressed);
+            Assert.Equal(new OnlineLookReport(7, OnlineWeaponLook.None, 0, 0), look.ReportOf(slot));   // 职业号照实写,不是 0
+        }
+        finally
+        {
+            world.Dispose();
+        }
     }
 
     // ------------------------------------------------------------------ 缓存

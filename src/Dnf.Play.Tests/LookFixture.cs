@@ -25,6 +25,13 @@ internal sealed class LookFixture : IDisposable
     public const string GarbageWeaponPath = WardrobeFixture.EquipRoot + "/weapon/sword/sw_garbage.equ";
     public const string GarbageAvatarPath = WardrobeFixture.EquipRoot + "/avatar/cap/wcap_garbage.equ";
 
+    /// <summary>
+    /// 被截断的脚本:有标记流的头(两个魔数字节),正文却不是 5 的倍数,读它时解析器**真的抛格式错误**
+    /// (上面的"损坏脚本"开头不是魔数,读起来只是"当没有",走不到外观读取里 catch 的那一支)。
+    /// </summary>
+    public const string TruncatedWeaponPath = WardrobeFixture.EquipRoot + "/weapon/sword/sw_truncated.equ";
+    public const string TruncatedAvatarPath = WardrobeFixture.EquipRoot + "/avatar/cap/wcap_truncated.equ";
+
     private static WardrobeFixture.Layer L(int key, string name, WardrobeFixture.Art art) => new(key, name, art);
 
     private static WardrobeFixture.Art Blade(string file, int x, int y, int w, int h, (int, int, int) color, bool inNpk = true)
@@ -235,6 +242,10 @@ internal sealed class LookFixture : IDisposable
         byte[] garbage = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
         files.Add(new TestData.PvfFileSpec(GarbageWeaponPath, garbage, 0));
         files.Add(new TestData.PvfFileSpec(GarbageAvatarPath, garbage, 0));
+        // 截断的脚本:魔数 B0 D0 之后只有 3 个字节(标记流每个标记 5 个字节),解析时抛 DnfFormatException
+        byte[] truncated = { 0xB0, 0xD0, 0x01, 0x02, 0x03 };
+        files.Add(new TestData.PvfFileSpec(TruncatedWeaponPath, truncated, 0));
+        files.Add(new TestData.PvfFileSpec(TruncatedAvatarPath, truncated, 0));
         (byte[] pvf, int _) = TestData.BuildPvf(files, validChecksums: true);
         File.WriteAllBytes(Path.Combine(Root, "Script.pvf"), pvf);
 

@@ -104,6 +104,7 @@ public class OnlineLookTests
         yield return new object[] { "it is not a weapon", WardrobeFixture.CoatOne.FullPath };
         yield return new object[] { "the script is not there", WardrobeFixture.EquipRoot + "/weapon/sword/nothing.equ" };
         yield return new object[] { "the script is damaged", LookFixture.GarbageWeaponPath };
+        yield return new object[] { "the script is a truncated token stream and the parser throws", LookFixture.TruncatedWeaponPath };
     }
 
     [Theory]
@@ -157,6 +158,7 @@ public class OnlineLookTests
         yield return new object[] { "the belt has no layers", WardrobeFixture.BeltNoLayer.FullPath, 7 };
         yield return new object[] { "the script is not there", WardrobeFixture.EquipRoot + "/avatar/cap/nothing.equ", 0 };
         yield return new object[] { "the script is damaged", LookFixture.GarbageAvatarPath, 0 };
+        yield return new object[] { "the script is a truncated token stream and the parser throws", LookFixture.TruncatedAvatarPath, 0 };
         yield return new object[] { "a hat asked for as a hair", WardrobeFixture.Hat.FullPath, 1 };
         yield return new object[] { "a weapon asked for as a hat", WardrobeFixture.WeaponStart.FullPath, 0 };
     }
@@ -267,6 +269,44 @@ public class OnlineLookTests
         Assert.DoesNotContain(dressed.Layers, l => l.ImagePath == WardrobeFixture.CoatOneFrontArt.Path);
         Assert.Equal(1, report.AvatarsWanted);                                           // 同一个部位只算一件
         Assert.Equal(1, report.AvatarsShown);
+    }
+
+    [Fact]
+    public void WhenAWeaponIsGivenTwiceTheLastOneWins()
+    {
+        using var world = new LookWorld();
+
+        AvatarOutfit dressed = OnlineLook.Dress(world.Assets, world.Base, 2,
+            new[] { world.Info(WardrobeFixture.WeaponStart), world.Info(LookFixture.WeaponTwoLayer) }, out OnlineLookReport report);
+
+        Assert.Equal(new[] { WardrobeFixture.EquipRoot + "/weapon/sword/sw_two.equ" }, new[] { HeroLook.WeaponPathOf(dressed) });
+        Assert.Equal(OnlineWeaponLook.Shown, report.Weapon);
+    }
+
+    [Fact]
+    public void AnAuroraIsWantedButNeverShownBecauseItHasNoLayersAndTheRestIsWornAsUsual()
+    {
+        using var world = new LookWorld();
+
+        AvatarOutfit dressed = OnlineLook.Dress(world.Assets, world.BareBase, 2,
+            new[] { world.Info(WardrobeFixture.Aurora), world.Info(WardrobeFixture.Hat) }, out OnlineLookReport report);
+
+        Assert.Contains(dressed.Layers, l => l.ImagePath == WardrobeFixture.HatArt.Path);
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 2, 1), report);       // 灵气(部位 9)也在穿戴的循环里:下发 2 件、穿上 1 件
+        Assert.Equal(1, report.AvatarsSkipped);
+    }
+
+    [Fact]
+    public void AStackableThatSomehowCarriesAPartNumberIsStillNotWorn()
+    {
+        using var world = new LookWorld();
+        var asWeapon = new ItemInfo(960903, "stackable/test/odd_weapon.stk", ItemKind.Stackable) { Part = EquipmentParts.Weapon };
+        var asHat = new ItemInfo(960904, "stackable/test/odd_hat.stk", ItemKind.Stackable) { Part = 0 };
+
+        AvatarOutfit dressed = OnlineLook.Dress(world.Assets, world.Base, 2, new[] { asWeapon, asHat }, out OnlineLookReport report);
+
+        Assert.Same(world.Base, dressed);                                                // 底座上的起手武器也没被"没读出来的武器"脱掉
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 0, 0), report);
     }
 
     [Fact]

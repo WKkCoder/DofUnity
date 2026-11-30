@@ -54,6 +54,14 @@ public class HeroProgressLookSeedTests
     }
 
     [Fact]
+    public void AMissingEntryInTheCompactRecordIsIgnoredWithoutAnException()
+    {
+        OnlineHeroProfile profile = ProfileWith(2, null, Equip(10, 7000), null);
+
+        Assert.Equal(new[] { (10, 7000u) }, profile.AppearanceSeed.Select(e => ((int)e.Slot, e.ItemCode)).ToArray());
+    }
+
+    [Fact]
     public void AProfileWithoutARecordHasAnEmptySeed()
     {
         Assert.Empty(LookWorld.Profile(2).AppearanceSeed);
