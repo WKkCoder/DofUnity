@@ -922,6 +922,12 @@ internal static class GunnerCheck
         /// <summary>其中副本里每个动作都画得全(会真穿上)。</summary>
         public int Drawable;
 
+        /// <summary>画得全的件里,帧数比"副本动作用到的最大帧号 + 1"多出来的最小余量(帧);没有画得全的件时是 <see cref="int.MaxValue"/>。0 就是刚好够用。</summary>
+        public int MinSlack = int.MaxValue;
+
+        /// <summary>画得全的件里余量为 0(刚好够用)的件数:规则的边界上有多少件。</summary>
+        public int TightCount;
+
         /// <summary>其中副本里某个动作画不全(整件跳过)。</summary>
         public int SkippedMotion;
 
@@ -1033,6 +1039,9 @@ internal static class GunnerCheck
             {
                 bucket.Drawable++;
                 bucket.Items.Add(item);
+                int slack = LookSlack(assets, cls, look, motions);
+                bucket.MinSlack = Math.Min(bucket.MinSlack, slack);
+                bucket.TightCount += slack == 0 ? 1 : 0;
                 continue;
             }
             bucket.SkippedMotion++;
@@ -1057,6 +1066,8 @@ internal static class GunnerCheck
             total.ImageMissing += b.ImageMissing;
             total.TownOk += b.TownOk;
             total.Drawable += b.Drawable;
+            total.MinSlack = Math.Min(total.MinSlack, b.MinSlack);
+            total.TightCount += b.TightCount;
             total.SkippedMotion += b.SkippedMotion;
             for (int kind = 0; kind < DungeonMotionSet.KindCount; kind++)
             {
@@ -1102,7 +1113,34 @@ internal static class GunnerCheck
         string kinds = string.Join(",", Enumerable.Range(0, b.ByKind.Length).Where(k => b.ByKind[k] > 0)
             .Select(k => DungeonMotionSet.KindName((DungeonMotionKind)k) + "=" + b.ByKind[k]));
         return "能穿 " + b.Usable + ";城镇画不出 " + (b.NoLook + b.ImageMissing) + "(无外观 " + b.NoLook + ",缺图 " + b.ImageMissing + ");城镇可显示 " + b.TownOk
-            + ":副本画得全 " + b.Drawable + ",因缺动作跳过 " + b.SkippedMotion + (kinds.Length > 0 ? "(缺的动作:" + kinds + ")" : string.Empty);
+            + ":副本画得全 " + b.Drawable + (b.Drawable > 0 ? "(最小余量 " + b.MinSlack + " 帧,刚好够用的 " + b.TightCount + " 件)" : string.Empty)
+            + ",因缺动作跳过 " + b.SkippedMotion + (kinds.Length > 0 ? "(缺的动作:" + kinds + ")" : string.Empty);
+    }
+
+    /// <summary>
+    /// 一件副本里画得全的装备的"帧数余量":它所有图片里最少的帧数,减去副本各动作用到的最大帧号再加 1。0 是刚好够用,负数是不够(规则不会放行)。
+    /// 皮肤类时装看它换上的那张身体图。用来看规则的边界上有没有件、余量是不是大到规则形同虚设。
+    /// </summary>
+    private static int LookSlack(DnfAssets assets, AvatarClass cls, AvatarItem item, DungeonMotionSet motions)
+    {
+        int need = 0;
+        foreach (DungeonMotion motion in motions.Motions)
+        {
+            need = Math.Max(need, motion.MaxFrame + 1);
+        }
+        int fewest = int.MaxValue;
+        if (item.IsSkin)
+        {
+            fewest = assets.FrameCountOf(cls.BodyImage(item.AvatarNumber));
+        }
+        else
+        {
+            foreach (AvatarLayer layer in item.Layers)
+            {
+                fewest = Math.Min(fewest, assets.FrameCountOf(layer.ImagePath));
+            }
+        }
+        return fewest == int.MaxValue ? 0 : fewest - need;
     }
 
     private static AvatarItem? ReadLookItem(DnfAssets assets, AvatarClass cls, string path)
