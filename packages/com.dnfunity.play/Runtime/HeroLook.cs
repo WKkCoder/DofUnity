@@ -99,6 +99,7 @@ namespace Dnf.Play
             }
             return progress.WeaponPath ?? (profile != null ? profile.StarterWeapon : DemoHero.StarterWeapon);
         }
+
         /// <summary>
         /// 探针用(宿主的 -dnfbagat):按装备列表的编号从小到大找一件这个进度的职业与等级穿得上、画面上也穿得出来的武器(不是现在穿着或起手的那件),
         /// 放进背包;最多看 <paramref name="maxScan"/> 件。放进去了返回 true;找不到或背包放不下返回 false。

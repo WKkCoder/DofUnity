@@ -41,6 +41,15 @@ internal sealed class GunnerShapedFixture : IDisposable
 
     public const string DungeonPath = "dungeon/gtest/gtest.dgn";
 
+    /// <summary>
+    /// 带迷宫的合成副本定义(2 × 1 的迷宫,起点 (0, 0),首领格 (1, 0)),登记在 dungeon/dungeon.lst 的 <see cref="MultiDungeonId"/> 号上,房间地图用 [dungeon] 指向它:
+    /// 联网副本房间的生产路径会先试"多房间"(迷宫对得上、起始房间由多房间工厂造),合成数据里没有出口物件的美术,起始房间造出来没有出口、退回单房间——
+    /// 但多房间工厂那一条路(包括"按档案造房间")确实走过,日志里有 <c>align status=NoExitGate</c> 为证。
+    /// </summary>
+    public const string MultiDungeonPath = "dungeon/gtest/multi.dgn";
+
+    public const int MultiDungeonId = 7;
+
     public const int MapMonsterX = 360;
 
     public const int MapMonsterY = 60;
@@ -234,6 +243,8 @@ internal sealed class GunnerShapedFixture : IDisposable
             // 单间房地图:五块全可走的瓦片、出生区中心 (330, 60)、地图自己的一只怪物 (360, 60)
             (RoomMapPath, NewScript()
                 .Tag("[type]").Str("[normal]")
+                .Tag("[greed]").Str("BB")
+                .Tag("[dungeon]").Int(MultiDungeonId)
                 .Tag("[tile]").Str("tile/t0.til", "tile/t0.til", "tile/t0.til", "tile/t0.til", "tile/t0.til")
                 .Tag("[dungeon start area]").Int(300, MapMonsterY - 20, 60, 40)
                 .Tag("[monster]").Int(MonsterCode, 0, 0, MapMonsterX, MapMonsterY, 0, 1, 0).Str("[fixed]", "[normal]")
@@ -241,7 +252,10 @@ internal sealed class GunnerShapedFixture : IDisposable
             (RoomMapDir + "tile/t0.til", NewScript().Tag("[pass type]").Int(new int[14 * 6]).Build()),
 
             // 副本目录与地图目录:副本目录里没有 DungeonPath 这个副本(房间候选改按地图目录与副本同名的老约定找),地图目录登记这间房
-            ("dungeon/dungeon.lst", NewScript().Int(99).Str("Other/Other.dgn").Build()),
+            ("dungeon/dungeon.lst", NewScript().Int(99).Str("Other/Other.dgn").Int(MultiDungeonId).Str("gtest/multi.dgn").Build()),
+            (MultiDungeonPath, NewScript()
+                .Tag("[maze info]").Tag("[size]").Int(2, 1).Tag("[greed]").Str("BBEE").Tag("[start map]").Int(0, 0).Tag("[boss map]").Int(1, 0).Tag("[/maze info]")
+                .Build()),
             ("map/map.lst", NewScript().Int(RoomMapId).Str("gtest/room.map").Build()),
         };
         if (demoWeaponPath != null)

@@ -55,15 +55,18 @@ public sealed class OnlineJobCombatLoopbackTests
         public OnlineSettlementController SettlementController { get; private set; }
 
         private readonly bool _switchOn;
+        private readonly string _dungeonPath;
         private readonly object _lock = new object();
         private bool _gameStarted;
 
         /// <param name="scenario">假服剧本(角色表里的职业号在这里设)。</param>
         /// <param name="roomData">房间、角色脚本与外观的合成数据(建房的 <c>assets</c>)。</param>
         /// <param name="switchOn">宿主的 <c>-dnfjobcombat</c> 开没开。</param>
-        public JobHarness(FakeChannelScenario scenario, GunnerShapedFixture roomData, bool switchOn)
+        /// <param name="dungeonPath">副本定义路径:默认是没有迷宫的那个(只走单房间),<see cref="GunnerShapedFixture.MultiDungeonPath"/> 带迷宫(先试多房间工厂)。</param>
+        public JobHarness(FakeChannelScenario scenario, GunnerShapedFixture roomData, bool switchOn, string dungeonPath = null)
         {
             _switchOn = switchOn;
+            _dungeonPath = dungeonPath ?? GunnerShapedFixture.DungeonPath;
             RoomData = roomData;
             Stack = new LoopbackOnlineStack(scenario);
             ProgressFixture = new HostedGatedRoomFixture();
@@ -161,7 +164,7 @@ public sealed class OnlineJobCombatLoopbackTests
             // 副本定义路径指向合成数据里"不存在的副本定义":房间候选靠地图目录与副本同名的约定找到(见 GunnerShapedFixture.DungeonPath)
             var entries = new[]
             {
-                new DungeonEntry(GunnerShapedFixture.DungeonPath, "SYN901", new DungeonCard(DungeonAId, 100, 100, 0, null, 0, 1)),
+                new DungeonEntry(_dungeonPath, "SYN901", new DungeonCard(DungeonAId, 100, 100, 0, null, 0, 1)),
             };
             Flow = new GameFlow(returnWorld, (p, _) => throw new InvalidOperationException("offline factory forbidden"), entries);
             Flow.EnterTown("boot");
@@ -363,6 +366,72 @@ public sealed class OnlineJobCombatLoopbackTests
 
         // 新路径没有退回老路径(退回时建房函数会写 profile=off)
         Assert.DoesNotContain(h.SnapshotLogs(), l => l.Contains("profile=off", StringComparison.Ordinal));
+    }
+
+    // ------------------------------------------------------------------ 带迷宫的副本:多房间工厂先造起始房间(按档案),没有出口物件,退回单房间(再按档案造一次)
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void Switch_on_with_a_gunner_character_builds_the_multi_room_start_room_from_the_job_profile_too(int job)
+    {
+        using GunnerShapedFixture data = RoomDataFor(job);
+        using var h = new JobHarness(ScenarioWithJob(job), data, switchOn: true, GunnerShapedFixture.MultiDungeonPath);
+
+        h.RunUntilFinished();
+
+        // 多房间工厂接得上迷宫、按档案造出了起始房间;合成数据里没有出口物件的美术,所以起始房间没有出口、退回单房间。
+        // 若多房间工厂没把职业号带过去,起始房间会走老路径、在枪手数据里造不出来,日志会是 status=RoomBuild 而不是 NoExitGate
+        string[] logs = h.SnapshotLogs();
+        Assert.Contains("DNF_NET stage=room align status=Aligned mazes=1 plan=Step exit=Right", logs);
+        Assert.Contains("DNF_NET stage=room align status=NoExitGate exit=Right fallback=single", logs);
+        Assert.DoesNotContain(logs, l => l.Contains("status=RoomBuild", StringComparison.Ordinal));
+
+        // 单房间那一间也是按档案造的
+        Assert.Equal(new[] { job }, h.CombatJobs);
+        RoomCombatSession session = Assert.Single(h.Sessions);
+        Assert.Equal(job, session.CombatJob);
+        Assert.Equal(job, session.Character.Job);
+        Assert.Equal(2, session.Hero.AttackCount);
+        Assert.Null(HeroLook.WeaponPathOf(session.Hero.Outfit));
+        Assert.Equal(2, session.Kills);
+        Assert.DoesNotContain(logs, l => l.Contains("profile=off", StringComparison.Ordinal));
+
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
+    }
+
+    // ------------------------------------------------------------------ 读不出基础外观:退回老路径并留一行日志
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 2)]
+    public void Switch_on_with_a_gunner_whose_base_outfit_cannot_be_read_falls_back_to_the_old_path_and_says_so(bool multiRoomDungeon, int expectedNotes)
+    {
+        // 开关开着、联网主角是枪手,但合成数据里只有老路径要的那套(没有这个职业的基础外观):建房函数不会让进副本失败,
+        // 每试一次按档案造房间就写一行 profile=off(单房间路径一次;带迷宫的副本多房间工厂先试一次、退回单房间时再试一次),然后用以前的路径造
+        using GunnerShapedFixture data = DefaultRoomData();
+        using var h = new JobHarness(
+            ScenarioWithJob(JobCombatProfile.GunnerJob), data, switchOn: true, multiRoomDungeon ? GunnerShapedFixture.MultiDungeonPath : null);
+
+        h.RunUntilFinished();
+
+        string[] logs = h.SnapshotLogs();
+        string[] notes = logs.Where(l => l.Contains(" event=jobcombat", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(expectedNotes, notes.Length);
+        Assert.All(notes, l => Assert.Equal("DNF_ONLINE stage=dungeon event=jobcombat job=2 profile=off reason=base_unavailable", l));
+
+        // 选出来的职业号还是 2(这是宿主的决定),房间会话却是老路径的样子
+        Assert.Equal(new[] { JobCombatProfile.GunnerJob }, h.CombatJobs);
+        RoomCombatSession session = Assert.Single(h.Sessions);
+        Assert.Equal(JobCombatGate.None, session.CombatJob);
+        Assert.Null(session.Hero.HoldFramePolicy);
+        Assert.True(HeroLook.SameEquipPath(
+            DemoHero.SwordmanEquipRoot + "/" + DemoHero.StarterWeapon, HeroLook.WeaponPathOf(session.Hero.Outfit)));
+        Assert.Equal(2, session.Kills);
+
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
     }
 
     // ------------------------------------------------------------------ 老路径:没开开关、或职业不是枪手系
