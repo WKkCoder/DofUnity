@@ -67,6 +67,7 @@ namespace Dnf.Client
         private OnlineDungeonRoomBuildResult BuildOnlineDungeonRoom(OnlineDungeonRoomBuildContext context)
         {
             HeroProgress progress = HeroProgressForRun();
+            int combatJob = JobCombatForRun();   // G-1:-dnfjobcombat 开着且联网主角是枪手系才是职业号,否则 None(原样走鬼剑士路径)
             OnlineDungeonRoomBuildResult result = OnlineDungeonRoomBuilder.Build(
                 context,
                 _assets,
@@ -74,11 +75,13 @@ namespace Dnf.Client
                 _seed,
                 !_noDamage,
                 DungeonSession.SettlementDelayMs,
-                line => Debug.Log(line));
+                line => Debug.Log(line),
+                combatJob);
+            _onlineJobCombatOn = NoteOnlineJobCombat(result, combatJob);
             if (result.Succeeded)
             {
                 _heroInput = true;
-                if (_onlineTown?.Profile != null && !_onlineTown.Profile.CombatSupported)
+                if (!_onlineJobCombatOn && _onlineTown?.Profile != null && !_onlineTown.Profile.CombatSupported)
                 {
                     Debug.Log(OnlineTownLog.CombatFallback(_onlineTown.Profile));   // 非鬼剑士进副本:战斗仍按鬼剑士(界面左上角也有同一句提示)
                 }
@@ -112,7 +115,8 @@ namespace Dnf.Client
                 (long)_clockMs,
                 _flow.Stage == GameStage.Town);
             // 非鬼剑士在副本里仍按鬼剑士战斗:副本阶段左上角常驻一条"战斗暂按鬼剑士"(鬼剑士与没有档案时没有这条,下面原样返回)
-            List<SceneSprite> combat = _flow.Stage == GameStage.Dungeon
+            // G-1:这一局确实按职业档案造出来了(-dnfjobcombat 开着的联网枪手系)时战斗不再是鬼剑士的,也没有这条提示
+            List<SceneSprite> combat = _flow.Stage == GameStage.Dungeon && !_onlineJobCombatOn
                 ? OnlineCombatNotice.Build(_menuArt, _onlineTown?.Profile, (long)_clockMs)
                 : null;
             if (combat == null)

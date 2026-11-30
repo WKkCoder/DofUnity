@@ -62,6 +62,7 @@ namespace Dnf.Client
     /// 命令行:-dnfdir &lt;目录&gt; -dnfmap &lt;PVF 内地图路径&gt; [-dnfshot &lt;输出.png&gt; [-dnftime &lt;毫秒&gt;]] [-dnfquitafter &lt;秒&gt;]
     ///         [-dnfnohero] [-dnfhero x,y,left|right,rest|move,毫秒[,镜头x]] [-dnfautowalk 秒:动作,…]
     ///         [-dnfmonsters | -dnfnomonsters] [-dnfnodamage] [-dnfplayat &lt;秒&gt;] [-dnfnosound | -dnfsound]
+    ///         [-dnfjobcombat](G-1,默认关:联网的神枪手/女枪手进副本按自己职业的角色脚本与近战普攻战斗;关着或职业不是枪手系时与以前一字不变,见 TownDemo.JobCombat.cs)
     ///         [-dnfdungeon &lt;副本定义路径&gt; [-dnfbot | -dnfexplore] [-dnfsmash] [-dnfseed &lt;整数&gt;] [-dnfrandomlayout] [-dnfafterclear &lt;秒&gt;] [-dnfdifficulty 0..4]]
     ///         [-dnfflow … -dnfraisedifficulty](M33:副本难度;流程自动机在选择界面把难度调到当前能选的最高一档)
     /// 带 -dnfshot 时只离屏渲染一帧写成 PNG 就退出(用来和 CPU 合成器逐字节对照,见 tools/unity-build-town.sh);
@@ -364,6 +365,9 @@ namespace Dnf.Client
                         break;
                     case "-dnfnodamage":
                         _noDamage = true;
+                        break;
+                    case "-dnfjobcombat":
+                        _jobCombat = true;   // G-1:联网枪手系主角进副本按自己职业的档案战斗(默认关;是否真的生效由 JobCombatForRun 按联网职业定)
                         break;
                     case "-dnfscale":
                         if (value != null && ScreenFit.TryParseMode(value, out ScreenFitMode fitMode)) { _fitMode = fitMode; i++; }
