@@ -308,6 +308,19 @@ public class ItemRejectedFramesTests
     }
 
     [Fact]
+    public void Space_packet_with_only_the_space_byte_still_carries_the_space()
+    {
+        // 载荷恰好 1 个字节是"空间号读得出来"的最短载荷:宠物栏的个数读不出来,游标在 1,空间号 7 照样记下
+        AssertRejected(OnlyReject(Parse(Noti(SpaceId, new byte[] { 7 }))), PacketClass.Noti, 13, 1, ItemFrameRejectReason.Malformed, space: 7, offset: 1);
+    }
+
+    [Fact]
+    public void Update_packet_with_only_the_space_byte_still_carries_the_space()
+    {
+        AssertRejected(OnlyReject(Parse(Noti(UpdateId, new byte[] { 3 }))), PacketClass.Noti, 14, 1, ItemFrameRejectReason.Malformed, space: 3, offset: 1);
+    }
+
+    [Fact]
     public void Direct_frame_payload_length_includes_the_tail_and_padding_the_parser_saw()
     {
         // 直连帧:正文 3 字节 + 4 字节包尾,按包号 13 的块长 16(13 % 14 = 13,块长表第 13 项为 16)补零:(3 + 4) 向上取整到 16 = 16

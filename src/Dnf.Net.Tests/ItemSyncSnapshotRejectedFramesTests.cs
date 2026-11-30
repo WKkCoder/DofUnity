@@ -102,6 +102,12 @@ public class ItemSyncSnapshotRejectedFramesTests
         ICollection<ItemRejectedFrame> asCollection = Assert.IsAssignableFrom<ICollection<ItemRejectedFrame>>(s.RejectedFrames);
         Assert.True(asCollection.IsReadOnly);
         Assert.Throws<NotSupportedException>(() => asCollection.Add(Frame(13)));
+
+        // 数组本身也是 IsReadOnly、也不许 Add,但数组允许按下标覆盖;只读壳不允许,也不是能强转回去的数组
+        Assert.IsNotType<ItemRejectedFrame[]>(s.RejectedFrames);
+        IList<ItemRejectedFrame> asList = Assert.IsAssignableFrom<IList<ItemRejectedFrame>>(s.RejectedFrames);
+        Assert.Throws<NotSupportedException>(() => asList[0] = Frame(13));
+        Assert.Equal(53, s.RejectedFrames[0].PacketId);
     }
 
     [Fact]
