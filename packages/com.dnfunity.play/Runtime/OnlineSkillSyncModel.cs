@@ -49,7 +49,7 @@ namespace Dnf.Play
         /// <summary>技能栏主行的格数(服务端槽 0 到 5,键 A S D F G H)。</summary>
         public const int QuickCellCount = 6;
 
-        /// <summary>扩展行的格数(服务端槽 198 到 203,键 Q W E R T Y)。城镇底栏的扩展行画它(I-5),副本底栏不画。</summary>
+        /// <summary>扩展行的格数(服务端槽 198 到 203,键 Q W E R T Y)。城镇底栏(I-5)与联网主角的副本底栏(I-6;有同职业的技能视图或是联网鬼剑士时)的扩展行都画它;扩展行只是显示,没有键位。</summary>
         public const int ExtensionCellCount = 6;
 
         private static readonly OnlineSkillRow[] NoRows = new OnlineSkillRow[0];

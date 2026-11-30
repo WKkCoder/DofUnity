@@ -1805,7 +1805,7 @@ namespace Dnf.Play
         /// 它只影响音效声道键与随机种子,击杀观察者(<see cref="RoomKillWatcher"/>)本来就不交召唤怪。
         /// <paramref name="combatJob"/>(G-1,联网枪手进副本用)缺省是 <see cref="JobCombatGate.None"/>:走原来的鬼剑士路径,一字不变。给了职业号(要有战斗档案,
         /// <see cref="JobCombatProfile.For"/>,没有就抛 <see cref="ArgumentOutOfRangeException"/>)就按这个职业的角色脚本(<c>GetCharacter(职业)</c>)读攻击信息,
-        /// 快捷槽按它的初始技能表排(<c>HeroSkills.Create(data, chr, 职业)</c>,不用鬼剑士的技能簿),语音换成档案里的表(缺项静音),没穿武器时不换鬼剑士的演示武器。
+        /// 快捷槽按它的初始技能表排(<c>HeroSkills.Create(data, chr, 职业)</c>,不用鬼剑士的技能簿;但 <paramref name="progress"/> 带着同职业的服务端技能视图时改按视图簿排并多画扩展行,I-6,见 <see cref="DungeonSkillBar"/>),语音换成档案里的表(缺项静音),没穿武器时不换鬼剑士的演示武器。
         /// 房间里的主角要由调用方按同一个档案造(角色脚本、外观、定住帧策略,见 <see cref="DemoCombat.CreateJobSession"/>)。生命魔法与攻击面板仍来自 <paramref name="progress"/>。
         /// </summary>
         public static RoomCombatSession Create(DnfAssets assets, RoomSession room, int seed = 1, bool heroVitals = true, HeroProgress progress = null,

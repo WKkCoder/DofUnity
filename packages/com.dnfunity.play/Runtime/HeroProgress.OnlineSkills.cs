@@ -50,7 +50,7 @@ namespace Dnf.Play
         /// <summary>
         /// 最近一次 <see cref="ApplyOnlineSkills"/> 真的落下数据时,服务端扩展技能栏(槽 198..203)六格各放的技能号(0 为空格;原样存,不筛技能号认不认得);
         /// 没落过为 null。鬼剑士(技能落在主技能簿)与其它职业(技能落在 <see cref="OnlineSkillView"/>,它的 <see cref="OnlineSkillView.ExtensionCells"/> 是同一份)都存。
-        /// 只给城镇底栏的扩展行用(I-5),不参与副本战斗,也不写进 <see cref="HeroSave"/>。
+        /// 只给底栏的扩展行用(城镇 I-5、联网副本 I-6),扩展行不绑键、不参与战斗,也不写进 <see cref="HeroSave"/>。
         /// </summary>
         public IReadOnlyList<int> OnlineExtensionCells { get; private set; }
 
