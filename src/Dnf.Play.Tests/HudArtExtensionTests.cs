@@ -116,6 +116,25 @@ public class HudArtExtensionTests
     }
 
     [Fact]
+    public void ThePackKeysAndFrameNumbersAreTheOnesReadFromTheRealPack()
+    {
+        // 其它测试都用 HudArt 的常量搭假图包:常量写错了它们会跟着错。这里全用字面量搭,钉死读真实图包得到的结构——
+        // 背景是 sprite/interface/exskillquickslot.img 的帧 0(唯一一帧);字母在 sprite/interface/keyshortcut.img,帧号 = 虚拟键码 − 10。
+        HudArtTests.FakeSprites f = HudArtTests.Hud();
+        f.Frames[("sprite/interface/exskillquickslot.img", 0)] = HudArtTests.Coded(28, 28, 70);
+        foreach ((int frame, char letter, int width, int offsetX) in new[] { (71, 'Q', 6, 22), (77, 'W', 7, 21), (59, 'E', 6, 22), (72, 'R', 6, 22), (74, 'T', 7, 21), (79, 'Y', 7, 21) })
+        {
+            f.Frames[("sprite/interface/keyshortcut.img", frame)] = HudArtTests.Coded(width, 7, (byte)letter, offsetX, 21);
+        }
+        List<SceneSprite> list = Build(HudArt.TryCreate(f)!, new List<HudSkillState>());
+
+        List<SceneSprite> backdrops = Of(list, "hud-ext-slot");
+        Assert.Equal(6, backdrops.Count);
+        Assert.All(backdrops, s => Assert.Equal(70, s.Frame.Rgba[2]));                   // 取到的是图包里的那一帧(缺图时的替身没有这个标记色)
+        Assert.Equal("QWERTY", new string(Of(list, "hud-ext-key").Select(s => (char)s.Frame.Rgba[2]).ToArray()));
+    }
+
+    [Fact]
     public void ThreeStatesStillDrawAllSixBackdropsAndAllSixLettersButOnlyThreeIcons()
     {
         HudArt hud = HudArt.TryCreate(Sprites())!;

@@ -1,3 +1,5 @@
+using Dnf.Game;
+
 namespace Dnf.Play.Tests;
 
 /// <summary>
@@ -126,6 +128,71 @@ public class HeroProgressExtensionCellsTests
             // 换一份扩展行不同的数据:整行换掉
             hero.ApplyOnlineSkills(OnlineSkillWorld.Sync(2, 0, new[] { R(a, 1, 0) }, new[] { a, 0, 0, 0, 0, 0 }, new[] { 0, 0, 0, 0, 0, a }));
             Assert.Equal(new[] { 0, 0, 0, 0, 0, a }, hero.OnlineExtensionCells.ToArray());
+        }
+    }
+
+    /// <summary>城镇底栏拿来认扩展行技能号的簿子:有视图取视图的,没有视图时鬼剑士取主簿、退回的非鬼剑士没有(与 <c>TownHud.ExtensionStates</c> 同一条规则)。</summary>
+    private static SkillBook RecognisingBook(HeroProgress hero) =>
+        hero.OnlineSkillView != null ? hero.OnlineSkillView.Skills : hero.IsJobFallback ? null : hero.Skills;
+
+    [Fact]
+    public void WheneverCellsAreStoredTheBookToRecogniseThemAgainstExists()
+    {
+        // TownHud.ExtensionStates 里"没有簿子就不画"的防御分支,靠的就是这一条:存了六格,就一定有认它们的簿子(没有任何一条路径能走到"有格没簿子")
+        GameData data = OnlineSkillWorld.Data();
+        foreach (int job in new[] { OnlineSkillWorld.SlayerJob, OnlineSkillWorld.GunnerJob })
+        {
+            int a = job == OnlineSkillWorld.SlayerJob ? 201 : 231;
+            OnlineSkillSyncData applied = OnlineSkillWorld.Sync(1, 0, new[] { R(a, 1, 0) }, new[] { a, 0, 0, 0, 0, 0 }, new[] { 0, a, 0, 0, 0, 0 });
+            GameData withoutList = job == OnlineSkillWorld.SlayerJob ? OnlineSkillWorld.Data(slayerSkills: false) : OnlineSkillWorld.Data(gunnerSkills: false);
+            foreach (HeroProgress hero in new[] { OnlineSkillWorld.Hero(job, data), OnlineSkillWorld.Hero(job, withoutList) })
+            {
+                Assert.Null(hero.OnlineExtensionCells);
+                foreach (OnlineSkillSyncData step in new[]
+                         {
+                             OnlineSkillSyncData.NotReceived, OnlineSkillSyncData.ParseFailed, applied, OnlineSkillSyncData.NotReceived, applied,
+                             OnlineSkillWorld.Sync(1, 0, new[] { R(a, 2, 0) }, new[] { a, 0, 0, 0, 0, 0 }),
+                         })
+                {
+                    hero.ApplyOnlineSkills(step);
+                    if (hero.OnlineExtensionCells != null)
+                    {
+                        Assert.NotNull(RecognisingBook(hero));
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void ANewCellsListAlwaysComesWithANewBookOrANewVersion()
+    {
+        // TownHud 的重排缓存键是"簿子引用 + 变化次数 + 六格引用":六格引用那一项永远与前两项之一同时变,所以单独拿掉它不会漏掉任何一次刷新
+        foreach (int job in new[] { OnlineSkillWorld.SlayerJob, OnlineSkillWorld.GunnerJob })
+        {
+            int a = job == OnlineSkillWorld.SlayerJob ? 201 : 231;
+            HeroProgress hero = OnlineSkillWorld.Hero(job);
+            OnlineSkillSyncData first = OnlineSkillWorld.Sync(1, 0, new[] { R(a, 1, 0) }, new[] { a, 0, 0, 0, 0, 0 }, new[] { a, 0, 0, 0, 0, 0 });
+            OnlineSkillSyncData second = OnlineSkillWorld.Sync(1, 0, new[] { R(a, 1, 0) }, new[] { a, 0, 0, 0, 0, 0 }, new[] { 0, a, 0, 0, 0, 0 });
+            hero.ApplyOnlineSkills(first);
+
+            foreach (OnlineSkillSyncData next in new[] { second, first, first, second })
+            {
+                IReadOnlyList<int> cells = hero.OnlineExtensionCells;
+                SkillBook book = RecognisingBook(hero);
+                int version = book.Version;
+
+                hero.ApplyOnlineSkills(next);
+
+                if (!ReferenceEquals(cells, hero.OnlineExtensionCells))
+                {
+                    Assert.True(!ReferenceEquals(book, RecognisingBook(hero)) || version != RecognisingBook(hero).Version);
+                }
+                else
+                {
+                    Assert.Same(next.ExtensionCells, cells);                          // 六格引用没变的,只可能是同一份数据对象
+                }
+            }
         }
     }
 

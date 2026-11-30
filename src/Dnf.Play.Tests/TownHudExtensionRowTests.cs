@@ -172,6 +172,7 @@ public class TownHudExtensionRowTests
                 HeroProgress hero = OnlineSkillWorld.Hero(job, data);
                 hero.ApplyOnlineSkills(none);
                 Assert.DoesNotContain(Build(town, hero), IsExtension);
+                Assert.Equal(0, town.ExtensionRebuildCount);                              // 没有扩展行数据就什么也不排(主簿在,也不拿它去排)
             }
         }
 
@@ -186,6 +187,8 @@ public class TownHudExtensionRowTests
         // 离线主角:没有扩展行数据
         (TownHud townOffline, _) = Hud(data);
         Assert.DoesNotContain(Build(townOffline, ExpTests.Progress(10)), IsExtension);
+        Assert.Equal(0, townOffline.ExtensionRebuildCount);
+        Assert.Equal(0, townNoList.ExtensionRebuildCount);
     }
 
     [Fact]
