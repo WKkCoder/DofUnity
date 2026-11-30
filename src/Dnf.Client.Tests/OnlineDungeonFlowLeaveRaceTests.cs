@@ -211,4 +211,59 @@ public sealed class OnlineDungeonFlowLeaveRaceTests
             stall.Release();
         }
     }
+
+    // ---------- 服务端先踢人,放弃请求排在了战斗跑器终局判断之前 ----------
+
+    [Fact]
+    public void A_player_give_up_queued_just_after_the_server_sent_the_player_home_counts_as_confirmed_and_sends_no_1_45()
+    {
+        // 保护:战斗里读到了完整回城串(服务端先把玩家踢回城镇,战斗跑器随后以 ServerReturned 收场),而玩家的放弃请求恰好排在跑器终局判断之前
+        // (跑器卡在一条击杀命令的发送里,此时回城串已经读完、放弃检查已经过了):请求从没被发出去。控制器把 ServerReturned 当作确认——
+        // 服务端已经放了人,不补发 1/45(补发了服务端也不会回,白等一个窗口再报"离开未确认"),直接按放弃落点,"离开"行原因 ServerReturned、confirmed=true。
+        // 排顺序的办法(战斗跑器一圈只读一帧,回城串是两帧):先放第一帧(0/23)让跑器自己读走;再装上收帧闸门,
+        // 等跑器停在闸门上(它这一圈的发送与终局判断都已经过了、第二帧还没读);此时把击杀排进队列、放第二帧(0/24)、放行——
+        // 跑器读完回城串(判定"服务端先踢人"),下一圈的第二步发出击杀并卡住,放弃请求只能排在卡住之后。
+        int unconfirmed = 0;
+        using var rig = new Rig(o =>
+        {
+            o.CombatOptions = FightOptions(stopOnServerReturn: true);
+            o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed);
+        });
+        var stall = new KillStall();
+        ServeRoomDungeon(rig, onCommand: stall.OnCommand);
+        EnterDungeon(rig);
+        OnlineDungeonCombatRunner runner = rig.LastContext.CombatRunner;
+        ScriptedNetSession net = rig.Port.CurrentNet;
+        CombatKit.ServerFrame[] returnString = ReturnStringFrames();
+        try
+        {
+            int passthroughBefore = runner.Machine.PassthroughCount;
+            net.Enqueue(returnString[0]);
+            Assert.True(SpinWait.SpinUntil(() => runner.Machine.PassthroughCount > passthroughBefore, TimeSpan.FromSeconds(10)), "战斗跑器没有读走回城串的第一帧");
+
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            net.ReceiveGate = gate;
+            Assert.True(net.WaitForReceiveGate(10000), "战斗跑器没有停在收帧闸门上");
+            Assert.True(runner.PostKill(0, 0));
+            net.Enqueue(returnString[1]);
+            gate.SetResult(true);
+
+            Assert.True(stall.WaitUntilStalled(), "战斗跑器没有卡在击杀命令的发送里");
+            rig.Ctrl.RequestGiveUpDungeon();
+            Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+
+            stall.Release();
+            rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+            Assert.Equal(0, GiveUpCommands(rig));
+            Assert.Contains(P + "event=leave reason=ServerReturned reported=0 dropped=0 rooms=1 confirmed=true belief=in", rig.Logs());
+            Assert.Equal(0, unconfirmed);
+            Assert.Equal(0, rig.Disconnects);
+            Assert.Equal(1, rig.Flow.GiveUps);
+        }
+        finally
+        {
+            stall.Release();
+        }
+    }
 }
