@@ -181,6 +181,21 @@ namespace Dnf.Render
             return true;
         }
 
+        /// <summary>
+        /// 这张 IMG 一共有几帧(只看帧表,不解码像素、不进精灵缓存);IMG 不存在或是旧版 IMG 返回 -1。名字不区分大小写。
+        /// 第 f 帧存在,当且仅当 0 ≤ f &lt; 返回值——与 <see cref="TryGetFrame"/> 对"IMG 不存在、是旧版 IMG、帧号越界"的判断一致(链接帧只看它自己在不在)。
+        /// 副本换装的"动作覆盖"检查(Play 层)要对一件装备的每个图层问"够不够每个动作用到的帧",不能为了问而把像素都解出来。
+        /// </summary>
+        public int FrameCountOf(string imageName)
+        {
+            if (imageName == null)
+            {
+                return -1;
+            }
+            ImgFile img = GetImg(imageName.ToLowerInvariant());
+            return img == null ? -1 : img.FrameCount;
+        }
+
         private ImgFile GetImg(string lowerName)
         {
             if (_imgs.TryGetValue(lowerName, out ImgFile img))
