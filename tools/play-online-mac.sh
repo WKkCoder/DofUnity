@@ -14,6 +14,7 @@
 #   tools/play-online-mac.sh --shots-auto    在 --shots 之外,每出现新阶段约 0.5 秒后自动截一张(一次运行最多 300 张,其中自动的最多 100 张)
 #   tools/play-online-mac.sh --no-serverui   选服务器与选频道改用占位自动通过
 #   tools/play-online-mac.sh --hud           打开游戏内左上角的调试文字(主角坐标、战斗与音频计数、键位提示;联网下默认关闭,窗口里按 F1 随时开关)
+#   tools/play-online-mac.sh --no-jobcombat  关掉『联网神枪手/女枪手进副本按自己的职业档案打近战普攻』(默认开,给播放器传 -dnfjobcombat;其它职业不受影响;没有射击,手感是占位;关掉就回到按鬼剑士打)
 #   tools/play-online-mac.sh --app <路径>    用另一份 .app(例如拷出来的快照,重新构建时不会覆盖它)
 #   tools/play-online-mac.sh --log <文件>    日志文件(默认 out/playtest/ 下按时间命名)
 #   tools/play-online-mac.sh --netroot <目录> --netport <端口> --dirport <端口>
@@ -37,6 +38,7 @@ fullscreen=0
 serverui=1
 charwrite=0
 hud=0
+jobcombat=1
 follow=0
 dry=0
 force=0
@@ -56,13 +58,14 @@ while [ $# -gt 0 ]; do
     --no-serverui) serverui=0; shift ;;
     --charwrite) charwrite=1; shift ;;
     --hud) hud=1; shift ;;
+    --no-jobcombat) jobcombat=0; shift ;;
     --shots) [ "$shots" -ge 1 ] || shots=1; shift ;;
     --shots-auto) shots=2; shift ;;
     --follow) follow=1; shift ;;
     --dry-run) dry=1; shift ;;
     --force) force=1; shift ;;
     --) shift; passthru=("$@"); break ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "不认识的参数: $1(--help 看用法)" >&2; exit 2 ;;
   esac
 done
@@ -151,6 +154,9 @@ fi
 if [ "$hud" -eq 1 ]; then
   args+=(-dnfhud)
 fi
+if [ "$jobcombat" -eq 1 ]; then
+  args+=(-dnfjobcombat)
+fi
 if [ "$fullscreen" -ne 1 ]; then
   args+=(-screen-fullscreen 0 -screen-width "$win_w" -screen-height "$win_h")
 fi
@@ -171,14 +177,14 @@ else
 fi
 echo "== 联网手动试玩 =="
 echo "  目标: ${target}"
-echo "  窗口: $([ "$fullscreen" -eq 1 ] && echo 工程默认 || echo "${win_w}x${win_h}") | 选服务器与选频道: $([ "$serverui" -eq 1 ] && echo 真界面 || echo 占位自动通过) | 创建/删除角色: $([ "$charwrite" -eq 1 ] && echo 开放 || echo 关闭)"
+echo "  窗口: $([ "$fullscreen" -eq 1 ] && echo 工程默认 || echo "${win_w}x${win_h}") | 选服务器与选频道: $([ "$serverui" -eq 1 ] && echo 真界面 || echo 占位自动通过) | 创建/删除角色: $([ "$charwrite" -eq 1 ] && echo 开放 || echo 关闭) | 神枪手副本按自己的职业档案: $([ "$jobcombat" -eq 1 ] && echo 开 || echo 关)"
 echo "  日志: ${log}"
 if [ "$shots" -ge 1 ]; then
   echo "  截图: ${shotdir}/(游戏里按 F10 或 Ctrl+Shift+O 截图$([ "$shots" -ge 2 ] && echo ';新阶段出现约 0.5 秒后自动截一张'))"
 fi
 
 if [ "$dry" -eq 1 ]; then
-  echo "  命令形状: <播放器> -logFile <日志> -dnfdir <数据目录> -dnfonline$([ "$serverui" -eq 1 ] && echo ' -dnfserverui') -dnfnetroot <配置根>$([ -n "$netport" ] && echo ' -dnfnetport <端口>')$([ -n "$dirport" ] && echo ' -dnfdirport <端口>')$([ "$charwrite" -eq 1 ] && echo ' -dnfallowcharwrite')$([ "$hud" -eq 1 ] && echo ' -dnfhud')$([ "$fullscreen" -ne 1 ] && echo " -screen-fullscreen 0 -screen-width ${win_w} -screen-height ${win_h}")$([ "$shots" -ge 1 ] && echo ' -dnfshotdir <截图目录>')$([ "$shots" -ge 2 ] && echo ' -dnfshotauto')$([ "${#passthru[@]}" -gt 0 ] && echo ' <透传参数>')"
+  echo "  命令形状: <播放器> -logFile <日志> -dnfdir <数据目录> -dnfonline$([ "$serverui" -eq 1 ] && echo ' -dnfserverui') -dnfnetroot <配置根>$([ -n "$netport" ] && echo ' -dnfnetport <端口>')$([ -n "$dirport" ] && echo ' -dnfdirport <端口>')$([ "$charwrite" -eq 1 ] && echo ' -dnfallowcharwrite')$([ "$hud" -eq 1 ] && echo ' -dnfhud')$([ "$jobcombat" -eq 1 ] && echo ' -dnfjobcombat')$([ "$fullscreen" -ne 1 ] && echo " -screen-fullscreen 0 -screen-width ${win_w} -screen-height ${win_h}")$([ "$shots" -ge 1 ] && echo ' -dnfshotdir <截图目录>')$([ "$shots" -ge 2 ] && echo ' -dnfshotauto')$([ "${#passthru[@]}" -gt 0 ] && echo ' <透传参数>')"
   echo "  (--dry-run:检查通过,没有启动)"
   exit 0
 fi
