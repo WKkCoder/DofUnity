@@ -231,6 +231,32 @@ public class AvatarSessionJobLookTests
     }
 
     [Fact]
+    public void AListChangeThatLeavesThePictureAloneDoesNotReWearTheUnchangedPartsOrRebuildTheOutfit()
+    {
+        using var rig = new Rig();
+        rig.Apply(null, WardrobeFixture.Hat);
+        Assert.True(rig.Session.Sync(rig.Hero));
+        AvatarOutfit hatOnly = rig.Hero.Outfit;
+        AvatarItem hat = rig.Session.Wardrobe.Worn(EquipmentParts.HatAvatar);
+        int version = rig.Session.Wardrobe.Version;
+        Assert.NotNull(hat);
+
+        rig.Apply(null, WardrobeFixture.Hat, WardrobeFixture.CoatNoImage);               // 清单多了一件画不出来的上衣:清单变了,画面没变
+        Assert.False(rig.Session.Sync(rig.Hero));
+        Assert.Same(hatOnly, rig.Hero.Outfit);                                           // 帽子那一格的编号没变:不重读不重穿,衣柜的产出还是同一个对象
+        Assert.Same(hat, rig.Session.Wardrobe.Worn(EquipmentParts.HatAvatar));
+        Assert.Equal(version, rig.Session.Wardrobe.Version);
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 2, 1), rig.Session.LookReport);
+
+        rig.Apply(null, WardrobeFixture.Hat);                                            // 画不出来的那件又去掉:清单又变了,画面还是没变
+        Assert.False(rig.Session.Sync(rig.Hero));
+        Assert.Same(hatOnly, rig.Hero.Outfit);
+        Assert.Same(hat, rig.Session.Wardrobe.Worn(EquipmentParts.HatAvatar));
+        Assert.Equal(version, rig.Session.Wardrobe.Version);
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 1, 1), rig.Session.LookReport);
+    }
+
+    [Fact]
     public void AFashionTakenOffAndLaterPutOnAgainIsWornAgain()
     {
         using var rig = new Rig();

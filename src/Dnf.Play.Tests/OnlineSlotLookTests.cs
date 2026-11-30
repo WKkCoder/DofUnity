@@ -136,6 +136,66 @@ public class OnlineSlotLookTests
     }
 
     [Fact]
+    public void AnEmptySlotAndAnIdBeyondIntAreNeverAskedOfTheCatalogAndNeverWorn()
+    {
+        using var world = new LookWorld();
+        var asked = new List<int>();
+        ItemInfo hat = world.Info(WardrobeFixture.Hat);
+        var look = new OnlineSlotLook(world.Assets, code =>
+        {
+            asked.Add(code);
+            return hat;                                                                  // 问哪个编号都"查得到"一顶帽子(部位 0):谁被放进清单,帽子就会穿到身上
+        });
+        CharacterSlot slot = Online(2,
+            Raw(0, 0),                                                                   // 空槽:编号 0
+            Raw(0, uint.MaxValue),                                                       // 强转成 int 是 -1
+            Raw(0, (uint)int.MaxValue + 1));                                             // 强转成 int 是 int.MinValue
+
+        AvatarOutfit dressed = look.Dress(slot, world.BareBase);
+
+        Assert.Empty(asked);                                                             // 这三条根本没去问物品目录
+        Assert.Equal(BareNames, Names(dressed));
+        Assert.DoesNotContain(WardrobeFixture.HatArt.Path, dressed.Layers.Select(l => l.ImagePath));
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 0, 0), look.ReportOf(slot));
+    }
+
+    [Fact]
+    public void TheLargestIdThatFitsAnIntIsStillAskedOfTheCatalog()
+    {
+        using var world = new LookWorld();
+        var asked = new List<int>();
+        ItemInfo hat = world.Info(WardrobeFixture.Hat);
+        var look = new OnlineSlotLook(world.Assets, code =>
+        {
+            asked.Add(code);
+            return hat;
+        });
+        CharacterSlot slot = Online(2, Raw(0, int.MaxValue));
+
+        AvatarOutfit dressed = look.Dress(slot, world.BareBase);
+
+        Assert.Equal(new[] { int.MaxValue }, asked);                                     // 上界是"超过 int 才不问",2147483647 本身照问
+        Assert.Contains(WardrobeFixture.HatArt.Path, dressed.Layers.Select(l => l.ImagePath));
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 1, 1), look.ReportOf(slot));
+    }
+
+    [Fact]
+    public void AStackableWhoseScriptCarriesAWeaponPartIsNotAWeaponOnTheSelectScreenEither()
+    {
+        using var world = new LookWorld();
+        ItemInfo odd = world.Lookup(LookWorld.OddStackableCode);
+        Assert.False(odd.IsEquipment);                                                   // 前提:种类是可叠加物品,部位号却读成了武器
+        Assert.Equal(EquipmentParts.Weapon, odd.Part);
+        var look = new OnlineSlotLook(world.Assets, world.Lookup);
+        CharacterSlot slot = Online(2, Raw(EquipmentParts.Weapon, (uint)LookWorld.OddStackableCode));
+
+        AvatarOutfit dressed = look.Dress(slot, world.Base);
+
+        Assert.Same(world.Base, dressed);                                                // 没当武器去读:底座上的起手武器还在
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 0, 0), look.ReportOf(slot));   // 也没记成"武器画不出来被跳过"
+    }
+
+    [Fact]
     public void WhenNothingCanBeWornTheBaseOutfitComesBackAndTheReportSaysSo()
     {
         using var world = new LookWorld();
