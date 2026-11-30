@@ -259,6 +259,65 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(0, rig.Flow.GiveUps);
     }
 
+    [Fact]
+    public void A_player_give_up_while_the_port_already_says_the_connection_is_gone_ends_as_a_disconnect_and_not_as_a_give_up()
+    {
+        // 保护:玩家放弃时连接已断(端口的断线标志已置,控制器还没轮询到):不发 1/45,按断线收场——"离开"行原因记 Disconnected、confirmed=na,
+        // 再补一行断线失败,通知宿主断线;不记成放弃回城。只有来源是玩家放弃才走这一支(自动中止遇到断线沿用中止原因,见上一条)。
+        using var rig = new Rig();
+        ServeRoomDungeon(rig);
+        EnterDungeon(rig);
+
+        rig.Port.IsDisconnected = true;
+        rig.Ctrl.RequestGiveUpDungeon();
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=Disconnected reported=0 dropped=0 rooms=1 confirmed=na belief=in", rig.Logs());
+        Assert.Contains(P + "event=fail reason=Disconnected step=Session", rig.Logs());
+        Assert.Equal(1, rig.Disconnects);
+        Assert.Equal(0, rig.Flow.GiveUps);
+    }
+
+    [Theory]
+    [InlineData(true, true, 7000)]
+    [InlineData(false, true, 3000)]
+    [InlineData(true, false, 15000)]
+    [InlineData(false, false, 5000)]
+    public void The_leave_plan_takes_its_origin_from_the_trigger_and_its_window_from_the_options_or_the_defaults(bool playerGivesUp, bool configured, int expectedWindowMs)
+    {
+        // 保护:控制器交给离开计划的"来源"与"两个窗口"。玩家放弃 → 来源 UserGiveUp、窗口取战斗选项里的放弃上限(没配时缺省 15 秒);
+        // 房间中止 → 来源 AutoAbort、窗口取流程选项里注入的短窗口(没配时缺省 5 秒)。
+        // 窗口只有等到点才看得出来,缺省值要等 5 秒与 15 秒,所以直接读控制器此刻算出的计划(LeavePlan 观察口);
+        // 配置值取 7 秒与 3 秒,与两个缺省值都不同,四个组合各占一行:来源取错、窗口取错或传反、缺省值取错,都会红。
+        using var rig = new Rig(o =>
+        {
+            o.CombatOptions = configured ? FightOptions(giveUpTimeoutMs: 7000) : null;
+            o.LeaveShortWindow = configured ? TimeSpan.FromMilliseconds(3000) : (TimeSpan?)null;
+        });
+        ServeRoomDungeon(rig);
+        EnterDungeon(rig);
+        HostedRoomRun run = Assert.IsType<HostedRoomRun>(rig.Flow.Run);
+
+        if (playerGivesUp)
+        {
+            rig.Ctrl.RequestGiveUpDungeon();
+        }
+        else
+        {
+            run.Abort(HostedAbort.MoveTimeout);
+            rig.Poll();
+        }
+
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+        DungeonLeavePlan plan = rig.Ctrl.LeavePlan;
+        Assert.Equal(playerGivesUp ? DungeonLeaveOrigin.UserGiveUp : DungeonLeaveOrigin.AutoAbort, plan.Origin);
+        Assert.Equal(DungeonLeaveAction.SendAndAwait, plan.Action);
+        Assert.Equal(TimeSpan.FromMilliseconds(expectedWindowMs), plan.Window);
+        rig.PumpUntilIdle();
+        Assert.Equal(1, GiveUpCommands(rig));
+    }
+
     // ---------- 合并与只发一次 ----------
 
     [Fact]

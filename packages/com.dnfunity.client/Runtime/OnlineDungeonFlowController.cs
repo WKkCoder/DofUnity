@@ -381,6 +381,12 @@ namespace Dnf.Client
         /// </summary>
         internal ServerDungeonBelief Belief => (ServerDungeonBelief)Volatile.Read(ref _belief);
 
+        /// <summary>
+        /// 本局当前的离开计划(只读观察口,给测试核对控制器实际算出来的来源与等待窗口;没有离开在途时是 default)。
+        /// 只在主线程(<see cref="BeginLeave"/> 所在线程)写,读也只在那里。
+        /// </summary>
+        internal DungeonLeavePlan LeavePlan => _leavePlan;
+
         private void SetBelief(ServerDungeonBelief belief)
         {
             Volatile.Write(ref _belief, (int)belief);
