@@ -144,6 +144,52 @@ public sealed class OnlineQuitDriverTests
         Assert.Equal(new[] { BeginMenuInDungeon, GiveUpLine }, s.Lines);
     }
 
+    [Theory]
+    [InlineData("returned")]
+    [InlineData("timeout")]
+    [InlineData("forced")]
+    public void A_programmatic_trigger_after_the_wind_down_finished_is_not_taken_over_again_and_does_not_read_the_state(string ending)
+    {
+        // 收尾走完(完成、超时、强制)之后,宿主自己退出的路上还可能再来一次程序触发(菜单的粘性标志、-dnfquitafter 到点):
+        // 绝不能再开一轮(重复放弃、重复选结算项),也不该再去读联网状态——这时控制器与连接多半已被释放,读到什么都不可信。
+        // 协调器自己也锁着"已走完",所以光看返回值分不出驱动器这一层的守卫在不在:这里用"读状态就抛"的探针钉住它。
+        Script s = BeganInDungeon(timeoutMs: 3000, exitCode: 2);
+        switch (ending)
+        {
+            case "returned":
+                s.Snapshot = Snap(OnlineDungeonFlowPhase.Idle);
+                s.Now = 1500;
+                Assert.True(s.Driver.Pump());
+                break;
+            case "timeout":
+                s.Snapshot = Snap(OnlineDungeonFlowPhase.GivingUp);
+                s.Now = 4000;
+                Assert.True(s.Driver.Pump());
+                break;
+            default:
+                s.Now = 2000;
+                Assert.True(s.Driver.AllowWindowQuit());
+                break;
+        }
+        Assert.True(s.Driver.Finished);
+        Assert.Equal(new[] { OnlineQuitStep.GiveUp }, s.Executed);
+        int lines = s.Lines.Count;
+
+        s.ThrowOnRead = true;   // 联网状态读不了:再来一次触发既不能去读(会抛),也不能接管
+        Assert.False(s.Driver.TryBegin(OnlineQuitDriver.SourceQuitAfter, 3));
+        s.ThrowOnRead = false;
+        s.Snapshot = Snap(OnlineDungeonFlowPhase.InDungeon);   // 读得到、又在副本里:同样不再接管
+        s.Now += 100;
+        Assert.False(s.Driver.TryBegin(OnlineQuitDriver.SourceMenu, 4));
+
+        Assert.False(s.Driver.Active);
+        Assert.True(s.Driver.Finished);
+        Assert.Equal(new[] { OnlineQuitStep.GiveUp }, s.Executed);   // 没有第二次放弃
+        Assert.Equal(lines, s.Lines.Count);                           // 没有新的 begin、giveup 或 done 行
+        Assert.Equal(2, s.Driver.ExitCode);                           // 后到的退出码不改第一次定下的
+        Assert.False(s.Driver.Pump());
+    }
+
     // ---------- 每帧推进 ----------
 
     [Fact]
