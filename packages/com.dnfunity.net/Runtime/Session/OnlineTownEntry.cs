@@ -98,8 +98,11 @@ namespace Dnf.Net.Session
         /// <summary>选频道目录服务端口(缺省 7001,即 <see cref="Dnf.Net.ChannelDirectory.ChannelServiceConstants.DefaultPort"/>)。</summary>
         public int ChannelDirectoryPort { get; set; } = Dnf.Net.ChannelDirectory.ChannelServiceConstants.DefaultPort;
 
+        /// <summary><see cref="MaxSlots"/> 的缺省值:逐槽选角时试 0 到 5 号槽。探针的 <c>--slot</c> 开关也以它为上界(只许选缺省编排本来会试的槽)。</summary>
+        public const int DefaultMaxSlots = 6;
+
         /// <summary>逐槽选角最多试多少个槽(从 0 起)。</summary>
-        public int MaxSlots { get; set; } = 6;
+        public int MaxSlots { get; set; } = DefaultMaxSlots;
 
         /// <summary>登录包(CMD 1/1)里的服务器组编号(1..17; 0 表示未指定,由普通频道按自身配置决定)。</summary>
         public ushort ServerGroup { get; set; }

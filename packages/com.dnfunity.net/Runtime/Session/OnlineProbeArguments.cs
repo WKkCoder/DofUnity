@@ -42,6 +42,9 @@ namespace Dnf.Net.Session
         /// (这个模式不连频道、不做游戏登录,这几个选项对它没有意义,所以互斥)。排在各个选项自己的取值与重复问题之后判。
         /// </summary>
         ConflictingList,
+
+        /// <summary><c>--slot</c> 缺值,或不是 0 到 <see cref="OnlineEntrySettings.DefaultMaxSlots"/> 减 1(0 到 5)的纯十进制数字。</summary>
+        BadSlot,
     }
 
     /// <summary>
@@ -79,6 +82,20 @@ namespace Dnf.Net.Session
             return true;
         }
 
+        /// <summary>
+        /// 槽号(<c>--slot</c>):0 到 <see cref="OnlineEntrySettings.DefaultMaxSlots"/> 减 1(缺省进城编排逐槽试的 0 到 5 号槽)。
+        /// 纯十进制,最多 9 个字符;越界是错,不截断。
+        /// </summary>
+        public static bool TryParseSlot(string text, out int value)
+        {
+            if (TryParseInt(text, out value) && value < OnlineEntrySettings.DefaultMaxSlots)
+            {
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+
         /// <summary>目录序号(<c>--to-index</c>):从 0 起的非负整数。</summary>
         public static bool TryParseToIndex(string text, out int value)
         {
@@ -108,9 +125,10 @@ namespace Dnf.Net.Session
     }
 
     /// <summary>
-    /// 探针 <c>orchestrated</c> 子命令新增的两个开关 <c>--client-version &lt;u32&gt;</c> 与 <c>--server-group &lt;0..17&gt;</c>。
-    /// 只认这两个选项:仓库根、<c>--stay N</c> 与历史上的各种选项一概不管(它们仍由探针自己按原来的松散写法读),所以不给这两个选项时与以前完全一样。
-    /// 同一个选项出现多次、缺值、值不合规都是用法错误。
+    /// 探针 <c>orchestrated</c> 子命令的三个开关 <c>--client-version &lt;u32&gt;</c>、<c>--server-group &lt;0..17&gt;</c> 与 <c>--slot &lt;0..5&gt;</c>。
+    /// 只认这三个选项:仓库根、<c>--stay N</c> 与历史上的各种选项一概不管(它们仍由探针自己按原来的松散写法读),所以不给这三个选项时与以前完全一样。
+    /// 同一个选项出现多次、缺值、值不合规都是用法错误。前两个写进联网入参(<see cref="ApplyTo"/>);<c>--slot</c> 不进入参,
+    /// 由调用方取 <see cref="Slot"/> 交给 <see cref="OnlineTownEntry.RunAsync"/> 的 <c>onlySlot</c>。
     /// </summary>
     public sealed class OnlineOrchestratedKnobs
     {
@@ -123,6 +141,12 @@ namespace Dnf.Net.Session
 
         /// <summary>给了 <c>--server-group</c> 时的值;没给为 null(不覆盖设置里的值)。</summary>
         public ushort? ServerGroup { get; private set; }
+
+        /// <summary>
+        /// 给了 <c>--slot</c> 时的槽号(0 到 5);没给为 null(进城照旧逐槽试到第一个能进的)。
+        /// 显式 0 与"没给"不同:前者只选 0 号槽。
+        /// </summary>
+        public int? Slot { get; private set; }
 
         /// <summary>解析 <c>orchestrated</c> 之后的全部参数。</summary>
         public static bool TryParse(IReadOnlyList<string> args, out OnlineOrchestratedKnobs parsed, out OnlineProbeArgumentProblem problem)
@@ -163,13 +187,31 @@ namespace Dnf.Net.Session
                     result.ServerGroup = group;
                     i++;
                 }
+                else if (token == "--slot")
+                {
+                    if (result.Slot.HasValue)
+                    {
+                        problem = OnlineProbeArgumentProblem.DuplicateOption;
+                        return false;
+                    }
+                    if (i + 1 >= count || !OnlineProbeKnobParser.TryParseSlot(args[i + 1], out int slot))
+                    {
+                        problem = OnlineProbeArgumentProblem.BadSlot;
+                        return false;
+                    }
+                    result.Slot = slot;
+                    i++;
+                }
             }
             parsed = result;
             problem = OnlineProbeArgumentProblem.None;
             return true;
         }
 
-        /// <summary>把给了的开关写进设置(没给的不动)。在读完本地配置之后调用,所以命令行优先于本地配置。</summary>
+        /// <summary>
+        /// 把给了的 <c>--client-version</c> 与 <c>--server-group</c> 写进设置(没给的不动)。在读完本地配置之后调用,所以命令行优先于本地配置。
+        /// <c>--slot</c> 不写进设置(尤其不动 <see cref="OnlineEntrySettings.MaxSlots"/>):它是进城调用的参数,见 <see cref="Slot"/>。
+        /// </summary>
         public void ApplyTo(OnlineEntrySettings settings)
         {
             if (settings == null)
