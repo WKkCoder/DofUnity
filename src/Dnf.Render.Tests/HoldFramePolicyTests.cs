@@ -24,6 +24,19 @@ public class HoldFramePolicyTests
         return AniFile.Parse(TestData.BuildAni(new[] { "A.img" }, Array.Empty<(ushort, byte[])>(), frames));
     }
 
+    /// <summary>带循环标志(全局属性 0,首字节非 0)的动画。</summary>
+    private static AniFile LoopingAni(params int[] delays)
+    {
+        var frames = new List<TestData.AniFrameSpec>();
+        foreach (int d in delays)
+        {
+            var f = new TestData.AniFrameSpec { ImageIndex = 0, FrameIndex = frames.Count };
+            f.Props.Add((12, TestData.LE32(d)));
+            frames.Add(f);
+        }
+        return AniFile.Parse(TestData.BuildAni(new[] { "A.img" }, new (ushort, byte[])[] { (0, new byte[] { 1 }) }, frames));
+    }
+
     [Fact]
     public void ThePlaceholderPolicyUsesTheSharedHoldDelayAndTheSwordmanLastFrameValue()
     {
@@ -114,6 +127,20 @@ public class HoldFramePolicyTests
             Assert.Equal(plain.FrameAt(t), held.FrameAt(t));
         }
         Assert.Equal(plain.Loops, held.Loops);
+    }
+
+    [Fact]
+    public void TheTimelineOverloadKeepsTheLoopFlagAndWrapsAtTheShortenedTotal()
+    {
+        // 循环动画:帧 100、100、10000;带策略后一圈 100 + 100 + 150 = 350 毫秒,350 毫秒处回到第 0 帧(没有循环标志的话会停在最后一帧)
+        AniFile ani = LoopingAni(100, 100, 10000);
+        var plain = new AniTimeline(ani);
+        var held = new AniTimeline(ani, 5000, 150);
+        Assert.True(plain.Loops);
+        Assert.True(held.Loops);
+        Assert.Equal(350, held.TotalMilliseconds);
+        Assert.Equal(new[] { 0, 1, 2, 0, 1, 2 }, new[] { held.FrameAt(0), held.FrameAt(100), held.FrameAt(200), held.FrameAt(350), held.FrameAt(450), held.FrameAt(550) });
+        Assert.Equal(0, held.FrameAt(350 * 1000L));
     }
 
     [Fact]

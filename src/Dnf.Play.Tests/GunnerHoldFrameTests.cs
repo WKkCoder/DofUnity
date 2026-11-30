@@ -162,6 +162,48 @@ public class GunnerHoldFrameTests
         Assert.Equal(plain.JumpAttackDurationMs, held.JumpAttackDurationMs);
     }
 
+    // ------------------------------------------------------------------ 先设了策略、后(重新)载入动作:新载入的时间轴也按策略算
+
+    [Fact]
+    public void ReloadingTheAttackMotionsAfterThePolicyWasSetKeepsThePolicyOnTheNewTimelines()
+    {
+        using var fx = new GunnerShapedFixture();
+        TownHero hero = fx.CreateHero(policy: HoldFramePolicy.Placeholder);
+        Assert.Equal(new double[] { 350, 650 }, new[] { hero.AttackDurationMs(0), hero.AttackDurationMs(1) });
+
+        hero.LoadAttackMotions(fx.Assets, fx.ChrPath);                              // 普攻动作重新读一遍:时间轴是新造的
+
+        Assert.Equal(2, hero.AttackCount);
+        Assert.Equal(new double[] { 350, 650 }, new[] { hero.AttackDurationMs(0), hero.AttackDurationMs(1) });
+        Assert.Same(HoldFramePolicy.Placeholder, hero.HoldFramePolicy);
+    }
+
+    [Fact]
+    public void ReloadingTheDashMotionsAfterThePolicyWasSetKeepsThePolicyOnTheNewDashAttack()
+    {
+        using var fx = new GunnerShapedFixture(holdTails: true);
+        TownHero hero = fx.CreateHero(policy: HoldFramePolicy.Placeholder);
+        Assert.Equal(350, hero.DashAttackDurationMs);
+
+        hero.LoadDashMotions(fx.Assets, fx.ChrPath);
+
+        Assert.True(hero.CanDashAttack);
+        Assert.Equal(350, hero.DashAttackDurationMs);                               // 不带策略是 10200
+    }
+
+    [Fact]
+    public void ReloadingTheJumpMotionsAfterThePolicyWasSetKeepsThePolicyOnTheNewJumpAttack()
+    {
+        using var fx = new GunnerShapedFixture(holdTails: true);
+        TownHero hero = fx.CreateHero(policy: HoldFramePolicy.Placeholder);
+        Assert.Equal(150, hero.JumpAttackDurationMs);
+
+        hero.LoadJumpMotions(fx.Assets, fx.ChrPath);
+
+        Assert.True(hero.CanJumpAttack);
+        Assert.Equal(150, hero.JumpAttackDurationMs);                               // 不带策略是 10000
+    }
+
     // ------------------------------------------------------------------ 受击、倒地、跳跃不跟策略走
 
     private static List<string> Trace(TownHero hero)
