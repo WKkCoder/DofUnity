@@ -204,6 +204,24 @@ public sealed class OnlineAvatarSyncTests
         Assert.Empty(live.ProjectData().WornAvatars);
     }
 
+    [Fact]
+    public void TheEntrySnapshotAlsoSeedsFashionThatOnlyTheBodyEquipUpdateCarries()
+    {
+        using var assets = new OnlineItemSyncAdapterTests.SyntheticBindAssets();
+        ItemSyncSnapshot initial = ItemSyncParser.Parse(new[]
+        {
+            Frame(UserInfoViewParser.PacketId, SynthItemWire.SelfViewPacket(1, 0, 0, Array.Empty<byte>(), 0, Array.Empty<byte>(), Avatar(0))),
+            Frame(ItemUpdateParser.PacketId, BodyEquipUpdate(Avatar(3))),                // 槽 3 的时装只出现在身上装备更新里
+        }, new Kinds());
+        using OnlineClientSession session = SessionProbe.NewUnconnected();
+        using var live = new OnlineItemLiveSync(session, initial, null, assets.Assets, new Kinds());
+
+        OnlineItemSyncData data = live.ProjectData();
+
+        Assert.True(data.HasEquipData);
+        Assert.Equal(new ushort[] { 0, 3 }, data.WornAvatars.Select(e => e.Slot));
+    }
+
     // ------------------------------------------------------------------ 控制器:只有时装变也要通知宿主
 
     [Fact]
