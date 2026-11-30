@@ -38,6 +38,7 @@ namespace Dnf.Client
         private readonly OnlineTownCommandCoordinator _coordinator;
         private readonly Action<string> _log;
         private OnlineItemLiveSync _itemLiveSync;
+        private bool _skillLogged;
         private HeroProgress _boundProgress;
         private Action _onEquipsChanged;
         private bool _exiting;
@@ -141,6 +142,41 @@ namespace Dnf.Client
         public OnlineItemSyncData BuildInitialItemSyncData()
         {
             return OnlineItemSyncAdapter.ToPlayData(_host.ItemSync, Profile.ServerUniqueId);
+        }
+
+        /// <summary>把进城技能快照(0/19)转成 Play 层中立同步数据(没收到、读不通时返回没有数据的空包)。</summary>
+        public OnlineSkillSyncData BuildInitialSkillSyncData()
+        {
+            return OnlineSkillSyncAdapter.ToPlayData(_host.SkillSync);
+        }
+
+        /// <summary>
+        /// 记下进城技能树落到联网主角的结果(I-2):更新 <see cref="Profile"/> 的技能同步标志(只有真的落下了才置位,没收到、读不通、没有可落的技能目录都保持 false),
+        /// 并写一行 <c>event=skills</c> 日志(这个控制器只写一次)。<paramref name="applyInitial"/> 为 true 时先把进城技能数据应用到 <paramref name="progress"/>;
+        /// 为 false 时认为已经应用过(<c>HeroProgress.CreateForOnlineHero</c> 带着技能数据建主角时就是这样),只读 <see cref="HeroProgress.OnlineSkillReport"/>。
+        /// 不接实时增量(技能的升降级更新这一轮没做)。返回这次的对账报告(没落下为全零的 <see cref="OnlineSkillSyncReport.NotApplied"/>);控制器已释放时返回 null。
+        /// </summary>
+        public OnlineSkillSyncReport BindOnlineSkills(HeroProgress progress, bool applyInitial = true)
+        {
+            if (progress == null)
+            {
+                throw new ArgumentNullException(nameof(progress));
+            }
+            if (_disposed)
+            {
+                return null;
+            }
+            OnlineSkillSyncData data = BuildInitialSkillSyncData();
+            OnlineSkillSyncReport report = applyInitial
+                ? progress.ApplyOnlineSkills(data)
+                : progress.OnlineSkillReport ?? OnlineSkillSyncReport.NotApplied;
+            Profile.ApplySkillSyncState(data.HasData && report.Applied);
+            if (!_skillLogged)
+            {
+                _skillLogged = true;
+                _log?.Invoke(OnlineSkillTownLog.Line(data.Outcome, report));
+            }
+            return report;
         }
 
         /// <summary>

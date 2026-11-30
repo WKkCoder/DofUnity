@@ -57,6 +57,7 @@ namespace Dnf.Play
     /// 城镇里的原版底栏(M30):和副本里同一条(<see cref="HudArt"/>),只是状态是"站在城镇里"的——血球魔法球是满的、技能槽亮着、没有冷却;
     /// 等级、经验条、SP 与物品快捷槽取自等级进度(<see cref="HeroProgress"/>),所以在副本里打到的经验、买的药水回城后就看得见。
     /// 技能槽里的图标与等级:等级进度接了技能数据时取它的技能簿(M35,学会的技能、等级与六格快捷栏,技能簿一变就重排);否则取角色脚本 [initial value] 里的初始技能表(同 <see cref="HeroSkills.Create(GameData, CharacterDef, int)"/>)。
+    /// 联网的非鬼剑士:收到服务端技能树、有技能视图(<see cref="HeroProgress.OnlineSkillView"/>)时按视图的真实职业、视图的技能簿画,SP 数字取视图技能簿的剩余点数(I-2);没有视图时槽位留空(T-E)。
     /// 画的位置在屏幕最下面 91 行,盖住城镇画面底部那条没有地图的暗带。取不到底栏的图包时 <see cref="TryCreate"/> 返回 null,城镇照旧不画底栏。
     /// </summary>
     public sealed class TownHud
@@ -69,6 +70,10 @@ namespace Dnf.Play
         private int _builtVersion = -1;
         private int _vitalsLevel = -1;
         private HeroVitals _vitals;
+        // 联网非鬼剑士的技能视图(I-2):按视图的真实职业与技能簿排出来的技能槽,技能簿一变就重排
+        private HeroSkills _viewSkills;
+        private SkillBook _viewBuiltFor;
+        private int _viewBuiltVersion = -1;
 
         public TownHud(HudArt hud, HeroSkills skills)
             : this(hud, skills, null, null)
@@ -99,6 +104,22 @@ namespace Dnf.Play
                 _skills = HeroSkills.Create(_data, _chr, _chr.Job, progress.Skills);
                 _builtFor = progress.Skills;
                 _builtVersion = progress.SkillsVersion;
+            }
+        }
+
+        /// <summary>
+        /// 联网非鬼剑士主角带技能视图(<see cref="HeroProgress.OnlineSkillView"/>)时,底栏技能槽按视图重排:角色脚本取视图的真实职业的(不是角色 0 的),
+        /// 技能簿取视图里的那本,技能簿一变(引用或变化次数)才重排。没给数据或读不到这个职业的角色脚本时槽位是空的。
+        /// </summary>
+        private void SyncViewSkills(OnlineSkillView view)
+        {
+            SkillBook book = view.Skills;
+            if (!ReferenceEquals(_viewBuiltFor, book) || _viewBuiltVersion != book.Version)
+            {
+                CharacterDef chr = _data == null ? null : _data.GetCharacter(view.Job);
+                _viewSkills = HeroSkills.Create(_data, chr, view.Job, book);
+                _viewBuiltFor = book;
+                _viewBuiltVersion = book.Version;
             }
         }
 
@@ -137,10 +158,24 @@ namespace Dnf.Play
                 _vitalsLevel = progress.Level;
             }
             HudExp exp = new HudExp(progress.ExpInLevel, progress.LevelSpan, progress.Level == Leveling.MaxLevel);
-            // 联网的非鬼剑士(HeroProgress.IsJobFallback):技能表是鬼剑士的,不是这个职业的——底栏上不画技能图标(槽位留空),免得把鬼剑士的 A/S/D 当成他的技能
-            List<HudSkillState> skillStates = progress.IsJobFallback ? new List<HudSkillState>() : HudStates.IdleSkillSlots(_skills);
+            List<HudSkillState> skillStates;
+            int skillPoints;
+            OnlineSkillView view = progress.OnlineSkillView;
+            if (view != null)
+            {
+                // 联网非鬼剑士收到了服务端的技能树(I-2):画他自己职业的技能(视图的技能簿),技能点数也取服务端的那一份
+                SyncViewSkills(view);
+                skillStates = HudStates.IdleSkillSlots(_viewSkills);
+                skillPoints = view.Skills.Sp;
+            }
+            else
+            {
+                // 联网的非鬼剑士(HeroProgress.IsJobFallback)没有视图(没收到或读不通):技能表是鬼剑士的,不是这个职业的——底栏上不画技能图标(槽位留空),免得把鬼剑士的 A/S/D 当成他的技能
+                skillStates = progress.IsJobFallback ? new List<HudSkillState>() : HudStates.IdleSkillSlots(_skills);
+                skillPoints = progress.SkillPoints;
+            }
             _hud.Build(into, ref order, _vitals.Level, _vitals.HpMax, _vitals.HpMax, _vitals.MpMax, _vitals.MpMax, skillStates, exp,
-                progress.SkillPoints, HudStates.ItemSlots(progress));
+                skillPoints, HudStates.ItemSlots(progress));
             return true;
         }
     }

@@ -20,6 +20,7 @@ namespace Dnf.Client
         private OnlineTownController _onlineTown;
         private JobLook _onlineJobLook;                       // 非鬼剑士按服务端职业显示外观时的职业(T-E);null 是老行为(鬼剑士外观)
         private OnlineLookReport? _onlineLookLogged;          // 最近一次写进日志的外观对账(变了才再写)
+        private int _onlineSkillRefusalsLogged;               // 技能窗口(联网非鬼剑士不打开)已写进日志的拒绝次数(I-2)
 
         private static long OnlineNowMs()
         {
@@ -83,6 +84,7 @@ namespace Dnf.Client
             _avatars = null;
             _onlineJobLook = null;
             _onlineLookLogged = null;
+            _onlineSkillRefusalsLogged = 0;
             _questBook = null;
             _questTried = false;
             _questHud = null;
@@ -111,11 +113,13 @@ namespace Dnf.Client
                 return null;
             }
             OnlineItemSyncData initialItems = _onlineTown.BuildInitialItemSyncData();
-            HeroProgress progress = HeroProgress.CreateForOnlineHero(_assets, _onlineTown.Profile, initialItems);
+            OnlineSkillSyncData initialSkills = _onlineTown.BuildInitialSkillSyncData();
+            HeroProgress progress = HeroProgress.CreateForOnlineHero(_assets, _onlineTown.Profile, initialItems, initialSkills);
             if (progress != null)
             {
                 _progress = progress;
                 _onlineTown.BindOnlineItems(progress, _assets, OnOnlineEquipsChanged, applyInitial: false);
+                _onlineTown.BindOnlineSkills(progress, applyInitial: false);   // 技能树已由 CreateForOnlineHero 落下:这里记同步状态并写一行日志
                 if (!TryCreateOnlineJobAvatars(progress))
                 {
                     CreateAvatars();
@@ -221,6 +225,18 @@ namespace Dnf.Client
             {
                 _onlineTown.Poll(OnlineNowMs());
                 LogOnlineLookIfChanged();
+                LogOnlineSkillWindowRefusals();
+            }
+        }
+
+        /// <summary>联网的非鬼剑士按 K、技能窗口拒绝打开(<see cref="SkillWindow.UnsupportedRefusals"/> 增加)时,写一行 <c>DNF_ONLINE stage=town event=skillwindow</c>。</summary>
+        private void LogOnlineSkillWindowRefusals()
+        {
+            int refused = _flow.Skills.UnsupportedRefusals;
+            if (refused > _onlineSkillRefusalsLogged)
+            {
+                _onlineSkillRefusalsLogged = refused;
+                Debug.Log(OnlineSkillTownLog.WindowRefused(refused));
             }
         }
 
