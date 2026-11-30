@@ -119,6 +119,27 @@ public sealed class OnlineQuitCoordinatorTests
         Assert.False(coordinator.GiveUpIssued);
     }
 
+    [Theory]
+    [InlineData(Idle, false, OnlineQuitReason.NotNeeded)]
+    [InlineData(InDungeon, true, OnlineQuitReason.Disconnected)]
+    public void A_wind_down_started_after_an_unneeded_request_reports_no_reason_until_it_ends(
+        OnlineDungeonFlowPhase firstPhase, bool firstDisconnected, OnlineQuitReason firstReason)
+    {
+        // 第一次触发时没什么可收尾(在城镇、或连接已断):不锁存,留下"不需要/已断线"的原因;
+        // 之后进了副本再触发:这一次收尾进行中,原因应是"还没有",不能把上一次的原因当成这一次的
+        var coordinator = new OnlineQuitCoordinator();
+        coordinator.Request(Snap(firstPhase, disconnected: firstDisconnected), 500);
+        Assert.False(coordinator.Active);
+        Assert.Equal(firstReason, coordinator.Reason);
+
+        OnlineQuitStep step = coordinator.Request(Snap(InDungeon), 900);
+
+        Assert.Equal(GiveUp, step);
+        Assert.True(coordinator.Active);
+        Assert.Equal(OnlineQuitReason.None, coordinator.Reason);
+        Assert.Equal(900, coordinator.StartedAtMs);
+    }
+
     [Fact]
     public void Advance_before_any_request_does_nothing()
     {
