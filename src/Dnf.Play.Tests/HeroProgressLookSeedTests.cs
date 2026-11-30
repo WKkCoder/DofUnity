@@ -54,6 +54,57 @@ public class HeroProgressLookSeedTests
     }
 
     [Fact]
+    public void ARealShapedCompactRecordOfTwelveSlotsStartsTenFashionPartsAndTheWeaponAndNeverTheTitle()
+    {
+        using var world = new LookWorld();
+        WardrobeFixture.Equ[] fashion =
+        {
+            WardrobeFixture.Hat, WardrobeFixture.Hair, WardrobeFixture.Face, WardrobeFixture.CoatOne, WardrobeFixture.Pants,
+            WardrobeFixture.Shoes, WardrobeFixture.Neck, WardrobeFixture.Belt, WardrobeFixture.SkinWorn, WardrobeFixture.Aurora,
+        };
+        // 真服上高等级神枪手的角色列表紧凑记录的形状(指挥官只读观察,编号与物品是合成的):12 条,槽 0 到 11 一槽一条——0 到 9 时装、10 武器、11 称号
+        OnlineCharacterEquip[] record = fashion.Select(f => Equip(world, f))
+            .Append(Equip(world, WardrobeFixture.WeaponStart))
+            .Append(Equip(11, 123456))                                                      // 称号:与外观无关,目录里也没有这个编号
+            .ToArray();
+        Assert.Equal(12, record.Length);
+
+        OnlineHeroProfile profile = ProfileWith(2, record);
+
+        Assert.Equal(Enumerable.Range(0, 11), profile.AppearanceSeed.Select(e => (int)e.Slot));   // 起点取槽 0 到 10,称号槽 11 不要
+        Assert.Equal(12, profile.AppearanceEquipCount);
+
+        HeroProgress progress = HeroProgress.CreateOnline(world.Data, null, profile);
+
+        Assert.Equal(fashion.Select(f => world.Info(f).Code), Codes(progress));            // 十个部位一个不少,按部位从小到大(灵气也在清单里,画不画是衣柜的事)
+        Assert.Equal(1, progress.OnlineAvatarVersion);
+        Assert.Equal(world.Info(WardrobeFixture.WeaponStart).Path, progress.WornWeaponPath);
+        Assert.Equal(0, progress.EquippedCount);                                           // 起点不进装备栏
+        Assert.Null(progress.WeaponPath);
+
+        // 穿上身:灵气画不出来(跳过并计数),其余九件与武器都穿上
+        AvatarSession session = AvatarSession.ForJob(world.Assets, progress, JobLook.For(2), () => world.BareBase);
+        TownHero hero = NewHero(world);
+        session.Sync(hero);
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.Shown, 10, 9), session.LookReport);
+        Assert.Equal(102, hero.Outfit.SkinNumber);
+        Assert.Contains(WardrobeFixture.BladeStartArt.Path, hero.Outfit.Layers.Select(l => l.ImagePath));
+
+        // 进城后自己的详细视图到了:槽 0 到 10 与紧凑记录逐槽相同,另带称号与槽 12 到 21 的十件装备(这里的编号目录里都没有,只验证它们不动外观)
+        var worn = new List<OnlineItemSlotEntry> { world.Slot(WardrobeFixture.WeaponStart), new OnlineItemSlotEntry(11, 123456) };
+        for (int slot = 12; slot <= 21; slot++)
+        {
+            worn.Add(new OnlineItemSlotEntry((ushort)slot, (uint)(700100 + slot)));
+        }
+        progress.ApplyOnlineItems(LookWorld.Sync(worn, fashion.Select(f => world.Slot(f)).ToList()));
+
+        Assert.Equal(1, progress.OnlineAvatarVersion);                                     // 清单与起点一致:版本不变
+        Assert.False(session.Sync(hero));                                                  // 外观不重换
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.Shown, 10, 9), session.LookReport);
+        Assert.Equal(fashion.Select(f => world.Info(f).Code), Codes(progress));
+    }
+
+    [Fact]
     public void AMissingEntryInTheCompactRecordIsIgnoredWithoutAnException()
     {
         OnlineHeroProfile profile = ProfileWith(2, null, Equip(10, 7000), null);

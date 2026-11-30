@@ -18,7 +18,23 @@ public sealed class OnlineAvatarSyncTests
     private const int CoatCode = 900003;
     private const int HatAvatarCode = 900004;
     private const int CreatureCode = 900005;
+    private const int TitleCode = 900006;
+    private const int AvatarBagCode = 900007;
+    private const int GearCodeBase = 900100;
     private const int MaterialCode = 901002;
+
+    /// <summary>真服形状那一条用的物品种类:两种时装类(身上的与时装背包里的)、宠物类带宠物时间,其余(武器、称号、装备)详细记录里没有额外的块。</summary>
+    private sealed class RealShapeKinds : IItemKindResolver
+    {
+        public ResolvedItemKind Resolve(uint itemId)
+        {
+            if (itemId == HatAvatarCode || itemId == AvatarBagCode)
+            {
+                return ResolvedItemKind.Avatar;
+            }
+            return itemId == CreatureCode ? ResolvedItemKind.Pet : ResolvedItemKind.Other;
+        }
+    }
 
     private sealed class Kinds : IItemKindResolver
     {
@@ -84,6 +100,49 @@ public sealed class OnlineAvatarSyncTests
         Assert.Equal((uint)CoatCode, data.WornAvatars[1].ItemCode);                      // 槽 3:身上装备更新盖过详细记录
         Assert.Equal((uint)HatAvatarCode, data.WornAvatars[2].ItemCode);
         Assert.Equal(new ushort[] { 10 }, data.WornEquips.Select(e => e.Slot));          // 时装与宠物都不进装备栏
+    }
+
+    [Fact]
+    public void ARealShapedSelfViewOfTwentySixEntriesWithAnAvatarBagOnlyFeedsFashionFromSlotsZeroToNine()
+    {
+        // 真服上高等级神枪手进城时的形状(指挥官只读观察,编号与数值全是合成的):自己的详细视图 26 条——
+        // 槽 0 到 9 十件时装、槽 10 一把武器、槽 11 称号、槽 12 到 21 十件装备、槽 22 到 25 四件宠物类;另有 34 件的时装背包
+        var entries = new List<SynthItemWire.ItemSpec>();
+        for (int slot = 0; slot <= 9; slot++)
+        {
+            entries.Add(Avatar(slot));
+        }
+        entries.Add(new SynthItemWire.ItemSpec { Slot = 10, ItemId = WeaponCode, Data = 50, Ext1 = 5 });
+        entries.Add(new SynthItemWire.ItemSpec { Slot = 11, ItemId = TitleCode, Data = 1 });
+        for (int slot = 12; slot <= 21; slot++)
+        {
+            entries.Add(new SynthItemWire.ItemSpec { Slot = slot, ItemId = GearCodeBase + slot, Data = 30, Ext1 = 1 });
+        }
+        for (int slot = 22; slot <= 25; slot++)
+        {
+            entries.Add(new SynthItemWire.ItemSpec { Slot = slot, ItemId = CreatureCode, PetTime = 100 + slot });
+        }
+        Assert.Equal(26, entries.Count);
+        // 时装背包的槽号也从 0 起,与身上时装的槽号 0 到 9 在数值上重叠:背包里的件绝不能被当成身上穿的
+        SynthItemWire.ItemSpec[] avatarBag = Enumerable.Range(0, 34).Select(i => Avatar(i, AvatarBagCode)).ToArray();
+
+        ItemSyncSnapshot snapshot = ItemSyncParser.Parse(new[]
+        {
+            Frame(UserInfoViewParser.PacketId, SynthItemWire.SelfViewPacket(1, 1, 2, new byte[4], 0, Array.Empty<byte>(), entries.ToArray())),
+            Frame(ItemListParser.PacketId, SynthItemWire.AvatarSpacePacket(avatarBag)),
+        }, new RealShapeKinds());
+        Assert.Equal(0, snapshot.FramesMalformed);
+
+        OnlineItemSyncData data = OnlineItemSyncAdapter.ToPlayData(snapshot);
+
+        Assert.True(data.HasEquipData);
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => (ushort)i), data.WornAvatars.Select(e => e.Slot));      // 时装:只有槽 0 到 9
+        Assert.All(data.WornAvatars, e => Assert.Equal((uint)HatAvatarCode, e.ItemCode));                       // 十件都来自详细视图,没有一件来自时装背包
+        Assert.Equal(Enumerable.Range(10, 12).Select(i => (ushort)i), data.WornEquips.Select(e => e.Slot));    // 装备栏:槽 10 到 21 十二条,宠物类的槽 22 到 25 不进
+        Assert.Equal((uint)WeaponCode, data.WornEquips[0].ItemCode);                                            // 槽 10 是武器:外观只认它
+        Assert.Equal((uint)TitleCode, data.WornEquips[1].ItemCode);                                             // 槽 11 称号在装备栏里,但不是外观(外观只读 WornAvatars 与槽 10)
+        Assert.Equal(Enumerable.Range(12, 10).Select(i => (uint)(GearCodeBase + i)), data.WornEquips.Skip(2).Select(e => e.ItemCode));
+        Assert.Equal(34, data.UnmodeledAvatarBagCount);                                                         // 时装背包只计数
     }
 
     [Fact]
