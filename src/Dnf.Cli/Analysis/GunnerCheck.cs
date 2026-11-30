@@ -20,6 +20,9 @@ namespace Dnf.Cli.Analysis;
 /// 主角每挨一次没被挡下的打,就恰好有一条受击(或死亡)语音;② 动作巡礼(房间里没有怪):普攻、起跳、空中攻击、奔跑与冲刺攻击、六个技能键(魔法耗尽时、冷却中、正常放)逐个走到,
 /// 起跳与落地放通用音效;③ 把主角的生命压到 1 再让自动机打,挨一下就倒,恰好一条死亡语音;④ 同样压到 1、房间里没有怪,挂一个必中的出血,被持续伤害打死,恰好一条死亡语音。
 /// 四段合起来:声音提示里没有鬼剑士专属的语音标签(起跳与落地两个通用音效不算)。</item>
+/// <item>⑤ 占位攻击对照(G-1c,<see cref="JobCombatPanel"/>,只在 <c>combat</c> 里、每个职业最后跑):没武器的枪手面板带一份"与同级鬼剑士起手武器持平"的攻击数值;
+/// 拿同一间房的真怪、同一组固定种子,比鬼剑士与枪手第 1 段普攻的原版公式伤害之比,再各让自动机打 <c>--seconds</c> 秒数"打死一只真怪要几击"。
+/// 因为带了占位的枪手清房很快、常常在被怪打到之前就清完,①③ 里"主角被打到"的那几项检查在没挨打时改成先站着不动、挨一下再打(见 <see cref="Fight"/> 的 <c>passiveUntilHit</c>)。</item>
 /// </list>
 /// 只输出个数、毫秒数与通过与否;不输出路径、标签名、编号与数值内容(件数与毫秒数来自本机的数据,只在终端看,不要抄进入库的文件)。
 /// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击、枪手技能与真实成长。
@@ -483,6 +486,23 @@ internal static class GunnerCheck
             + " 条),鬼剑士专属语音 " + run.Cues.Leaks + " 条;主角自己放的不同标签 " + run.Cues.HeroKeys.Count + " 种,audio.xml 里有 "
             + run.Cues.HeroKeys.Count(k => lib.HasCatalog && lib.Catalog.Contains(k)) + " 种");
 
+        if (session.HeroHits == 0 && !opts.NoDamage)
+        {
+            // G-1c:带占位的枪手清房很快,常常在怪碰到他之前就清完了,受击与死亡语音这一项就没被检验到:换一个新会话,先站着不动、挨到一次之后再让自动机打,下面的检查按这一次算
+            RoomCombatSession? waited = CreateSession(assets, mapPath, job, opts, true, true);
+            if (waited != null)
+            {
+                session = waited;
+                run = Fight(session, seconds, false, true);
+                expectedVoices = session.HeroHits - session.GuardBlocks;
+                Console.WriteLine("  ①′ 上面一次主角没被打到(怪在被清完之前没碰到他);换新会话,先站着不动、挨到一次之后再让自动机打 "
+                    + (run.SimulatedMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture) + " 秒" + (run.Cleared ? "(房间清空后停)" : string.Empty) + ":命中 " + session.Hits
+                    + ",击杀 " + session.Kills + ",主角被打 " + session.HeroHits + " 次(挡下 " + session.GuardBlocks + " 次)," + (session.HeroDead ? "主角倒下" : "主角活着"));
+                Console.WriteLine("     普攻打到过第 " + (run.MaxStage + 1) + " 段,攻击动画单帧最长停留 " + Ms(run.LongestHoldMs) + " 毫秒;主角受击语音 " + run.Cues.HurtCues + " 条、死亡语音 "
+                    + run.Cues.DieCues + " 条(应有 " + expectedVoices + " 条),鬼剑士专属语音 " + run.Cues.Leaks + " 条");
+            }
+        }
+
         tally.Check(run.Exception == null, name + " 战斗中抛了 " + run.Exception);
         tally.Check(session.Hits >= 1, name + " 一次命中也没有");
         tally.Check(run.LongestHoldMs <= StallLimitMs, name + " 攻击动画在同一帧上停了 " + Ms(run.LongestHoldMs) + " 毫秒,超过 " + Ms(StallLimitMs));
@@ -499,10 +519,17 @@ internal static class GunnerCheck
 
         // ③ 生命压到 1 再打:挨一下就倒
         DeathPhase(assets, mapPath, job, seconds, opts, tally, name);
+
+        // ⑤ 没武器的枪手:占位攻击与同级鬼剑士对照(G-1c)
+        PlaceholderPhase(assets, mapPath, profile, seconds, opts, tally, name);
     }
 
     /// <summary>让自动机打 <paramref name="seconds"/> 秒(房间里的怪都死了就提前停;<paramref name="stopOnDeath"/> 时主角倒下也停),逐步收集声音提示与攻击动画的停留。</summary>
-    private static CombatRun Fight(RoomCombatSession session, double seconds, bool stopOnDeath)
+    /// <param name="passiveUntilHit">
+    /// 为真时主角先站着不动(不攻击、不走),等怪过来打到他一次再交给自动机(G-1c:带占位的枪手清房很快,常常在被怪打到之前就清完,
+    /// 要检验受击与死亡语音就得让他先挨一下;缺省 false 是原来的打法)。
+    /// </param>
+    private static CombatRun Fight(RoomCombatSession session, double seconds, bool stopOnDeath, bool passiveUntilHit = false)
     {
         var run = new CombatRun();
         var bot = new DungeonBot(false);
@@ -517,6 +544,12 @@ internal static class GunnerCheck
             while (run.SimulatedMs < limit)
             {
                 bool attack = bot.NextInRoom(session, out int dirX, out int dirY);
+                if (passiveUntilHit && session.HeroHits == 0)
+                {
+                    attack = false;                                          // 先站着不动,等怪过来打到一次(G-1c)
+                    dirX = 0;
+                    dirY = 0;
+                }
                 session.Update(step, dirX, dirY, attack, false);
                 run.SimulatedMs += step;
 
@@ -826,6 +859,18 @@ internal static class GunnerCheck
         }
         session.Vitals.Damage(session.Vitals.Hp - 1);
         CombatRun run = Fight(session, seconds, true);
+        if (session.HeroHits == 0 && !session.HeroDead)
+        {
+            // G-1c:带占位的枪手清房很快,常常在怪碰到他之前就清完了,"挨一下就倒"没被检验到:换一个新会话,先站着不动等怪来打,下面的检查按这一次算
+            RoomCombatSession? waited = CreateSession(assets, mapPath, job, opts, true, true);
+            if (waited != null && waited.Vitals != null)
+            {
+                Console.WriteLine("  ③′ 上面一次主角没被打到就清完了房间;换新会话,生命压到 1,先站着不动等怪来打");
+                session = waited;
+                session.Vitals.Damage(session.Vitals.Hp - 1);
+                run = Fight(session, seconds, true, true);
+            }
+        }
         Console.WriteLine("  ③ 生命压到 1 再打 " + (run.SimulatedMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture) + " 秒:主角被打 " + session.HeroHits + " 次,"
             + (session.HeroDead ? "主角倒下" : "主角活着") + ",死亡语音 " + run.Cues.DieCues + " 条,受击语音 " + run.Cues.HurtCues + " 条,鬼剑士专属语音 " + run.Cues.Leaks + " 条");
         tally.Check(run.Exception == null, name + " 倒下一段抛了 " + run.Exception);
@@ -888,5 +933,217 @@ internal static class GunnerCheck
         tally.Check(session.HeroDead && session.HeroHits == 0, name + " 出血没有把生命为 1 的主角打死,或被算成了被打(被打 " + session.HeroHits + " 次)");
         tally.Check(cues.DieCues == 1 && cues.HurtCues == 0, name + " 出血致死时的语音不是恰好一条死亡语音(死亡 " + cues.DieCues + " 条、受击 " + cues.HurtCues + " 条)");
         tally.Check(cues.Leaks == 0, name + " 状态致死一段的声音提示里出现了 " + cues.Leaks + " 条鬼剑士专属语音");
+    }
+
+    // ------------------------------------------------------------------ ⑤ 占位攻击对照(G-1c)
+
+    /// <summary>占位对照里每只怪掷几个固定种子(同一个种子给鬼剑士与枪手各掷一次)。</summary>
+    private const int PlaceholderSeedCount = 8;
+
+    /// <summary>
+    /// "同一数量级"的线:鬼剑士 / 枪手的第 1 段普攻伤害总比落在 [1 / 线, 线] 里算持平;打死一只怪的击数不超过鬼剑士的这么多倍。
+    /// 没有占位时枪手每击落在下限 1 点,比值与击数都会比这大得多。这是占位的粗核对(两个职业的普攻系数在真实数据里本来就不同,不要求相等),不是手感的判断。
+    /// </summary>
+    private const double PlaceholderRatioLimit = 10.0;
+
+    private sealed class KillRun
+    {
+        public bool Killed;
+        public int Hits;
+        public long Damage;
+        public double Ms;
+        public int HpMax;
+        public string? Exception;
+
+        public string Describe()
+        {
+            if (Exception != null)
+            {
+                return "没测成(" + Exception + ")";
+            }
+            if (Killed)
+            {
+                return Hits + " 击(" + (Ms / 1000.0).ToString("F1", CultureInfo.InvariantCulture) + " 秒)";
+            }
+            double share = HpMax > 0 ? 100.0 * Damage / HpMax : 0.0;
+            return (Ms / 1000.0).ToString("F0", CultureInfo.InvariantCulture) + " 秒内没杀死(命中 " + Hits + " 次,伤害合计是它生命的 "
+                + share.ToString("F1", CultureInfo.InvariantCulture) + "%)";
+        }
+    }
+
+    /// <summary>让自动机打 <paramref name="seconds"/> 秒,房间里那一只怪死了就停;主角每步回满(这一段只量"打死一只怪要几击",不比谁抗打)。</summary>
+    private static KillRun HitsToKill(RoomCombatSession session, double seconds)
+    {
+        var run = new KillRun();
+        if (session.Monsters.Count == 0)
+        {
+            run.Exception = "房间里没有怪";
+            return run;
+        }
+        run.HpMax = session.Monsters[0].HpMax;
+        var bot = new DungeonBot(false);
+        double limit = seconds * 1000.0;
+        double step = CombatScript.StepMs;
+        try
+        {
+            while (run.Ms < limit)
+            {
+                bool attack = bot.NextInRoom(session, out int dirX, out int dirY);
+                session.Update(step, dirX, dirY, attack, false);
+                run.Ms += step;
+                session.Vitals?.Restore();
+                if (session.AliveCount == 0)
+                {
+                    run.Killed = true;
+                    break;
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            run.Exception = e.GetType().Name;
+        }
+        run.Hits = session.Hits;
+        run.Damage = session.TotalDamage;
+        return run;
+    }
+
+    private static bool IsZero(EquipmentStats stats)
+    {
+        return stats.PhysicalAttack == 0 && stats.MagicalAttack == 0 && stats.PhysicalCritical == 0f && stats.MagicalCritical == 0f;
+    }
+
+    private static bool SameEquipment(EquipmentStats a, EquipmentStats b)
+    {
+        return a.PhysicalAttack == b.PhysicalAttack && a.MagicalAttack == b.MagicalAttack
+            && a.PhysicalCritical == b.PhysicalCritical && a.MagicalCritical == b.MagicalCritical;
+    }
+
+    private static string Ratio(double value)
+    {
+        return double.IsInfinity(value) ? "无穷大" : value.ToString("F3", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// ⑤ 没武器的枪手,占位攻击数值(<see cref="JobCombatPanel"/>)与同级鬼剑士对照,只在 <c>combat</c> 里跑、只打印个数与比值:
+    /// 两个会话——枪手(按档案造,装备栏没武器 → 面板带占位)、同级鬼剑士(老路径,外观里穿着起手武器)——同一间房、同样的进度;
+    /// 对每只怪、每个固定种子,两边各掷一次第 1 段普攻的原版公式伤害(<see cref="RoomCombatSession.RollFormulaDamage"/>,不改会话状态),比总和;
+    /// 再各造一个只留一只真怪的房间,自动机打 <c>--seconds</c> 秒,数打死它要几击。
+    /// "没有占位"的对照不在这里:要看改动前的数,把 <c>RoomCombat.cs</c> 里两处 <c>JobCombatPanel.WithPlaceholder</c> 调用暂时还原重编、跑同一条命令即可
+    /// (还原后这一段会报"装备加成与鬼剑士不同"失败,数照常打印)。
+    /// </summary>
+    private static void PlaceholderPhase(DnfAssets assets, string mapPath, JobCombatProfile profile, double seconds, Options opts, Tally tally, string name)
+    {
+        if (opts.NoDamage)
+        {
+            Console.WriteLine("  ⑤ 占位攻击:--no-damage 主角没有攻击面板与生命值,不测");
+            return;
+        }
+        HeroProgress? gunnerProgress = ExpCheck.ProgressFor(assets, opts);
+        bool slotWeapon = gunnerProgress != null && gunnerProgress.Worn.Get(EquipmentParts.Weapon) != null;
+        RoomCombatSession? gunner;
+        RoomCombatSession? sword;
+        try
+        {
+            gunner = DemoCombat.CreateJobSession(assets, mapPath, profile.Job, opts.Seed, true, gunnerProgress);
+            sword = DemoCombat.CreateSession(assets, mapPath, DemoHero.StarterWeapon, opts.Seed, true, ExpCheck.ProgressFor(assets, opts));
+        }
+        catch (Exception e)
+        {
+            tally.Check(false, name + " 占位对照造会话抛了 " + e.GetType().Name);
+            return;
+        }
+        if (gunner == null || sword == null)
+        {
+            tally.Check(false, name + " 占位对照造不出会话(基础外观读不出)");
+            return;
+        }
+        if (!gunner.UsesFormulaDamage || !sword.UsesFormulaDamage || gunner.Strikes.Count == 0 || sword.Strikes.Count == 0)
+        {
+            tally.Check(false, name + " 占位对照用的会话没有攻击面板、公式常量或普攻信息(原版公式伤害走不起来)");
+            return;
+        }
+        int monsters = Math.Min(sword.Monsters.Count, gunner.Monsters.Count);
+        tally.Check(monsters > 0, name + " 占位对照的房间里没有怪");
+        if (monsters == 0)
+        {
+            return;
+        }
+
+        EquipmentStats gunnerEquip = gunner.Panel.Equipment;
+        bool sameEquip = SameEquipment(gunnerEquip, sword.Panel.Equipment);
+        bool sameMonsters = true;
+        long sumSword = 0;
+        long sumGunner = 0;
+        double minRatio = double.MaxValue;
+        double maxRatio = 0.0;
+        for (int i = 0; i < monsters; i++)
+        {
+            sameMonsters &= sword.Monsters[i].Code == gunner.Monsters[i].Code;
+            long rowSword = 0;
+            long rowGunner = 0;
+            for (int k = 0; k < PlaceholderSeedCount; k++)
+            {
+                uint seed = unchecked((uint)opts.Seed * 2654435761u + (uint)(k + 1) * 40503u);
+                rowSword += sword.RollFormulaDamage(sword.Strikes[0], sword.Monsters[i], seed, out _);
+                rowGunner += gunner.RollFormulaDamage(gunner.Strikes[0], gunner.Monsters[i], seed, out _);
+            }
+            sumSword += rowSword;
+            sumGunner += rowGunner;
+            double rowRatio = rowGunner > 0 ? (double)rowSword / rowGunner : double.PositiveInfinity;
+            minRatio = Math.Min(minRatio, rowRatio);
+            maxRatio = Math.Max(maxRatio, rowRatio);
+        }
+        double ratio = sumGunner > 0 ? (double)sumSword / sumGunner : double.PositiveInfinity;
+
+        Console.WriteLine("  ⑤ 占位攻击(第 1 段普攻的原版公式伤害,同一间房 " + monsters + " 只怪 × " + PlaceholderSeedCount + " 个固定种子 = " + monsters * PlaceholderSeedCount
+            + " 组;枪手装备栏里" + (slotWeapon ? "穿着" : "没有") + "武器):");
+        Console.WriteLine("     装备加成四项与同级鬼剑士相同 " + Yn(sameEquip) + ",枪手的装备加成全零 " + Yn(IsZero(gunnerEquip)) + ";鬼剑士 / 枪手 = " + Ratio(ratio)
+            + "(逐只怪最小 " + Ratio(minRatio) + "、最大 " + Ratio(maxRatio) + ")");
+        tally.Check(sameMonsters, name + " 占位对照两个会话里的怪物对不上");
+        tally.Check(sameEquip, name + " 枪手面板的装备加成与同级鬼剑士不一样(占位没有生效,或鬼剑士那边穿着别的)");
+        tally.Check(!IsZero(gunnerEquip), name + " 枪手面板的装备加成全零(占位没有生效,或读不出鬼剑士起手武器的攻击力)");
+        tally.Check(ratio >= 1.0 / PlaceholderRatioLimit && ratio <= PlaceholderRatioLimit, name + " 鬼剑士 / 枪手的伤害总比 " + Ratio(ratio) + " 不在同一数量级");
+
+        // 只留一只真怪(房间里第一只造得出来的那种),两边各让自动机打 --seconds 秒,数打死它要几击
+        int code = gunner.Monsters[0].Code;
+        Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> onlyOne = map =>
+        {
+            var one = new List<RoomMonsterSpawn>();
+            foreach (RoomMonsterSpawn spawn in map.Monsters)
+            {
+                if (spawn.Code == code)
+                {
+                    one.Add(spawn);
+                    break;
+                }
+            }
+            return one;
+        };
+        RoomCombatSession? oneSword;
+        RoomCombatSession? oneGunner;
+        try
+        {
+            oneSword = DemoCombat.CreateSession(assets, mapPath, DemoHero.StarterWeapon, opts.Seed, true, ExpCheck.ProgressFor(assets, opts), onlyOne);
+            oneGunner = DemoCombat.CreateJobSession(assets, mapPath, profile.Job, opts.Seed, true, ExpCheck.ProgressFor(assets, opts), onlyOne);
+        }
+        catch (Exception e)
+        {
+            tally.Check(false, name + " 占位对照造只有一只怪的会话抛了 " + e.GetType().Name);
+            return;
+        }
+        if (oneSword == null || oneGunner == null)
+        {
+            tally.Check(false, name + " 占位对照造不出只有一只怪的会话");
+            return;
+        }
+        KillRun killSword = HitsToKill(oneSword, seconds);
+        KillRun killGunner = HitsToKill(oneGunner, seconds);
+        string secondsText = seconds.ToString("F0", CultureInfo.InvariantCulture);
+        Console.WriteLine("     打死一只真怪(" + secondsText + " 秒自动机,主角不死):同级鬼剑士 " + killSword.Describe() + ";枪手 " + killGunner.Describe());
+        tally.Check(killSword.Exception == null && killGunner.Exception == null, name + " 占位对照打一只怪那一段没测成");
+        tally.Check(!killSword.Killed || killGunner.Killed, name + " 同级鬼剑士 " + secondsText + " 秒里杀得死这只怪,枪手却杀不死");
+        tally.Check(!killSword.Killed || !killGunner.Killed || killGunner.Hits <= PlaceholderRatioLimit * killSword.Hits,
+            name + " 枪手打死这只怪用了 " + killGunner.Hits + " 击,超过同级鬼剑士(" + killSword.Hits + " 击)的 " + PlaceholderRatioLimit.ToString("F0", CultureInfo.InvariantCulture) + " 倍");
     }
 }
