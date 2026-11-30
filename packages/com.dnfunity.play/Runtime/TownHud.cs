@@ -51,6 +51,32 @@ namespace Dnf.Play
             }
             return states;
         }
+
+        /// <summary>
+        /// 扩展技能栏(服务端槽 198..203,热键 Q W E R T Y;I-5)的显示状态:<paramref name="cells"/> 是六格各放的技能号(0 为空格),
+        /// 技能号在技能簿的目录里认得(<see cref="SkillCatalog.Find"/>)才出状态,等级取技能簿(<see cref="SkillBook.LevelOf"/>,没学会的是 0,不画小字)。
+        /// 画法同主行的 <see cref="IdleSkillSlots"/>:能放、没有冷却、小字不变灰;<see cref="HudSkillState.Slot"/> 是格号 0 到 5,按格号从小到大。
+        /// 技能号为 0 或目录里找不到的格没有状态(那一格只画底);<paramref name="cells"/> 或 <paramref name="book"/> 为 null 时返回空表,多出六格的部分忽略。
+        /// </summary>
+        public static List<HudSkillState> IdleExtensionSlots(IReadOnlyList<int> cells, SkillBook book)
+        {
+            var states = new List<HudSkillState>(HudArt.ExtensionSlotCount);
+            if (cells == null || book == null)
+            {
+                return states;
+            }
+            int count = cells.Count < HudArt.ExtensionSlotCount ? cells.Count : HudArt.ExtensionSlotCount;
+            for (int i = 0; i < count; i++)
+            {
+                int skillId = cells[i];
+                SkillDef def = skillId == 0 ? null : book.Catalog.Find(skillId);
+                if (def != null)
+                {
+                    states.Add(new HudSkillState(i, def, true, 0.0, book.LevelOf(skillId), false));
+                }
+            }
+            return states;
+        }
     }
 
     /// <summary>
