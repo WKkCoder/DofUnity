@@ -99,6 +99,7 @@ public class OnlineLookTests
     {
         yield return new object[] { "a picture of one layer is missing", LookFixture.WeaponHalfImage.FullPath };
         yield return new object[] { "the only picture is missing", LookFixture.WeaponNoImage.FullPath };
+        yield return new object[] { "the picture is in the pack but is not a readable image", LookFixture.WeaponBrokenImage.FullPath };
         yield return new object[] { "only another job has a block", LookFixture.WeaponOtherJob.FullPath };
         yield return new object[] { "no layer variation", LookFixture.WeaponNoLayers.FullPath };
         yield return new object[] { "it is not a weapon", WardrobeFixture.CoatOne.FullPath };

@@ -111,6 +111,27 @@ public class HeroProgressLookSeedTests
     }
 
     [Fact]
+    public void AnUnknownCodeInTheWeaponSlotIsIgnoredWithoutAnException()
+    {
+        using var world = new LookWorld();
+
+        HeroProgress progress = Hero(world, Equip(10, 424242));
+
+        Assert.Null(progress.WornWeaponPath);
+        Assert.Empty(progress.OnlineAvatarItems);
+    }
+
+    [Fact]
+    public void AStackableWhoseScriptCarriesAWeaponPartIsStillNotAWeapon()
+    {
+        using var world = new LookWorld();
+
+        HeroProgress progress = Hero(world, Equip(10, (uint)LookWorld.OddStackableCode));
+
+        Assert.Null(progress.WornWeaponPath);                                            // 种类是可叠加物品:部位号读成武器也不当武器穿
+    }
+
+    [Fact]
     public void TheLastEntryOfASlotWins()
     {
         using var world = new LookWorld();

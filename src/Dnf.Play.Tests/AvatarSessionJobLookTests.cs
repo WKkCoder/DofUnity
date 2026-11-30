@@ -231,6 +231,37 @@ public class AvatarSessionJobLookTests
     }
 
     [Fact]
+    public void AFashionTakenOffAndLaterPutOnAgainIsWornAgain()
+    {
+        using var rig = new Rig();
+        rig.Apply(null, WardrobeFixture.Hat);
+        rig.Session.Sync(rig.Hero);
+        rig.Apply(null);                                                                 // 脱下
+        rig.Session.Sync(rig.Hero);
+        Assert.DoesNotContain(WardrobeFixture.HatArt.Path, rig.Paths());
+
+        rig.Apply(null, WardrobeFixture.Hat);                                            // 同一件再穿上:不能因为"这件已经处理过"就不穿了
+        Assert.True(rig.Session.Sync(rig.Hero));
+
+        Assert.Contains(WardrobeFixture.HatArt.Path, rig.Paths());
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 1, 1), rig.Session.LookReport);
+    }
+
+    [Fact]
+    public void AFashionTakenOffIsNoLongerCountedAsShownEvenWhenOtherFashionIsStillNotDrawable()
+    {
+        using var rig = new Rig();
+        rig.Apply(null, WardrobeFixture.Hat);
+        rig.Session.Sync(rig.Hero);
+
+        rig.Apply(null, WardrobeFixture.Pants, WardrobeFixture.CoatNoImage);             // 帽子脱下;换成穿得上的裤子和缺图的上衣
+        rig.Session.Sync(rig.Hero);
+
+        Assert.DoesNotContain(WardrobeFixture.HatArt.Path, rig.Paths());
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 2, 1), rig.Session.LookReport);   // 下发 2 件,只穿上裤子:脱下的帽子不再算,不会把缺图的上衣"凑"成穿上了
+    }
+
+    [Fact]
     public void AServerFashionOfTheSamePartIsSwappedForTheNewOne()
     {
         using var rig = new Rig();

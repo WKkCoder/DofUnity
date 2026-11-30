@@ -51,6 +51,20 @@ public class AtlasTownWorldJobLookTests
     }
 
     [Fact]
+    public void TheTownSessionOfAnAcceptedLookReadsTheCharacterScriptOfThatJobAndNotTheSwordmans()
+    {
+        using var world = new LookWorld();
+        var town = new AtlasTownWorld(world.Assets, OneAreaAtlas(), 1, withSplashes: false);
+        Assert.True(town.UseJobLook(JobLook.For(2)));
+
+        // 区域在、合成素材里没有它的地图;主角先于地图读,所以报错里写的是主角读的那份角色脚本
+        DnfFormatException error = Assert.Throws<DnfFormatException>(() => town.Create(new TownPlace(1, 1)));
+
+        Assert.Contains(LookFixture.GunnerChr, error.Message);
+        Assert.DoesNotContain(DemoHero.SwordmanChrPath, error.Message);
+    }
+
+    [Fact]
     public void ARejectedLookLeavesThePreviouslyAcceptedOneInPlace()
     {
         using var world = new LookWorld();

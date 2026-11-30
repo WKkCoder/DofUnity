@@ -157,6 +157,7 @@ public class HeroProgressOnlineLookTests
     [InlineData(nameof(LookFixture.WeaponTwoLayer), true)]
     [InlineData(nameof(LookFixture.WeaponHalfImage), false)]
     [InlineData(nameof(LookFixture.WeaponNoImage), false)]
+    [InlineData(nameof(LookFixture.WeaponBrokenImage), false)]
     [InlineData(nameof(LookFixture.WeaponNoLayers), false)]
     [InlineData(nameof(WardrobeFixture.CoatOne), false)]
     public void AWeaponHasShowableLayersOnlyWhenItIsAWeaponWithEveryLayerImageReadable(string which, bool expected)
@@ -168,6 +169,7 @@ public class HeroProgressOnlineLookTests
             nameof(LookFixture.WeaponTwoLayer) => LookFixture.WeaponTwoLayer,
             nameof(LookFixture.WeaponHalfImage) => LookFixture.WeaponHalfImage,
             nameof(LookFixture.WeaponNoImage) => LookFixture.WeaponNoImage,
+            nameof(LookFixture.WeaponBrokenImage) => LookFixture.WeaponBrokenImage,
             nameof(LookFixture.WeaponNoLayers) => LookFixture.WeaponNoLayers,
             _ => WardrobeFixture.CoatOne,
         };
@@ -280,6 +282,34 @@ public class HeroProgressOnlineLookTests
         Assert.Equal(new[] { 3 }, progress.OnlineAvatarItems.Select(i => i.Part));
         Assert.Equal(1, report.AvatarsApplied);
         Assert.Equal(1, report.InvalidEquipSlotCount);
+    }
+
+    [Fact]
+    public void AStackableCodeInAFashionSlotIsUnknownAndNotAnInvalidSlot()
+    {
+        using var world = new LookWorld();
+        HeroProgress progress = world.NewOnlineHero();
+
+        OnlineItemSyncReport report = progress.ApplyOnlineItems(LookWorld.Sync(null, new[] { new OnlineItemSlotEntry(0, (uint)LookWorld.PotionCode) }));
+
+        Assert.Empty(progress.OnlineAvatarItems);
+        Assert.Equal(1, report.UnknownItemCount);                                        // 不是装备:按"不认识的物品"计,不算槽位不对
+        Assert.Equal(0, report.InvalidEquipSlotCount);
+    }
+
+    [Fact]
+    public void AWeaponInTheFirstSlotPastTheFashionRangeIsAnInvalidSlotAndNeverIndexesPastTheFashionTable()
+    {
+        using var world = new LookWorld();
+        HeroProgress progress = world.NewOnlineHero();
+        uint weapon = (uint)world.CodeOf(WardrobeFixture.WeaponStart);
+
+        // 槽 10 是武器槽、不是时装槽;这把武器的部位号恰好也是 10,所以只有槽号上界卡得住它
+        OnlineItemSyncReport report = progress.ApplyOnlineItems(LookWorld.Sync(null, new[] { new OnlineItemSlotEntry(10, weapon) }));
+
+        Assert.Empty(progress.OnlineAvatarItems);
+        Assert.Equal(1, report.InvalidEquipSlotCount);
+        Assert.Equal(0, report.UnknownItemCount);
     }
 
     [Fact]

@@ -78,8 +78,18 @@ internal sealed class LookFixture : IDisposable
     /// <summary>有本职业的块与 [variation],但没有 [layer variation]。</summary>
     public static readonly WardrobeFixture.Equ WeaponNoLayers = new() { Path = "weapon/sword/sw_nolayer.equ", Type = "[weapon]", A = 3, B = 2 };
 
-    /// <summary>这批新增的武器脚本(顺序固定,物品编号按它们在 <see cref="AllEqu"/> 里的位置排)。</summary>
-    public static readonly WardrobeFixture.Equ[] Extras = { WeaponTwoLayer, WeaponHalfImage, WeaponNoImage, WeaponOtherJob, WeaponNoLayers };
+    // 图片的名字在图包里查得到(武器图按文件名找),但包里存的不是合法的 IMG:读不出第 0 帧(B = 7)。
+    // inNpk 为假只是不让通常的"放真图"那一步放它,坏数据由 LookFixture 的构造函数单独放进去。
+    public static readonly WardrobeFixture.Art BrokenArt = Blade("sword0007b.img", 14, -40, 6, 36, (7, 7, 7), inNpk: false);
+
+    public static readonly WardrobeFixture.Equ WeaponBrokenImage = new()
+    {
+        Path = "weapon/sword/sw_broken.equ", Type = "[weapon]", A = 3, B = 7,
+        Layers = new[] { L(3000, "swordb", BrokenArt) },
+    };
+
+    /// <summary>这批新增的武器脚本(顺序固定,物品编号按它们在 <see cref="AllEqu"/> 里的位置排;新的只追加在最后,已有的编号不变)。</summary>
+    public static readonly WardrobeFixture.Equ[] Extras = { WeaponTwoLayer, WeaponHalfImage, WeaponNoImage, WeaponOtherJob, WeaponNoLayers, WeaponBrokenImage };
 
     /// <summary>写进 PVF 的全部装备脚本:装扮夹具原有的加上新增的武器。</summary>
     public static readonly IReadOnlyList<WardrobeFixture.Equ> AllEqu = WardrobeFixture.AllEqu.Concat(Extras).ToArray();
@@ -266,6 +276,7 @@ internal sealed class LookFixture : IDisposable
         {
             images.Add((skin.Path, BuildImg(skin)));
         }
+        images.Add((BrokenArt.Path, new byte[] { 0x01, 0x02, 0x03, 0x04 }));              // 名字在图包里,内容不是 IMG
         File.WriteAllBytes(Path.Combine(Root, "ImagePacks2", "a_look.npk"), TestData.BuildNpk(images));
     }
 
@@ -290,6 +301,14 @@ internal sealed class LookFixture : IDisposable
 internal sealed class LookWorld : IDisposable
 {
     public const int FirstCode = 960001;
+
+    /// <summary>
+    /// 两件可叠加物品的编号(不在装备清单里,走物品目录的另一张清单):一件普通的药水;
+    /// 一件脚本里混进了武器的 <c>[equipment type]</c>,种类仍是可叠加物品、部位号却读成了武器(外观这边不能把它当武器穿)。
+    /// </summary>
+    public const int PotionCode = 961001;
+
+    public const int OddStackableCode = 961002;
 
     private readonly LookFixture _fixture = new();
     private readonly ItemCatalog _catalog;
@@ -400,6 +419,14 @@ internal sealed class LookWorld : IDisposable
                 .Tag("[usable job]").Str("[all]"));
         }
         fx.List(ItemCatalog.EquipmentListPath, list.ToArray());
+        fx.List(ItemCatalog.StackableListPath, (PotionCode, "test/potion.stk"), (OddStackableCode, "test/odd.stk"));
+        fx.Tokens("stackable/test/potion.stk", w => w
+            .Tag("[stackable type]").Str("[waste]").Int(0)
+            .Tag("[stack limit]").Int(100));
+        fx.Tokens("stackable/test/odd.stk", w => w
+            .Tag("[stackable type]").Str("[waste]").Int(0)
+            .Tag("[stack limit]").Int(100)
+            .Tag("[equipment type]").Str("[weapon]").Int(0));
         return new GameData(fx.Build());
     }
 
