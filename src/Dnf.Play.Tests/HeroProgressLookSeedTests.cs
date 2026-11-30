@@ -214,14 +214,19 @@ public class HeroProgressLookSeedTests
 
     // ------------------------------------------------------------------ 外观上身(装扮会话)
 
+    private static TownHero NewHero(LookWorld world)
+    {
+        AniFile ani = AniFile.Parse(TestData.BuildAni(new[] { "A.img" }, Array.Empty<(ushort, byte[])>(), Array.Empty<TestData.AniFrameSpec>()));
+        return new TownHero(world.Base, ani, "rest.ani", ani, "move.ani", new List<WorldRect>(), 0, 0, false);
+    }
+
     [Fact]
     public void TheSeedDressesTheJobLookBeforeAnyEquipmentDataArrives()
     {
         using var world = new LookWorld();
         HeroProgress progress = Hero(world, Equip(world, WardrobeFixture.CoatOne), Equip(world, WardrobeFixture.WeaponStart));
         AvatarSession session = AvatarSession.ForJob(world.Assets, progress, JobLook.For(2), () => world.BareBase);
-        AniFile ani = AniFile.Parse(TestData.BuildAni(new[] { "A.img" }, Array.Empty<(ushort, byte[])>(), Array.Empty<TestData.AniFrameSpec>()));
-        var hero = new TownHero(world.Base, ani, "rest.ani", ani, "move.ani", new List<WorldRect>(), 0, 0, false);
+        TownHero hero = NewHero(world);
 
         session.Sync(hero);
 
@@ -229,5 +234,26 @@ public class HeroProgressLookSeedTests
         string[] paths = hero.Outfit.Layers.Select(l => l.ImagePath).ToArray();
         Assert.Contains(WardrobeFixture.CoatOneFrontArt.Path, paths);
         Assert.Contains(WardrobeFixture.BladeStartArt.Path, paths);
+    }
+
+    [Fact]
+    public void TheSeedLeavesTheSwordmanSessionsWeaponRuleAndItsReportAlone()
+    {
+        using var world = new LookWorld();
+        // 紧凑记录里有一把武器与一件上衣;装备栏里什么也没有
+        HeroProgress progress = Hero(world, Equip(world, WardrobeFixture.WeaponOther), Equip(world, WardrobeFixture.CoatOne));
+        var session = new AvatarSession(world.Assets, progress, () => world.Base, WardrobeFixture.WeaponStart.Path);   // 鬼剑士的老外观会话
+        TownHero hero = NewHero(world);
+
+        session.Sync(hero);
+
+        Assert.False(session.IsJobLook);
+        Assert.Equal(world.Info(WardrobeFixture.WeaponOther).Path, progress.WornWeaponPath);                 // 起点里有这把
+        Assert.Null(progress.WeaponPath);                                                                     // 战斗用的那一侧没有
+        string[] paths = hero.Outfit.Layers.Select(l => l.ImagePath).ToArray();
+        Assert.Contains(WardrobeFixture.BladeStartArt.Path, paths);                                           // 老路径照旧:穿着起手武器
+        Assert.DoesNotContain(WardrobeFixture.BladeOtherArt.Path, paths);                                     // 起点里的那把没有被它画出来
+        Assert.Equal(new OnlineLookReport(0, OnlineWeaponLook.None, 1, 1), session.LookReport);              // 没去画那一把,不记成"跳过";时装照穿
+        Assert.Contains(WardrobeFixture.CoatOneFrontArt.Path, paths);
     }
 }
