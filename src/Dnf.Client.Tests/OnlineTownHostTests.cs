@@ -410,13 +410,14 @@ public sealed class OnlineTownHostTests
         var transport = new RecordingTransport();
         using var controller = OnlineTownController.Create(rig.Host, atlas, areaSyncEnabled: true, log: rig.Log, customTransport: transport);
 
-        transport.Push(new TownInboundEvent(TownInboundKind.Kicked, reasonCode: 8));
+        transport.Push(new TownInboundEvent(TownInboundKind.Kicked, reasonCode: 3));
         controller.Poll(rig.Now += 16);
         rig.Tick();
 
         Assert.Equal(OnlineShellStage.Login, rig.Host.Stage);
-        Assert.Equal(OnlineNoticeKind.Disconnected, rig.Host.Flow.Notice?.Kind);
-        Assert.Contains(rig.SnapshotLogs(), l => l.Contains("DNF_ONLINE stage=town event=disconnect reason=kicked code=8"));
+        Assert.Equal(OnlineNoticeKind.Kicked, rig.Host.Flow.Notice?.Kind);
+        Assert.Equal("账号在别处登录", OnlineShellText.Notice(rig.Host.Flow.Notice, true));
+        Assert.Contains(rig.SnapshotLogs(), l => l.Contains("DNF_ONLINE stage=town event=disconnect reason=kicked code=3"));
 
         // Advancing many frames stays on Login without auto-reconnecting
         int loginsBefore = rig.Backend.Port(0).LoginCalls;
@@ -448,6 +449,7 @@ public sealed class OnlineTownHostTests
 
         Assert.Equal(OnlineShellStage.Login, rig.Host.Stage);
         Assert.Equal(OnlineNoticeKind.Disconnected, rig.Host.Flow.Notice?.Kind);
+        Assert.Equal("与服务器的连接已断开", OnlineShellText.Notice(rig.Host.Flow.Notice, true));
         Assert.Contains(rig.SnapshotLogs(), l => l.Contains("DNF_ONLINE stage=town event=disconnect reason=connection_lost"));
     }
 

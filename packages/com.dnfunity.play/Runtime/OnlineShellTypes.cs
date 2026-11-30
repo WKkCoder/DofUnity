@@ -168,6 +168,22 @@ namespace Dnf.Play
 
         /// <summary>出了意料之外的错误。</summary>
         Unexpected,
+
+        /// <summary>服务端发来 0/199(典型:同账号在别处登录)把这条连接踢下线。排在最后,免得挪动既有类别的数值。</summary>
+        Kicked,
+    }
+
+    /// <summary>
+    /// 连接断开的原因(<see cref="OnlineShellFlow.NotifyDisconnected(ShellDisconnectCause)"/> 带的):
+    /// 掉线(TCP 断开、超时、读写错误……,不知道为什么)与被服务端明确踢下线(收到 0/199)。登录页的提示按它分两句话。
+    /// </summary>
+    public enum ShellDisconnectCause
+    {
+        /// <summary>掉线:原因不明,提示"与服务器的连接已断开"。</summary>
+        Lost = 0,
+
+        /// <summary>被服务端踢下线(0/199):提示"账号在别处登录"。</summary>
+        Kicked = 1,
     }
 
     /// <summary>提示类别的短码与性质。</summary>
@@ -200,6 +216,7 @@ namespace Dnf.Play
                 case OnlineNoticeKind.Disconnected: return "disconnected";
                 case OnlineNoticeKind.Cancelled: return "cancelled";
                 case OnlineNoticeKind.Unexpected: return "unexpected";
+                case OnlineNoticeKind.Kicked: return "kicked";
                 default: return "none";
             }
         }

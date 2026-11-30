@@ -57,6 +57,12 @@ namespace Dnf.Play
         /// <summary>当前这一组菜单项(没开时为空)。</summary>
         public IReadOnlyList<SystemMenuAction> Items => _items;
 
+        /// <summary>
+        /// 选定了、还没被 <see cref="TakeAction"/> 取走的项(只读,不取走);没选或已取走是 <see cref="SystemMenuAction.None"/>。
+        /// 宿主据此知道"菜单刚选定了一项",而流程要等下一次轮询才取走它。
+        /// </summary>
+        public SystemMenuAction PendingAction => _pending;
+
         /// <summary>面板左边(画布 x)。</summary>
         public int PanelX => (ScreenWidth - PanelWidth) / 2;
 

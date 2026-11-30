@@ -421,7 +421,8 @@ public sealed class OnlineTownControllerTests
         Assert.Equal(OnlineShellStage.InGame, rig.Host.Stage);
         rig.Tick();
         Assert.Equal(OnlineShellStage.Login, rig.Host.Stage);
-        Assert.Equal(OnlineNoticeKind.Disconnected, rig.Host.Flow.Notice?.Kind);
+        Assert.Equal(OnlineNoticeKind.Kicked, rig.Host.Flow.Notice?.Kind);
+        Assert.Equal("账号在别处登录", OnlineShellText.Notice(rig.Host.Flow.Notice, true));
     }
 
     [Fact]
@@ -441,6 +442,8 @@ public sealed class OnlineTownControllerTests
         Assert.True(controller.DisconnectLogged);
         rig.Tick();
         Assert.Equal(OnlineShellStage.Login, rig.Host.Stage);
+        Assert.Equal(OnlineNoticeKind.Disconnected, rig.Host.Flow.Notice?.Kind);
+        Assert.Equal("与服务器的连接已断开", OnlineShellText.Notice(rig.Host.Flow.Notice, true));
     }
 
     [Fact]

@@ -120,6 +120,7 @@ namespace Dnf.Client
 
         private State _state = State.Loading;
         private string _message = "Starting…";
+        private bool _failedOnline;        // 最近一次 Fail 发生时联网外壳在不在:在的话失败屏只画通用中文文案、不给目录输入框(M-06)
         private string _dirInput = "";
         private string _argDir;
         private string _shotPath;
@@ -280,6 +281,8 @@ namespace Dnf.Client
         private double _pausedAtMs;
         private bool _paused;
         private bool _hud = true;
+        private bool _hudArg;                         // -dnfhud:联网外壳下强制开调试文字层(联网下默认关,F1 随时可开关)
+        private bool _noHudArg;                       // -dnfnohud:明确关(优先于 -dnfhud)
         private TouchOverlay _touch;
         private bool _touchForced;                    // -dnftouch:桌面上也开触屏操作层(鼠标模拟一根手指)
         private string _touchScriptText;              // -dnftouchscript:按时间表替手指操作
@@ -549,6 +552,10 @@ namespace Dnf.Client
                         break;
                     case "-dnfnohud":
                         _hud = false;
+                        _noHudArg = true;
+                        break;
+                    case "-dnfhud":
+                        _hudArg = true;
                         break;
                     case "-dnffont":
                         if (value != null) { _fontArg = value; i++; }
@@ -1095,7 +1102,7 @@ namespace Dnf.Client
             }
             catch (Exception e)
             {
-                Debug.LogWarning("DNF_AUDIO disabled: " + e.GetType().Name + ": " + e.Message);
+                Debug.LogWarning("DNF_AUDIO disabled: " + HostFailureText.Describe(e));
                 return null;
             }
         }
@@ -1235,7 +1242,7 @@ namespace Dnf.Client
             catch (Exception e)
             {
                 _avatars = null;
-                Debug.Log("DNF_AVATAR problem " + e.GetType().Name + ": " + e.Message);
+                Debug.Log("DNF_AVATAR problem " + HostFailureText.Describe(e));
             }
         }
 
@@ -1268,7 +1275,7 @@ namespace Dnf.Client
             }
             catch (Exception e)
             {
-                Debug.Log("DNF_QUEST problem " + e.GetType().Name + ": " + e.Message);
+                Debug.Log("DNF_QUEST problem " + HostFailureText.Describe(e));
                 _questBook = null;
                 _questHud = null;
             }
@@ -1372,7 +1379,7 @@ namespace Dnf.Client
             }
             catch (IOException e)
             {
-                Debug.Log("DNF_SAVE problem backup failed: " + e.Message);
+                Debug.Log("DNF_SAVE problem backup failed: " + HostFailureText.Describe(e));
             }
         }
 
@@ -1538,22 +1545,24 @@ namespace Dnf.Client
             }
             catch (Exception e)
             {
-                Debug.LogError("DNF_TOWN_DEMO shot failed: " + e);
+                Debug.LogError("DNF_TOWN_DEMO shot failed: " + HostFailureText.Describe(e));
                 Application.Quit(1);
             }
         }
 
         private void Fail(Exception e)
         {
+            bool online = _shell != null;      // DisposeView 会把外壳清掉:先记下是不是联网(M-06)
             DisposeView();
-            Debug.LogError("DNF_TOWN_DEMO failed: " + e);
+            Debug.LogError("DNF_TOWN_DEMO failed: " + HostFailureText.Describe(e));
             if (!string.IsNullOrEmpty(_shotPath))
             {
                 Application.Quit(1);
                 return;
             }
             _state = State.Failed;
-            _message = e.GetType().Name + ": " + e.Message;
+            _failedOnline = online;
+            _message = HostFailureText.ScreenText(online, e);
         }
 
         private void DisposeView()
@@ -1736,6 +1745,11 @@ namespace Dnf.Client
                         TogglePause();
                     }
                 }
+            }
+            if (HostInputPolicy.ShouldResumeAfterMenuPick(_shell != null, _paused, open, _flow.Menu.PendingAction))
+            {
+                // 联网:先手动暂停、再开系统菜单、选了一项——选定的项要流程轮询才执行,而暂停时不轮询,所以选定时同时解除暂停
+                TogglePause();
             }
             if (bagEvent != null)
             {
@@ -2213,6 +2227,18 @@ namespace Dnf.Client
                     hud.AddRange(onlineDungeon);
                 }
             }
+            List<SceneSprite> pausedLine = BuildPausedOverlay();
+            if (pausedLine != null && pausedLine.Count > 0)
+            {
+                if (hud == null)
+                {
+                    hud = pausedLine;
+                }
+                else
+                {
+                    hud.AddRange(pausedLine);
+                }
+            }
             if (hud == null)
             {
                 return menu;
@@ -2222,6 +2248,17 @@ namespace Dnf.Client
                 hud.AddRange(menu);
             }
             return hud;
+        }
+
+        /// <summary>暂停着(没有窗口或系统菜单开着)时居中偏上的一行"已暂停"(没有字体表时是 PAUSED);联网与离线都画。不暂停、窗口开着、没有流程时返回 null。</summary>
+        private List<SceneSprite> BuildPausedOverlay()
+        {
+            if (_flow == null)
+            {
+                return null;
+            }
+            bool windowOpen = _flow.Menu.Open || _flow.Bag.Open || _flow.Shop.Open || _flow.Quests.Open || _flow.Skills.Open;
+            return PausedOverlay.Visible(_paused, windowOpen) ? PausedOverlay.Build(_menuArt) : null;
         }
 
         /// <summary>
@@ -3039,7 +3076,15 @@ namespace Dnf.Client
                     break;
                 case State.NeedDirectory:
                 case State.Failed:
-                    DrawDirectoryPrompt(e);
+                    if (_state == State.Failed && !HostFailureText.OffersDirectoryPrompt(_failedOnline))
+                    {
+                        // 联网下出错:只画通用中文文案(没有"游戏数据目录"输入框,出错与目录无关);关窗口重来
+                        DrawShadowed(new Rect(20, 20, Screen.width - 40, Screen.height - 40), _message);
+                    }
+                    else
+                    {
+                        DrawDirectoryPrompt(e);
+                    }
                     break;
                 default:
                     DrawShadowed(new Rect(20, 20, Screen.width - 40, Screen.height - 40), _message);
@@ -3551,9 +3596,9 @@ namespace Dnf.Client
                         {
                             // 城镇里走到 NPC 身边按空格:有任务的开任务对话窗口,只开商店的直接开商店(本项目自己的占位键位;游戏暂停由 PumpMenu 接着处理)
                         }
-                        else if (!SpaceIsBuffKey)
+                        else if (!SpaceIsBuffKey && HostInputPolicy.SpaceTogglesPause(_flow != null ? _flow.Stage : GameStage.Town, _shell != null))
                         {
-                            TogglePause();
+                            TogglePause();              // 联网下的加载画面不暂停:握手与过场照常往下走
                         }
                         break;
                     case KeyCode.P:
@@ -3659,9 +3704,10 @@ namespace Dnf.Client
                         {
                             _flow.CharacterSelect.Back();   // 结束游戏:宿主在 StepFlow 里看到结果就退出
                         }
-                        else
+                        else if (HostInputPolicy.EscapeFallback(_flow != null ? _flow.Stage : GameStage.Town, _shell != null, InSelect, InCharacterSelect)
+                            == EscapeFallbackAction.Quit)
                         {
-                            Quit();
+                            Quit();                         // 联网下的加载画面忽略 Esc(握手与过场还在走,不该一键关掉整个客户端);其余照旧
                         }
                         break;
                     // 副本结算菜单的热键(原版界面上写的是 F13 再次挑战、F11 选择其它地下城、F12 返回城镇,证据 E-091);
@@ -3729,9 +3775,9 @@ namespace Dnf.Client
                         _flow.CharacterSelect.Click(cx2, cy2);
                     }
                 }
-                else if (_touch == null)
+                else if (HostInputPolicy.ClickTogglesPause(_shell != null, _touch != null))
                 {
-                    TogglePause(); // 触摸屏上没有空格键(开着触屏操作层时有自己的暂停键,点哪里都不再暂停)
+                    TogglePause(); // 触摸屏上没有空格键(开着触屏操作层时有自己的暂停键,点哪里都不再暂停);联网下误点不暂停(会把握手的轮询一并停住)
                 }
             }
         }
@@ -3947,6 +3993,11 @@ namespace Dnf.Client
                     help = _flow.TownWorld is LegacyTownWorld
                         ? "Arrow keys: walk   Enter: open the dungeon map (placeholder: this legacy town has no exits)   Space: pause   F1: hide text   Esc: menu"
                         : "Arrow keys: walk (push into a map edge exit to change area; the last area's right-hand exit opens the dungeon map)   Space: pause   F1: hide text   Esc: menu";
+                }
+                if (_shell != null)
+                {
+                    // 联网下副本与加载画面的键位和离线相反(Esc 是系统菜单、加载画面不响应 Esc 与空格):换成与实际一致的说明
+                    help = HostHelpText.Online(_flow.Stage) ?? help;
                 }
             }
             string shownMap = _session != null ? _session.MapPath : InSelect ? "(dungeon select)" : InCharacterSelect ? "(character select)" : mapPath;
