@@ -218,6 +218,23 @@ public sealed class OnlineSkillFlowTests
     }
 
     [Fact]
+    public async Task A_failed_select_clears_the_snapshot_a_previous_select_left_even_without_reconnecting()
+    {
+        SkillSyncSnapshot snap = SlayerSnapshot();
+        using var rig = new TownHostRig(slot =>
+            slot == 0
+                ? new OnlineSelectReport(true, false, null, OnlineTownHostTests.SelectPayload(1203, 1), null, null, null, snap)
+                : new OnlineSelectReport(false, true, null));
+        rig.EnterInGame(0);
+        Assert.Same(snap, rig.Backend.SkillSync);
+
+        OnlineSelectOutcome failedSelect = await rig.Backend.SelectCharacterAsync(1, CancellationToken.None);   // 没有回选角、也没有重连:清掉旧快照的只能是失败分支自己
+
+        Assert.False(failedSelect.Entered);
+        Assert.Null(rig.Backend.SkillSync);
+    }
+
+    [Fact]
     public void The_real_session_ports_report_mapping_passes_the_skill_snapshot_through_and_leaves_it_null_without_entering()
     {
         SkillSyncSnapshot snap = SlayerSnapshot();

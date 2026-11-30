@@ -231,6 +231,22 @@ public sealed class OnlineSkillSyncAdapterTests
         }, Rows(data));                                                                    // 越界的两条、等级 0 的两条都不在已学里
     }
 
+    // ------------------------------------------------------------------ V6:扩展行里等级 0 的条目
+
+    [Fact]
+    public void V6_ALevelZeroEntryOnTheExtensionRowStillOccupiesItsCellButIsNotLearned()
+    {
+        SkillSyncSnapshot snapshot = SynthSkillWire.SnapshotOf(2,
+            SynthSkillWire.Entry(199, 206, 0),      // 扩展行第二格里放了等级 0 的技能
+            SynthSkillWire.Entry(200, 207, 2));     // 第三格是正常的
+
+        OnlineSkillSyncData data = OnlineSkillSyncAdapter.ToPlayData(snapshot);
+
+        Assert.Equal(new[] { 0, 206, 207, 0, 0, 0 }, data.ExtensionCells);                 // 摆放只认槽号:等级 0 的 206 也占第二格(与主行同一规则,V5)
+        Assert.Equal(new[] { 207, 2, 200 }, Rows(data));                                   // 已学只认等级:206 不在已学里
+        Assert.Equal(new[] { 0, 0, 0, 0, 0, 0 }, data.QuickCells);
+    }
+
     // ------------------------------------------------------------------ 多个 0/19
 
     [Fact]
