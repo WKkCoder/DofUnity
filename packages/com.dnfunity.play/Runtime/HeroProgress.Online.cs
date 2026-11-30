@@ -164,6 +164,8 @@ namespace Dnf.Play
                 awakening: awakening);
             progress._isOnline = true;
             progress._onlineCatalog = new ItemCatalog(data);
+            progress._onlineData = data;            // 非鬼剑士的联网技能视图按真实职业读技能目录(HeroProgress.OnlineSkills.cs)
+            progress._onlineJob = profile.Job;
             progress.HeroName = profile.Name;
             progress.Job = chr.Job;
             progress.IsJobFallback = fallback;
@@ -174,9 +176,10 @@ namespace Dnf.Play
 
         /// <summary>
         /// 宿主入口(公开签名不引用 <c>Dnf.Game</c>,保证无传递引用的客户端程序集在 Unity 下不产生 CS0012):
-        /// 按联网角色档案从数据资源建立不落盘的在线 <see cref="HeroProgress"/>,可选直接应用进城物品同步数据。
+        /// 按联网角色档案从数据资源建立不落盘的在线 <see cref="HeroProgress"/>,可选直接应用进城物品同步数据与技能同步数据
+        /// (<paramref name="skills"/> 没有数据时不调 <see cref="ApplyOnlineSkills"/>,主角与以前一模一样)。
         /// </summary>
-        public static HeroProgress CreateForOnlineHero(DnfAssets assets, OnlineHeroProfile profile, OnlineItemSyncData items = null)
+        public static HeroProgress CreateForOnlineHero(DnfAssets assets, OnlineHeroProfile profile, OnlineItemSyncData items = null, OnlineSkillSyncData skills = null)
         {
             if (assets == null)
             {
@@ -191,6 +194,10 @@ namespace Dnf.Play
             if (progress != null && items != null)
             {
                 progress.ApplyOnlineItems(items);
+            }
+            if (progress != null && skills != null && skills.HasData)
+            {
+                progress.ApplyOnlineSkills(skills);
             }
             return progress;
         }
