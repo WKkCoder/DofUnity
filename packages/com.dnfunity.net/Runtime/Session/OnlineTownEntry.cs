@@ -295,9 +295,36 @@ namespace Dnf.Net.Session
             _runHooks = runHooks;
         }
 
-        /// <summary>跑完整条链;中途失败返回带原因的结果,取消时抛 <see cref="OperationCanceledException"/>。</summary>
-        public async Task<OnlineEntryResult> RunAsync(Action<OnlineStage> onStage = null, CancellationToken cancellationToken = default)
+        /// <summary>
+        /// 选角要试的槽号区间 [<paramref name="first"/>, <paramref name="end"/>):缺省(<paramref name="onlySlot"/> 为 null)是 0 到
+        /// <see cref="OnlineEntrySettings.MaxSlots"/> 减 1,与以前完全一样;给了就只有这一个槽(与 <c>MaxSlots</c> 无关,试不进去就是失败,不顺延到别的槽)。
+        /// 槽号在线上是一个字节,所以给了就必须在 0 到 255 之间,否则抛 <see cref="ArgumentOutOfRangeException"/>(在发出任何网络请求之前)。
+        /// </summary>
+        private void ResolveSlotRange(int? onlySlot, out int first, out int end)
         {
+            if (!onlySlot.HasValue)
+            {
+                first = 0;
+                end = _settings.MaxSlots;
+                return;
+            }
+            int slot = onlySlot.Value;
+            if (slot < 0 || slot > byte.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(onlySlot), "只试一个槽时槽号必须在 0 到 255 之间(选角命令里的槽号是一个字节)");
+            }
+            first = slot;
+            end = slot + 1;
+        }
+
+        /// <summary>
+        /// 跑完整条链;中途失败返回带原因的结果,取消时抛 <see cref="OperationCanceledException"/>。
+        /// <paramref name="onlySlot"/> 缺省为 null:按 0 到 <see cref="OnlineEntrySettings.MaxSlots"/> 减 1 逐槽试到第一个能进的(以前的行为,逐字节不变);
+        /// 给了就只选这一个槽(0 到 255,越界抛 <see cref="ArgumentOutOfRangeException"/>,不发任何网络请求;与 <c>MaxSlots</c> 无关,这个槽进不去就是失败,不顺延到别的槽)。
+        /// </summary>
+        public async Task<OnlineEntryResult> RunAsync(Action<OnlineStage> onStage = null, CancellationToken cancellationToken = default, int? onlySlot = null)
+        {
+            ResolveSlotRange(onlySlot, out int firstSlot, out int endSlot);
             OnlineClientSessionHooks hooks = _runHooks ?? new OnlineClientSessionHooks();
             hooks.AutoHeartbeat = false;
             hooks.InlineCallbacks = true;
@@ -318,7 +345,7 @@ namespace Dnf.Net.Session
 
                 client.EnsureSelectionStage();
                 SelectCharacterResult lastFailureResult = null;
-                for (int slot = 0; slot < _settings.MaxSlots; slot++)
+                for (int slot = firstSlot; slot < endSlot; slot++)
                 {
                     OnlineSelectCharacterResult selected = await client.SelectCharacterAsync(slot, cancellationToken).ConfigureAwait(false);
                     if (selected.Entered)
@@ -348,10 +375,14 @@ namespace Dnf.Net.Session
         /// 从 <see cref="RunAsync"/> 里拆出来,只为让假会话(内存里的管道)能走到真代码;<see cref="RunAsync"/> 把网关、取地址、
         /// 连频道、收启动包接在它前面,行为与拆出来之前一致。<paramref name="connection"/> 是与会话同生死的连接
         /// (真链路是 <see cref="TcpClient"/>,测试里可以是任何 <see cref="IDisposable"/>),成功或失败的结果对象都接管它的释放。
+        /// <paramref name="onlySlot"/> 的含义同 <see cref="RunAsync"/>:缺省 null 是逐槽试(行为不变),给了就只选这一个槽;
+        /// 槽号越界在碰会话与连接之前就抛 <see cref="ArgumentOutOfRangeException"/>(连接仍归调用方)。
         /// </summary>
         internal async Task<OnlineEntryResult> EnterOnSessionAsync(GameClientSession session, string token, uint localAddress,
-            IDisposable connection, Action<OnlineStage> onStage, OnlineTownWindows windows, CancellationToken cancellationToken)
+            IDisposable connection, Action<OnlineStage> onStage, OnlineTownWindows windows, CancellationToken cancellationToken,
+            int? onlySlot = null)
         {
+            ResolveSlotRange(onlySlot, out int firstSlot, out int endSlot);
             OnlineTownWindows w = windows ?? OnlineTownWindows.Default;
 
             onStage?.Invoke(OnlineStage.GameLogin);
@@ -364,7 +395,7 @@ namespace Dnf.Net.Session
 
             onStage?.Invoke(OnlineStage.SelectSlot);
             SelectCharacterResult lastFailureResult = null;
-            for (int slot = 0; slot < _settings.MaxSlots; slot++)
+            for (int slot = firstSlot; slot < endSlot; slot++)
             {
                 OnlineTownSelection selection = await SelectOnSessionAsync(session, slot, earlyFrames, connection, w, cancellationToken).ConfigureAwait(false);
                 if (selection.Result.Entered)
