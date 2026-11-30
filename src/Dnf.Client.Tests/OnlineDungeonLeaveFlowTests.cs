@@ -232,6 +232,33 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(0, rig.Flow.GiveUps);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void A_room_abort_while_the_port_or_the_controller_already_knows_the_connection_is_gone_sends_no_1_45(bool portSaysGone, bool controllerHeardTheEvent)
+    {
+        // 保护:离开计划问"连接还在不在"时,端口的断线状态与控制器自己收到的断线事件,任一为真都算断了(断线的连接上 1/45 发不出去、也没法等):
+        // 进图成功(信念 In)后房间被中止,一条 1/45 也不发,走断线收场(通知宿主断线),"离开"行记 confirmed=na belief=in。
+        // 两种断线来源各测一行:端口只置断线标志、不触发事件;只触发事件、端口还说没断。缺哪一个,断了的连接上都会多出一条 1/45。
+        using var rig = new Rig();
+        ServeRoomDungeon(rig);
+        EnterDungeon(rig);
+        HostedRoomRun run = Assert.IsType<HostedRoomRun>(rig.Flow.Run);
+
+        rig.Port.IsDisconnected = portSaysGone;
+        if (controllerHeardTheEvent)
+        {
+            rig.Port.RaiseDisconnectedEventOnly();
+        }
+        run.Abort(HostedAbort.MoveTimeout);
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=MoveTimeout reported=0 dropped=0 rooms=1 confirmed=na belief=in", rig.Logs());
+        Assert.Equal(1, rig.Disconnects);
+        Assert.Equal(0, rig.Flow.GiveUps);
+    }
+
     // ---------- 合并与只发一次 ----------
 
     [Fact]
