@@ -104,6 +104,8 @@ public sealed class OnlineDungeonFlowGapDefensiveTests
                 ? "event=room status=Ready multi=off spawned=2 expected=2 rooms=1"
                 : "event=room status=Ready multi=off spawned=0 expected=0 rooms=1"),
             P + "event=fail reason=RoomBuildFailed step=Ready",
+            // S-1:进图已成功(服务端把玩家放进了副本),房间没造好是本端决定离开:发 1/45、等到回城串才回选择屏
+            P + "event=leave reason=RoomBuildFailed reported=0 dropped=0 rooms=0 confirmed=true belief=in",
         }, rig.Logs());
         Assert.Equal("online room build failed", Reasons(rig.Flow).Last());
         Assert.Equal(DungeonSelectNoticeKind.RoomFailed, rig.Flow.Select.Notice.Kind);
@@ -119,6 +121,7 @@ public sealed class OnlineDungeonFlowGapDefensiveTests
     {
         // 保护:战斗任务以出错或被取消收场时,控制器拿不到结果,但不会因此抛异常、也不当成结算:按"中止"收尾——
         // 离场与失败日志的原因写占位词 Aborted(没有结果可报),提示是 Aborted,流程记一次失败回城,放权一次。
+        // S-1:战斗任务已经收场,所以补一个只离开的跑器发一次 1/45、等到回城串才回城镇(离开行带 confirmed=true belief=in)。
         using var rig = new Rig();
         ServeRoomDungeon(rig);
         rig.Start();
@@ -136,7 +139,7 @@ public sealed class OnlineDungeonFlowGapDefensiveTests
             P + "event=select outcome=enter difficulty=0 max=3",
             P + "event=enter areakind=unknown entrance=true difficulty=0",
             P + "event=room status=Ready multi=off spawned=2 expected=2 rooms=1",
-            P + "event=leave reason=Aborted reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=Aborted reported=0 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=fail reason=Aborted step=Combat",
         }, rig.Logs());
         Assert.Equal(GameStage.Town, rig.Flow.Stage);

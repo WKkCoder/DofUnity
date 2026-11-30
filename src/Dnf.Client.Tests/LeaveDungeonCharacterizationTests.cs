@@ -87,7 +87,9 @@ public sealed class LeaveDungeonCharacterizationTests
         Assert.Equal(StateTown, rig.ServerState);
         Assert.Equal(1, rig.Server.StrictEventCount("fault_silenced"));
         Assert.Equal(0, rig.CommandCount(16));
-        Assert.Equal(0, rig.CommandCount(45));
+        // S-1:1/15 发出后没等到 0/27,服务端有没有受理不知道(信念 Maybe)——控制器发一次 1/45 把可能已受理的进图撤回;
+        // 严格假服务端在状态 3(城镇)收到 1/45 一律静默忽略,所以服务端状态仍是城镇,宿主也照常回选图(这条不是失败)。
+        Assert.Equal(1, rig.CommandCount(45));
     }
 
     /// <summary>

@@ -1,0 +1,282 @@
+using Dnf.Net.Frame;
+using Dnf.Net.Session;
+using Dnf.Net.Tests;
+using Dnf.Play;
+using static Dnf.Client.Tests.OnlineDungeonFlowGapKit;
+using static Dnf.Client.Tests.OnlineDungeonFlowGapR4Kit;
+
+namespace Dnf.Client.Tests;
+
+/// <summary>
+/// S-1 统一离开副本过程在联网进副本控制器上的行为(场景台 <c>Rig</c>,逻辑时钟轮询;只有"等回城串"的窗口用真实时间,场景台把短窗口调成 150 毫秒):
+/// 服务端信念(<see cref="ServerDungeonBelief"/>)的置位点、进图失败按信念决定"发不发 1/45、等不等、怎么收场"、
+/// 多个触发合并成一次离开且 1/45 只发一次、服务端先踢人时的识别。
+/// 纯函数的全组合表在 <c>DungeonLeavePlanTests</c>,走真 TCP 的端到端在 <c>LeaveDungeonCharacterizationTests</c>。
+/// </summary>
+public sealed class OnlineDungeonLeaveFlowTests
+{
+    private static OnlineDungeonCombatOptions FightOptions(int giveUpTimeoutMs = 5000, bool stopOnServerReturn = false)
+    {
+        return new OnlineDungeonCombatOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            GiveUpTimeout = TimeSpan.FromMilliseconds(giveUpTimeoutMs),
+            SettlementTimeout = TimeSpan.FromSeconds(30),
+            StopOnServerReturn = stopOnServerReturn,
+        };
+    }
+
+    private static int GiveUpCommands(Rig rig)
+    {
+        return rig.Port.Commands.Count(c => c.Class == PacketClass.Cmd && c.PacketId == SessionLifecyclePayloads.GiveUpGamePacketId);
+    }
+
+    /// <summary>逻辑时钟前进 <paramref name="rounds"/> 圈(每圈 20 毫秒),每圈轮询控制器与流程;给后台任务让出一点真实时间。</summary>
+    private static void StepRig(Rig rig, int rounds)
+    {
+        for (int i = 0; i < rounds; i++)
+        {
+            rig.NowMs += 20;
+            rig.Poll();
+            Thread.Sleep(2);
+        }
+    }
+
+    private static CombatKit.ServerFrame Rejection(int packetId, byte code)
+    {
+        return new CombatKit.ServerFrame(CombatKit.Cmd, (ushort)packetId, new byte[] { 0, code });
+    }
+
+    // ---------- 信念的置位点 ----------
+
+    [Fact]
+    public void The_belief_is_none_before_an_entry_maybe_at_the_moment_1_15_goes_out_and_in_once_the_entry_is_confirmed()
+    {
+        // 保护:每局进图从"没在副本里"(None)起;1/15 到达服务端的那一刻已是 Maybe(此刻服务端可能已受理);
+        // 进图成功(收到 0/27 与其后的 0/28、0/29)之后是 In。
+        var seen = new List<(int PacketId, ServerDungeonBelief Belief)>();
+        using var rig = new Rig();
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+        ServeRoomDungeon(rig, onCommand: (cls, id) =>
+        {
+            if (cls == PacketClass.Cmd)
+            {
+                lock (seen)
+                {
+                    seen.Add((id, rig.Ctrl.Belief));
+                }
+            }
+        });
+
+        EnterDungeon(rig);
+
+        lock (seen)
+        {
+            Assert.Equal((OnlineDungeonEntry.StartGamePacketId, ServerDungeonBelief.Maybe), seen[0]);
+        }
+        Assert.Equal(ServerDungeonBelief.In, rig.Ctrl.Belief);
+    }
+
+    [Fact]
+    public void A_rejection_of_1_15_keeps_the_belief_at_none_so_no_1_45_is_sent_and_the_host_goes_straight_back_to_the_select_screen()
+    {
+        // 保护:1/15 被服务端明确拒绝(没收到 0/27):服务端没有把本用户放进副本 → 回 None → 不发 1/45、不写"离开"行,直接回选择屏并弹"被拒"提示。
+        using var rig = new Rig();
+        rig.Port.SetResponder((cls, id, _) => cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId
+            ? new[] { Rejection(OnlineDungeonEntry.StartGamePacketId, 9) }
+            : Array.Empty<CombatKit.ServerFrame>());
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.DoesNotContain(rig.Logs(), l => l.Contains("event=leave", StringComparison.Ordinal));
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(DungeonSelectNoticeKind.Rejected, rig.Flow.Select.Notice.Kind);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
+    [Fact]
+    public void A_rejection_of_1_16_means_the_server_already_put_us_in_the_dungeon_so_one_1_45_follows_and_the_host_waits_for_the_return_string()
+    {
+        // 保护:1/15 已受理(0/27 来过)、1/16 被拒:服务端用户状态仍是 5(在副本里)→ 信念 In → 发一次 1/45,等到回城串才回选择屏;
+        // "离开"行(原因取进图的失败名)带 confirmed=true belief=in;回城确认后信念回 None。
+        using var rig = new Rig();
+        rig.Port.SetResponder((cls, id, _) =>
+        {
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId)
+            {
+                return LoadingFrames();
+            }
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.SelectDungeonPacketId)
+            {
+                return new[] { Rejection(OnlineDungeonEntry.SelectDungeonPacketId, 14) };
+            }
+            return cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId
+                ? ReturnStringFrames()
+                : Array.Empty<CombatKit.ServerFrame>();
+        });
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=Rejected reported=0 dropped=0 rooms=0 confirmed=true belief=in", rig.Logs());
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(DungeonSelectNoticeKind.Rejected, rig.Flow.Select.Notice.Kind);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
+    // ---------- 信念决定的收场 ----------
+
+    [Fact]
+    public void A_silent_1_15_leaves_the_belief_at_maybe_so_one_1_45_goes_out_and_not_hearing_back_is_not_a_failure()
+    {
+        // 保护:1/15 发出去石沉大海(超时):服务端有没有受理不知道(Maybe)→ 发一次 1/45 把可能已受理的进图撤回,
+        // 短窗口里没等到回城串就当"服务端本来就不在副本里"——不是失败:不弹"离开未确认"、不关连接,照常回选择屏(提示仍是进图超时那条),
+        // "离开"行记 confirmed=false belief=maybe。
+        int unconfirmed = 0;
+        using var rig = new Rig(o => o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed));
+        rig.Port.SetResponder((_, _, _) => Array.Empty<CombatKit.ServerFrame>());
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=Timeout reported=0 dropped=0 rooms=0 confirmed=false belief=maybe", rig.Logs());
+        Assert.Equal(0, unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(DungeonSelectNoticeKind.Timeout, rig.Flow.Select.Notice.Kind);
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+    }
+
+    [Fact]
+    public void A_room_abort_the_server_never_answers_ends_unconfirmed_after_the_short_window_without_landing_locally()
+    {
+        // 保护:进图成功(信念 In)后房间被中止,本端发 1/45,服务端不回回城串:不是用户放弃,等的是短窗口(场景台 150 毫秒)而不是 15 秒;
+        // 短窗口到点 → 真异常:不在本地回城镇,通知宿主"离开未确认"(关连接、回登录页),"离开"行记 confirmed=false belief=in。
+        int unconfirmed = 0;
+        using var rig = new Rig(o =>
+        {
+            o.CombatOptions = FightOptions(giveUpTimeoutMs: 60000);   // 用户放弃的窗口故意拉得很长:收场快说明走的是短窗口
+            o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed);
+        });
+        ServeRoomDungeon(rig, onGiveUp: SilentGiveUp);
+        EnterDungeon(rig);
+        HostedRoomRun run = Assert.IsType<HostedRoomRun>(rig.Flow.Run);
+
+        run.Abort(HostedAbort.MoveTimeout);
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Contains(P + "event=leave reason=MoveTimeout reported=0 dropped=0 rooms=1 confirmed=false belief=in", rig.Logs());
+        Assert.Equal(GameStage.Dungeon, rig.Flow.Stage);   // 没有本地假装回城
+        Assert.Equal(0, rig.Flow.GiveUps);
+    }
+
+    // ---------- 合并与只发一次 ----------
+
+    [Fact]
+    public void Triggers_that_arrive_while_a_leave_is_in_flight_merge_into_it_and_the_1_45_is_never_resent()
+    {
+        // 保护:玩家放弃已经在途时,再按一次放弃、房间又被中止,都并进这一次离开——1/45 整个过程只发一次。
+        // 服务端不回(放弃窗口 600 毫秒到点)只是为了把这一次离开拖在途中,让后面两个触发有机会进来。
+        int unconfirmed = 0;
+        using var rig = new Rig(o =>
+        {
+            o.CombatOptions = FightOptions(giveUpTimeoutMs: 600);
+            o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed);
+        });
+        ServeRoomDungeon(rig, onGiveUp: SilentGiveUp);
+        EnterDungeon(rig);
+        HostedRoomRun run = Assert.IsType<HostedRoomRun>(rig.Flow.Run);
+
+        rig.Ctrl.RequestGiveUpDungeon();
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+        rig.Ctrl.RequestGiveUpDungeon();
+        run.Abort(HostedAbort.MoveTimeout);
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(1, rig.Logs().Count(l => l.Contains("event=leave", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void An_abort_that_started_the_leave_swallows_a_later_player_give_up()
+    {
+        // 保护:房间中止先触发了离开(阶段进入"放弃中"),之后玩家再放弃:被吞掉,不重发 1/45、不另起一次离开;
+        // 收场仍按中止记(原因 MoveTimeout、记一次失败),不记成放弃回城。
+        using var rig = new Rig();
+        ServeRoomDungeon(rig);
+        EnterDungeon(rig);
+        HostedRoomRun run = Assert.IsType<HostedRoomRun>(rig.Flow.Run);
+
+        run.Abort(HostedAbort.MoveTimeout);
+        rig.Poll();
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+        rig.Ctrl.RequestGiveUpDungeon();
+        rig.PumpUntilIdle();
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=MoveTimeout reported=0 dropped=0 rooms=1 confirmed=true belief=in", rig.Logs());
+        Assert.Equal(0, rig.Flow.GiveUps);
+        Assert.Equal(1, rig.Flow.Failures);
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+    }
+
+    // ---------- 服务端先踢人 ----------
+
+    [Fact]
+    public void A_full_return_string_while_fighting_without_a_local_1_45_is_a_server_kick_and_lands_in_town_without_sending_one()
+    {
+        // 保护(设计决定 6):战斗中本端没发 1/45,却收到完整回城串(0/23 + 0/24):服务端先把人踢回了城镇——
+        // 不再发 1/45(服务端已在城镇,发了也被忽略)、不等放弃超时,直接回城镇;"离开"行原因 ServerKicked、confirmed=true belief=in;
+        // 这不是本端的失败(没有 fail 行),提示按"中止"弹。
+        using var rig = new Rig(o => o.CombatOptions = FightOptions(stopOnServerReturn: true));
+        ServeRoomDungeon(rig);
+        EnterDungeon(rig);
+
+        foreach (CombatKit.ServerFrame frame in ReturnStringFrames())
+        {
+            rig.Port.CurrentNet.Enqueue(frame);
+        }
+        rig.PumpUntil(() => rig.Flow.Stage == GameStage.Town && rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=ServerKicked reported=0 dropped=0 rooms=1 confirmed=true belief=in", rig.Logs());
+        Assert.DoesNotContain(rig.Logs(), l => l.Contains("event=fail", StringComparison.Ordinal));
+        Assert.Equal(DungeonSelectNoticeKind.Aborted, rig.Ctrl.ActiveNotice?.Kind);
+        Assert.Equal("online abort ServerKicked", Reasons(rig.Flow).Last());
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
+    [Fact]
+    public void Without_the_stop_on_server_return_option_a_return_string_in_the_fight_is_not_taken_for_a_kick()
+    {
+        // 保护:默认(选项关)的战斗里,回城串不会被当成踢人——战斗照旧、不回城、不发 1/45(旧行为不变;只有宿主打开选项才识别)。
+        using var rig = new Rig(o => o.CombatOptions = FightOptions(stopOnServerReturn: false));
+        ServeRoomDungeon(rig);
+        EnterDungeon(rig);
+
+        foreach (CombatKit.ServerFrame frame in ReturnStringFrames())
+        {
+            rig.Port.CurrentNet.Enqueue(frame);
+        }
+        StepRig(rig, 30);
+
+        Assert.Equal(OnlineDungeonFlowPhase.InDungeon, rig.Ctrl.Phase);
+        Assert.Equal(GameStage.Dungeon, rig.Flow.Stage);
+        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.DoesNotContain(rig.Logs(), l => l.Contains("event=leave", StringComparison.Ordinal));
+    }
+}

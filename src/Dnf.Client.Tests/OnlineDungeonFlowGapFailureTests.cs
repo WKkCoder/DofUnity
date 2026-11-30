@@ -54,14 +54,15 @@ public sealed class OnlineDungeonFlowGapFailureTests
         rig.Flow.OnlineStartDungeon(rig.Entries[0], 1);
         rig.PumpUntilIdle();
 
-        // 副本 A 档位 3 → 上限 3;请求难度 1 原样进入;失败发生在等 27 的阶段;断线出口:离开(原因 Disconnected、无击杀、1 间房)+ 失败(会话)
+        // 副本 A 档位 3 → 上限 3;请求难度 1 原样进入;失败发生在等 27 的阶段;断线出口:离开(原因 Disconnected、无击杀、1 间房)+ 失败(会话)。
+        // S-1:离开行带 confirmed=na(连接已断,不发 1/45)与 belief=maybe(1/15 发出后没等到 0/27,服务端有没有受理不知道)
         Assert.Equal(
             new[]
             {
                 P + "event=select outcome=enter difficulty=1 max=3",
                 P + "event=enter areakind=unknown entrance=true difficulty=1",
                 P + "event=fail reason=" + failure + " step=WaitLoadingNotice",
-                P + "event=leave reason=Disconnected reported=0 dropped=0 rooms=1",
+                P + "event=leave reason=Disconnected reported=0 dropped=0 rooms=1 confirmed=na belief=maybe",
                 P + "event=fail reason=Disconnected step=Session",
             },
             rig.Logs());

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Dnf.Net.Session;
 using Dnf.Play;
 using Dnf.Render;
 using UnityEngine;
@@ -42,6 +43,10 @@ namespace Dnf.Client
                 Log = line => Debug.Log(line),
                 NetLog = line => Debug.Log(line),
                 OnDisconnected = () => _shell?.Flow?.NotifyDisconnected(),
+                // S-1:本端发了 1/45 却没等到回城判据(服务端很可能仍把玩家放在副本里):关连接、回登录页并提示,不在本地假装已回城
+                OnLeaveUnconfirmed = () => _shell?.Flow?.NotifyDisconnected(ShellDisconnectCause.LeaveUnconfirmed),
+                // S-1:战斗里本端没发 1/45 就看到完整回城串 = 服务端先把人送回了城镇,直接回城镇(不再等放弃超时)
+                CombatOptions = new OnlineDungeonCombatOptions { StopOnServerReturn = true },
                 CurrentArea = () =>
                 {
                     if (usedAtlas == null || _flow == null || !_flow.Place.HasValue)
