@@ -84,6 +84,8 @@ namespace Dnf.Play
     /// 等级、经验条、SP 与物品快捷槽取自等级进度(<see cref="HeroProgress"/>),所以在副本里打到的经验、买的药水回城后就看得见。
     /// 技能槽里的图标与等级:等级进度接了技能数据时取它的技能簿(M35,学会的技能、等级与六格快捷栏,技能簿一变就重排);否则取角色脚本 [initial value] 里的初始技能表(同 <see cref="HeroSkills.Create(GameData, CharacterDef, int)"/>)。
     /// 联网的非鬼剑士:收到服务端技能树、有技能视图(<see cref="HeroProgress.OnlineSkillView"/>)时按视图的真实职业、视图的技能簿画,SP 数字取视图技能簿的剩余点数(I-2);没有视图时槽位留空(T-E)。
+    /// 联网主角有服务端的扩展技能栏数据(<see cref="HeroProgress.OnlineExtensionCells"/>)、并且至少一格的技能号在所属技能簿(鬼剑士的主簿、非鬼剑士的视图簿)的目录里认得时,
+    /// 主行上方再画一排扩展行(I-5,Q W E R T Y);否则底栏与没有这个功能时逐个相同。
     /// 画的位置在屏幕最下面 91 行,盖住城镇画面底部那条没有地图的暗带。取不到底栏的图包时 <see cref="TryCreate"/> 返回 null,城镇照旧不画底栏。
     /// </summary>
     public sealed class TownHud
@@ -100,6 +102,11 @@ namespace Dnf.Play
         private HeroSkills _viewSkills;
         private SkillBook _viewBuiltFor;
         private int _viewBuiltVersion = -1;
+        // 扩展技能栏(I-5):按"技能簿引用、技能簿变化次数、六格数据的引用"缓存排好的状态,三者都没变就复用(不逐帧分配);没有可画的格时缓存的是 null
+        private List<HudSkillState> _extension;
+        private SkillBook _extensionBuiltFor;
+        private int _extensionBuiltVersion = -1;
+        private IReadOnlyList<int> _extensionBuiltCells;
 
         public TownHud(HudArt hud, HeroSkills skills)
             : this(hud, skills, null, null)
@@ -147,6 +154,34 @@ namespace Dnf.Play
                 _viewBuiltFor = book;
                 _viewBuiltVersion = book.Version;
             }
+        }
+
+        /// <summary>测试用:扩展行的状态一共重排过几次(缓存命中不算)。</summary>
+        internal int ExtensionRebuildCount { get; private set; }
+
+        /// <summary>
+        /// 扩展行此刻要画的状态(I-5):联网主角有扩展行数据(<see cref="HeroProgress.OnlineExtensionCells"/>),并且至少一格的技能号能在所属技能簿的目录里找到时返回;
+        /// 否则返回 null(底栏不画扩展行,逐个同没有这个功能时)。所属技能簿:非鬼剑士取视图的簿(<paramref name="view"/>),鬼剑士取主簿;
+        /// 非鬼剑士没有视图时没有这个职业的目录(主簿是退回用的鬼剑士目录,不能拿来认技能号),不画。技能簿的引用、变化次数或六格数据换了才重排。
+        /// </summary>
+        private IReadOnlyList<HudSkillState> ExtensionStates(HeroProgress progress, OnlineSkillView view)
+        {
+            IReadOnlyList<int> cells = progress.OnlineExtensionCells;
+            SkillBook book = view != null ? view.Skills : (progress.IsJobFallback ? null : progress.Skills);
+            if (cells == null || book == null)
+            {
+                return null;
+            }
+            if (!ReferenceEquals(_extensionBuiltFor, book) || _extensionBuiltVersion != book.Version || !ReferenceEquals(_extensionBuiltCells, cells))
+            {
+                List<HudSkillState> states = HudStates.IdleExtensionSlots(cells, book);
+                _extension = states.Count == 0 ? null : states;
+                _extensionBuiltFor = book;
+                _extensionBuiltVersion = book.Version;
+                _extensionBuiltCells = cells;
+                ExtensionRebuildCount++;
+            }
+            return _extension;
         }
 
         /// <summary>
@@ -201,7 +236,7 @@ namespace Dnf.Play
                 skillPoints = progress.SkillPoints;
             }
             _hud.Build(into, ref order, _vitals.Level, _vitals.HpMax, _vitals.HpMax, _vitals.MpMax, _vitals.MpMax, skillStates, exp,
-                skillPoints, HudStates.ItemSlots(progress));
+                skillPoints, HudStates.ItemSlots(progress), ExtensionStates(progress, view));
             return true;
         }
     }

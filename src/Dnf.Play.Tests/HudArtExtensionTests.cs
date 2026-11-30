@@ -17,12 +17,24 @@ public class HudArtExtensionTests
     private static readonly char[] Letters = { 'Q', 'W', 'E', 'R', 'T', 'Y' };
 
     /// <summary>
-    /// 底栏全套图,外加:扩展背景(标记色 70)、六个字母帧(标记色 = 字母的码值;Q E R 6×7 偏移 (22,21),W T Y 7×7 偏移 (21,21))、
+    /// 底栏全套图,外加:扩展背景与六个字母帧(<see cref="AddExtensionFrames"/>)、
     /// 六个亮图标(帧 20 + n,标记色 100 + n)与六个灰图标(帧 30 + n,标记色 110 + n)。
     /// </summary>
     private static HudArtTests.FakeSprites Sprites(bool backdrop = true, bool letters = true)
     {
         HudArtTests.FakeSprites f = HudArtTests.Hud();
+        AddExtensionFrames(f, backdrop, letters);
+        for (int n = 0; n < 6; n++)
+        {
+            f.Frames[(IconKey, 20 + n)] = HudArtTests.Coded(28, 28, (byte)(100 + n));
+            f.Frames[(IconKey, 30 + n)] = HudArtTests.Coded(28, 28, (byte)(110 + n));
+        }
+        return f;
+    }
+
+    /// <summary>给图集补上扩展行用的图:背景(标记色 70)与六个字母帧(标记色 = 字母的码值;Q E R 6×7 偏移 (22,21),W T Y 7×7 偏移 (21,21))。</summary>
+    internal static void AddExtensionFrames(HudArtTests.FakeSprites f, bool backdrop = true, bool letters = true)
+    {
         if (backdrop)
         {
             f.Frames[(HudArt.ExtensionSlotImage, HudArt.ExtensionSlotFrame)] = HudArtTests.Coded(28, 28, 70);
@@ -36,12 +48,6 @@ public class HudArtExtensionTests
             f.Frames[(HudArt.KeyShortcutImage, 74)] = HudArtTests.Coded(7, 7, (byte)'T', 21, 21);
             f.Frames[(HudArt.KeyShortcutImage, 79)] = HudArtTests.Coded(7, 7, (byte)'Y', 21, 21);
         }
-        for (int n = 0; n < 6; n++)
-        {
-            f.Frames[(IconKey, 20 + n)] = HudArtTests.Coded(28, 28, (byte)(100 + n));
-            f.Frames[(IconKey, 30 + n)] = HudArtTests.Coded(28, 28, (byte)(110 + n));
-        }
-        return f;
     }
 
     private static SkillDef Def(int n) => HudArtTests.SkillWithIcon(900 + n, IconImage, 20 + n, 30 + n);
