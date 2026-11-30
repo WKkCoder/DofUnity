@@ -358,6 +358,27 @@ public class HeroStatusTests
         Assert.Equal((0, taken, 0), (s.Vitals.Hp, s.HeroDamageTaken, s.HeroStatus.Count));
     }
 
+    // 神枪手线 G-1 验收补测:持续伤害跳死装了枪手档案的主角,放的是枪手的死亡语音,不是写死的鬼剑士常量
+    // (这个发声点此前只有鬼剑士一侧的断言,改回鬼剑士常量没有测试会红)。
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void ADamageOverTimeTickKillingAGunnerEmitsTheGunnerDieVoiceAndNeverTheSwordmanOne(int job)
+    {
+        using var arena = NewArena(1f, 100, 100000, E(ActiveStatusKind.Bleeding, 2000, 500));    // 每跳 125,比剩下的血多
+        RoomCombatSession s = arena.Session;
+        s.UseJobProfile(JobCombatProfile.For(job));
+        arena.RunToFirstHit();
+        Assert.False(s.HeroDead);
+        Assert.True(arena.RunUntil(() => s.HeroDead, 100));
+        var cues = new List<SoundCue>();
+        s.DrainSounds(cues);
+        Assert.Contains(cues, c => c.Key == JobVoice.GunnerDie);
+        Assert.Contains(cues, c => c.Key == JobVoice.GunnerHurt);                    // 先前被打中的那一击放的是枪手的受击语音
+        Assert.DoesNotContain(cues, c => c.Key == SwordmanVoice.Die);
+        Assert.DoesNotContain(cues, c => c.Key == SwordmanVoice.Hurt);
+    }
+
     [Fact]
     public void AKillingBlowLeavesNoStatusOnTheCorpse()
     {

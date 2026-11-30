@@ -419,6 +419,38 @@ public class SoundCueTests
         Assert.DoesNotContain("Voice:" + SwordmanVoice.Hurt, keys);
     }
 
+    // 神枪手线 G-1 验收补测:装上枪手档案的会话里,被打中与被打死放的是档案语音表里枪手的那一对标签,不是写死的鬼剑士常量
+    // (两个发声点——被打中一击、致命一击——此前只有鬼剑士一侧的用例,把其中一处改回鬼剑士常量没有任何测试会红)。
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void AGunnerSessionHitEmitsTheGunnerHurtVoiceOncePerHitAndNeverTheSwordmanOne(int job)
+    {
+        using var arena = new SoundArena(null, 340, default, striker: true, vitals: Vitals(), frozen: true);
+        arena.Session.UseJobProfile(JobCombatProfile.For(job));
+        string[] keys = Keys(arena.Run(800));
+        Assert.True(arena.Session.HeroHits >= 1);
+        Assert.Equal(arena.Session.HeroHits, keys.Count(k => k == "Voice:" + JobVoice.GunnerHurt));
+        Assert.DoesNotContain("Voice:" + SwordmanVoice.Hurt, keys);
+        Assert.DoesNotContain("Voice:" + SwordmanVoice.Die, keys);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void AGunnerSessionDeadlyHitEmitsTheGunnerDieVoiceNotTheHurtOneAndNeverTheSwordmanDie(int job)
+    {
+        using var arena = new SoundArena(null, 340, default, striker: true, vitals: Vitals(hpMax: 1), frozen: true);
+        arena.Session.UseJobProfile(JobCombatProfile.For(job));
+        string[] keys = Keys(arena.Run(800));
+        Assert.True(arena.Session.HeroDead);
+        Assert.Contains("Voice:" + JobVoice.GunnerDie, keys);
+        Assert.DoesNotContain("Voice:" + JobVoice.GunnerHurt, keys);
+        Assert.DoesNotContain("Voice:" + SwordmanVoice.Die, keys);
+        Assert.DoesNotContain("Voice:" + SwordmanVoice.Hurt, keys);
+    }
+
     [Fact]
     public void WithoutHeroVitalsNothingHurtsAndNoHeroVoicePlays()
     {
