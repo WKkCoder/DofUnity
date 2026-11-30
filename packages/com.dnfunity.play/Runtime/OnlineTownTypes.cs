@@ -91,7 +91,8 @@ namespace Dnf.Play
             int? serverVillage,
             OnlineTownSnapshotCheck snapshotCheck,
             int? dungeonPermissionCount,
-            bool isSyncedSession = true)
+            bool isSyncedSession = true,
+            IEnumerable<OnlineItemSlotEntry> appearanceSeed = null)
         {
             Slot = slot;
             CharacterUid = characterUid;
@@ -109,6 +110,11 @@ namespace Dnf.Play
             DungeonPermissionCount = dungeonPermissionCount;
             IsSyncedSession = isSyncedSession;
             JobFallback = job != SwordmanJobId;
+            LookSupported = JobLook.IsSupported(job);
+            CombatSupported = job == SwordmanJobId;
+            AppearanceSeed = appearanceSeed == null
+                ? Array.AsReadOnly(new OnlineItemSlotEntry[0])
+                : new List<OnlineItemSlotEntry>(appearanceSeed).AsReadOnly();
         }
 
         public int Slot { get; }
@@ -122,6 +128,14 @@ namespace Dnf.Play
         public string Name { get; }
         public string ClassName { get; }
         public int AppearanceEquipCount { get; }
+
+        /// <summary>
+        /// 选中角色在角色列表里的紧凑装备记录里与外观有关的部分(槽 0 到 9 时装、槽 10 武器,编号不为 0 的,按记录顺序;称号等其它槽不要):
+        /// 城镇外观的起点(<see cref="HeroProgress.SeedOnlineLook"/>)。它在进城前就有、不依赖进城后"自己的详细视图"能不能解开(T-D 的降险办法)。
+        /// 只是物品编号与槽号,不含名字与路径。
+        /// </summary>
+        public IReadOnlyList<OnlineItemSlotEntry> AppearanceSeed { get; }
+
         public int? ServerVillage { get; }
         public OnlineTownSnapshotCheck SnapshotCheck { get; }
         public int? DungeonPermissionCount { get; }
@@ -129,6 +143,30 @@ namespace Dnf.Play
 
         /// <summary>服务端职业不是鬼剑士时为 true:外显与技能退回鬼剑士并在界面与日志中明确声明。</summary>
         public bool JobFallback { get; }
+
+        /// <summary>
+        /// 服务端职业有对应的外观(职业号 0 到 10,<see cref="JobLook.IsSupported"/>):城镇里的主角可以按这个职业画(T-E)。
+        /// 与 <see cref="JobFallback"/> 无关,也不代表宿主已经这么做了(那是 <see cref="LookByJob"/>)。
+        /// </summary>
+        public bool LookSupported { get; }
+
+        /// <summary>
+        /// 副本里的战斗与技能有这个职业的实现:目前只有鬼剑士。为 false 时副本仍按鬼剑士战斗(界面与日志要明说),
+        /// 底栏在城镇里不画鬼剑士的技能图标。恒等于 <c>!JobFallback</c>,单列出来是为了不让"外观能按职业"与"战斗只有鬼剑士"绑在一起。
+        /// </summary>
+        public bool CombatSupported { get; }
+
+        /// <summary>
+        /// 宿主已经让主角按服务端职业显示外观(默认 false:界面与日志用旧文案"暂按鬼剑士显示")。只有宿主确认外观工厂造成功之后才置位(<see cref="ApplyLookState"/>);
+        /// 置位后状态条改成"外观按职业显示,副本战斗与技能暂按鬼剑士"。
+        /// </summary>
+        public bool LookByJob { get; private set; }
+
+        /// <summary>宿主在主角外观按职业造成功(或退回)之后置位;只影响文案,不影响别的标志。</summary>
+        public void ApplyLookState(bool lookByJob)
+        {
+            LookByJob = lookByJob;
+        }
 
         /// <summary>物品/装备/金币同步状态(默认 false,同步落地后按实际写入置位);技能本轮恒为 false。</summary>
         public bool InventorySynced { get; private set; }
@@ -150,6 +188,10 @@ namespace Dnf.Play
             if (!JobFallback)
             {
                 return null;
+            }
+            if (LookByJob)
+            {
+                return OnlineTownOverlay.LookByJobMessage(hasFonts);
             }
             return hasFonts ? "当前仅支持鬼剑士外观与技能，暂按鬼剑士显示" : "ONLY SWORDMAN LOOK/SKILLS SUPPORTED; FALLBACK ACTIVE";
         }
@@ -180,6 +222,18 @@ namespace Dnf.Play
             int awakening = (entry.GrowTypeByte >> 4) & 0x07;
             string className = source.ClassName(entry.Job, growType, awakening)
                 ?? OnlineCharacterRoster.PlaceholderClassName(entry.Job, growType, awakening);
+            var seed = new List<OnlineItemSlotEntry>();
+            if (entry.Equips != null)
+            {
+                foreach (OnlineCharacterEquip equip in entry.Equips)
+                {
+                    // 槽号等于部位号:0 到 9 是时装、10 是武器(E-411);编号 0 是空槽;11 是称号等,与外观无关
+                    if (equip != null && equip.ItemId != 0 && equip.Slot <= EquipmentParts.Weapon)
+                    {
+                        seed.Add(new OnlineItemSlotEntry(equip.Slot, equip.ItemId));
+                    }
+                }
+            }
             return new OnlineHeroProfile(
                 slot,
                 entry.Uid,
@@ -195,7 +249,8 @@ namespace Dnf.Play
                 serverVillage,
                 snapshotCheck,
                 dungeonPermissionCount,
-                isSyncedSession);
+                isSyncedSession,
+                seed);
         }
 
         /// <summary>按原始选中条目字段核对进城快照中的基础槽位/等级/职业/一转信息。</summary>
@@ -351,6 +406,35 @@ namespace Dnf.Play
             if (!goldSynced) parts.Add("gold");
             if (!skillsSynced) parts.Add("skills");
             return parts.Count == 0 ? "none" : string.Join(",", parts);
+        }
+
+        /// <summary>
+        /// 主角外观与服务端数据对账的日志行(T-E):职业号、武器去向、服务端下发的时装件数与跳过数;只有计数与枚举,不含物品编号、名字、路径。
+        /// 对账结果变了才写(宿主比较 <see cref="OnlineLookReport"/>)。
+        /// </summary>
+        public static string Look(OnlineLookReport report)
+        {
+            return "DNF_ONLINE stage=town event=look " + report.ToString();
+        }
+
+        /// <summary>主角没能按服务端职业显示外观(退回鬼剑士外观)的日志行:<paramref name="reason"/> 是 unsupported_job、base_unavailable 一类的枚举词。</summary>
+        public static string LookUnavailable(int job, string reason)
+        {
+            return "DNF_ONLINE stage=town event=look outcome=unavailable job=" + job.ToString(CultureInfo.InvariantCulture)
+                + " reason=" + (string.IsNullOrEmpty(reason) ? "unknown" : reason);
+        }
+
+        /// <summary>
+        /// 进联网副本时写一行:非鬼剑士的主角在副本里仍按鬼剑士战斗(外观 <c>look=job</c> 表示城镇外观按职业画、<c>look=swordman</c> 表示城镇外观也退回了鬼剑士)。
+        /// 末尾的 note 就是界面提示的那句话。
+        /// </summary>
+        public static string CombatFallback(OnlineHeroProfile profile)
+        {
+            int job = profile != null ? profile.Job : EquipRules.SwordmanJob;
+            bool lookByJob = profile != null && profile.LookByJob;
+            return "DNF_ONLINE stage=dungeon event=combatfallback job=" + job.ToString(CultureInfo.InvariantCulture)
+                + " combat=swordman look=" + (lookByJob ? "job" : "swordman")
+                + " note=" + OnlineCombatNotice.Text(true);
         }
 
         public static string AreaChange(string outcome, int? errorCode = null, int? minutes = null)

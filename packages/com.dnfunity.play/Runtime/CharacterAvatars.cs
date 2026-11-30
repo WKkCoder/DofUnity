@@ -60,6 +60,29 @@ namespace Dnf.Play
             return _outfit.SpritesAt(_assets, _pose, _posePath, frame, new TownProjection(0, 0), footX, footY, 0, false, 0, -3);
         }
 
+        /// <summary>
+        /// 基础形象(站立动画也读到了才有);读不到是 null(原因在 <see cref="Failure"/>)。第一次取时才读数据。
+        /// 联网选角界面用它做底座,穿上服务端角色列表里的武器与时装(<see cref="DnfJobAvatars"/>)。
+        /// </summary>
+        public AvatarOutfit BaseOutfit
+        {
+            get { return Prepare() ? _outfit : null; }
+        }
+
+        /// <summary>
+        /// 同 <see cref="Pose"/>,但穿的是 <paramref name="outfit"/>(站立动画与摆法完全一样);<paramref name="outfit"/> 为 null 就用基础形象。
+        /// 站立动画或基础形象读不到时返回空列表。
+        /// </summary>
+        public IReadOnlyList<SceneSprite> PoseWith(AvatarOutfit outfit, long ageMs, int footX, int footY)
+        {
+            if (!Prepare())
+            {
+                return Array.Empty<SceneSprite>();
+            }
+            int frame = _timeline.FrameAt(ageMs);
+            return (outfit ?? _outfit).SpritesAt(_assets, _pose, _posePath, frame, new TownProjection(0, 0), footX, footY, 0, false, 0, -3);
+        }
+
         private bool Prepare()
         {
             if (_tried)

@@ -42,14 +42,18 @@ namespace Dnf.Play
             return new CharacterSelectScene(assets, new DnfCharacterAvatars(assets), assets.LoadAni);
         }
 
-        /// <summary>联网选角的素材:同 <see cref="From"/>,头像换成按职业给基础形象的 <see cref="DnfJobAvatars"/>(外壳阶段机的真名册用)。</summary>
+        /// <summary>
+        /// 联网选角的素材:同 <see cref="From"/>,头像换成按职业给基础形象的 <see cref="DnfJobAvatars"/>(外壳阶段机的真名册用),
+        /// 并给带服务端装备记录的角色穿上武器与时装(<see cref="OnlineSlotLook"/>,画不出来的件跳过)。
+        /// </summary>
         public static CharacterSelectScene ForOnline(DnfAssets assets)
         {
             if (assets == null)
             {
                 throw new ArgumentNullException(nameof(assets));
             }
-            return new CharacterSelectScene(assets, new DnfJobAvatars(assets), assets.LoadAni);
+            var look = new OnlineSlotLook(assets);
+            return new CharacterSelectScene(assets, new DnfJobAvatars(assets, dress: look.Dress), assets.LoadAni);
         }
     }
 

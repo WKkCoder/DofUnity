@@ -27,6 +27,7 @@ namespace Dnf.Client
 
         private readonly Dictionary<ushort, OnlineItemSlotEntry> _bagSlots = new Dictionary<ushort, OnlineItemSlotEntry>();
         private readonly Dictionary<ushort, OnlineItemSlotEntry> _wornSlots = new Dictionary<ushort, OnlineItemSlotEntry>();
+        private readonly Dictionary<ushort, OnlineItemSlotEntry> _avatarSlots = new Dictionary<ushort, OnlineItemSlotEntry>();   // 身上的时装槽 0..9(只管外观)
         private readonly HashSet<ushort> _avatarBagSlots = new HashSet<ushort>();
         private readonly HashSet<ushort> _cargoSlots = new HashSet<ushort>();
         private readonly HashSet<ushort> _petBagSlots = new HashSet<ushort>();
@@ -121,7 +122,8 @@ namespace Dnf.Client
                 unmodeledCargoCount: _cargoSlots.Count,
                 unmodeledPetBagCount: _petBagSlots.Count,
                 unmodeledAccountCargoCount: _accountCargoSlots.Count,
-                unmodeledExpandEquipCount: _unmodeledExpandEquipCount);
+                unmodeledExpandEquipCount: _unmodeledExpandEquipCount,
+                wornAvatars: OnlineItemSyncAdapter.SortedEntries(_avatarSlots));
         }
 
         /// <summary>把当前权威影子状态投影到 <paramref name="progress"/>(并同步 <paramref name="profile"/> 标志)。</summary>
@@ -253,6 +255,10 @@ namespace Dnf.Client
                     {
                         _wornSlots[entry.Slot] = OnlineItemSyncAdapter.ToSlotEntry(entry, isEquip: true);
                     }
+                    else if (entry != null && OnlineItemSyncAdapter.IsAvatarEquipSlot(entry.Slot))
+                    {
+                        _avatarSlots[entry.Slot] = OnlineItemSyncAdapter.ToSlotEntry(entry, isEquip: true);
+                    }
                 }
             }
             if (snapshot.BodyEquip != null)
@@ -265,6 +271,10 @@ namespace Dnf.Client
                     if (entry != null && OnlineItemSyncAdapter.IsWornEquipSlot(entry.Slot))
                     {
                         _wornSlots[entry.Slot] = OnlineItemSyncAdapter.ToSlotEntry(entry, isEquip: true);
+                    }
+                    else if (entry != null && OnlineItemSyncAdapter.IsAvatarEquipSlot(entry.Slot))
+                    {
+                        _avatarSlots[entry.Slot] = OnlineItemSyncAdapter.ToSlotEntry(entry, isEquip: true);
                     }
                 }
             }
@@ -370,6 +380,18 @@ namespace Dnf.Client
                 for (int i = 0; i < ops.Count; i++)
                 {
                     ItemUpdateOperation op = ops[i];
+                    if (OnlineItemSyncAdapter.IsAvatarEquipSlot(op.Slot))
+                    {
+                        if (op.IsDelete)
+                        {
+                            _avatarSlots.Remove(op.Slot);
+                        }
+                        else if (op.Entry != null)
+                        {
+                            _avatarSlots[op.Slot] = OnlineItemSyncAdapter.ToSlotEntry(op.Entry, isEquip: true);
+                        }
+                        continue;
+                    }
                     if (!OnlineItemSyncAdapter.IsWornEquipSlot(op.Slot))
                     {
                         continue;

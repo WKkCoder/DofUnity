@@ -74,6 +74,8 @@ namespace Dnf.Play
         private AvatarOutfit _outfit;
         private string _outfitWeapon;
         private readonly Func<string> _weaponPath;
+        private JobLook _jobLook;                  // 联网主角按服务端职业显示外观时的职业(T-E);没设就是老行为(鬼剑士)
+        private AvatarOutfit _jobBase;
 
         /// <param name="withSplashes">为 false 时换区域一律不停加载画面(无人值守检查与离屏对拍用)。</param>
         /// <param name="weaponPath">给了就在每次造城镇会话时取主角现在穿着的武器的脚本路径(没穿返回 null,用起手的演示武器,证据 E-118);武器变了才重造外观。</param>
@@ -112,8 +114,41 @@ namespace Dnf.Play
 
         public TownPlace Return { get; }
 
+        /// <summary>
+        /// 联网主角按服务端职业显示外观(T-E):之后造的城镇会话里,主角用 <paramref name="look"/> 这个职业的角色脚本(站立、走、跑)与基础形象(不带武器),
+        /// 武器与时装由外面的装扮会话(<see cref="AvatarSession.ForJob"/> 经 <see cref="AvatarTownWorld"/>)穿上。基础形象读不出来(返回 false)时什么也不改、仍是老行为。
+        /// 不调用这个方法(离线、鬼剑士)时,本类的行为与以前一字不差。
+        /// </summary>
+        public bool UseJobLook(JobLook look)
+        {
+            if (look == null)
+            {
+                throw new ArgumentNullException(nameof(look));
+            }
+            AvatarOutfit baseOutfit;
+            try
+            {
+                baseOutfit = look.CreateBase(_assets);
+            }
+            catch (Dnf.Data.DnfFormatException)
+            {
+                return false;
+            }
+            if (baseOutfit == null)
+            {
+                return false;
+            }
+            _jobLook = look;
+            _jobBase = baseOutfit;
+            return true;
+        }
+
         public IHeroSession Create(TownPlace place)
         {
+            if (_jobLook != null)
+            {
+                return TownWorld.CreateSession(_assets, _atlas, place, _jobBase, _jobLook.ChrPath);
+            }
             string weapon = _weaponPath?.Invoke() ?? DemoHero.StarterWeapon;
             if (_outfit == null || !string.Equals(weapon, _outfitWeapon, StringComparison.OrdinalIgnoreCase))
             {

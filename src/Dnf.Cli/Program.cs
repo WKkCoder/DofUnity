@@ -203,6 +203,9 @@ namespace Dnf.Cli
         /// <summary>charcreate-shot --job:基础职业编号 0..10。</summary>
         public int CharCreateJob { get; set; }
 
+        /// <summary>job-look-check --only-job:只查这个职业(0..10);默认 -1 是 11 个职业都查。</summary>
+        public int JobFilter { get; set; } = -1;
+
         /// <summary>charcreate-shot --name:输入框预填的合成角色名。</summary>
         public string CharCreateName { get; set; } = "Hero900";
 
@@ -473,6 +476,10 @@ namespace Dnf.Cli
             "  dnf equip-check [--level N] [--seed N]\n" +
             "      装备栏与穿脱(证据 E-118):整库扫描能掉落的装备,检查类型、可用职业与穿戴规则的结构,剑魂能穿的武器有没有外观图层与每个攻击动作的动画,\n" +
             "      再让一个 --level 级的剑魂把每个部位随机一件穿得上的穿上、全部脱下,核对装备栏、背包与面板加成的账(数值、物品名与件数来自本机的数据,只打印在终端,不要抄进入库的文件;通过与否只看结构)。\n" +
+            "  dnf job-look-check [--only-job 0..10]\n" +
+            "      联网城镇里主角按服务端职业显示外观(T-E):逐个职业走宿主同一个入口(基础外观 → 用这个职业的角色脚本造城镇主角 → 站立、行走、奔跑各出一帧),\n" +
+            "      统计每个职业能穿的武器与时装有多少画得出来、武器五个动作的动画齐不齐;出图到 out/job-look/(每个职业一张城镇画面、三个动作的总览、枪手穿上时装与武器的对照、选角头像的对照),\n" +
+            "      并核对每张图里主角像素不是空的,任何一项不满足退出码为 1(件数来自本机的数据,只打印在终端,不要抄进入库的文件;不打印物品名与路径)。\n" +
             "  dnf enhance-check [--seed N]\n" +
             "      强化、附魔、套装、品级(r15-enhance):读强化表(Etc/upgrade.etc、Etc/amplifyupgrade.etc)、品级样本与整份物品清单,检查结构(表读得进来、惩罚类型与概率在服务端的取值范围、每个稀有度总是成功能升到封顶、\n" +
             "      总是失败时惩罚与表一致、失败频率落在期望附近;套装穿齐才生效、少一件不生效;附魔卡有部位表;真实装备穿上后汇总等于各件加叠加项之和)。环境变量 DNF_ENHANCE_DUMP 给了目录就把表、物品、品级、抽档的规范文本写进去,\n" +
@@ -705,6 +712,11 @@ namespace Dnf.Cli
                         break;
                     case "--job":
                         opts.CharCreateJob = int.TryParse(NextValue(args, ref i), out int charJob) ? charJob : throw new UserError("--job 需要整数");
+                        break;
+                    case "--only-job":
+                        opts.JobFilter = int.TryParse(NextValue(args, ref i), out int onlyJob) && onlyJob >= 0 && onlyJob < Dnf.Game.EquipRules.JobCount
+                            ? onlyJob
+                            : throw new UserError("--only-job 需要 0 到 " + (Dnf.Game.EquipRules.JobCount - 1) + " 的整数");
                         break;
                     case "--name":
                         opts.CharCreateName = NextValue(args, ref i);
@@ -1047,6 +1059,8 @@ namespace Dnf.Cli
                     return ItemCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
                 case "equip-check":
                     return EquipCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
+                case "job-look-check":
+                    return JobLookCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
                 case "enhance-check":
                     return EnhanceCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
                 case "title-check":
