@@ -138,6 +138,25 @@ namespace Dnf.Play
     }
 
     /// <summary>
+    /// 创建角色的名字框与删除角色的确认框共用的"这个字符能不能进输入框"(纯谓词)。不能的有:控制字符(小于空格的与 DEL)与私用区(U+E000..U+F8FF)——
+    /// macOS 上方向键、功能键会以私用区字符(U+F700 起)混进宿主交来的输入字符串,进了角色名就是看不见的垃圾字符,还会随创建/删除请求发给服务器。
+    /// <b>代理项(U+D800..U+DFFF)照收</b>,与这两个框一直以来的做法一致:成对的代理项是补充平面的字符(删除确认名可能要逐字输入它们,
+    /// 创建名则由名字检查报"不支持超出基本多文种平面的字符"),孤立的代理项字节数按 0 算、名字检查报编码无效——都交给校验去判断,不在键盘这一层吞掉。
+    /// 登录页的过滤(<see cref="LoginScreen.AcceptsChar"/>)不同:账号与口令只用 ASCII,代理项与私用区一概不要;这里不改它。
+    /// </summary>
+    public static class CharacterNameInput
+    {
+        public static bool AcceptsChar(char c)
+        {
+            if (c < ' ' || c == '\u007f')
+            {
+                return false;
+            }
+            return c < '\uE000' || c > '\uF8FF';
+        }
+    }
+
+    /// <summary>
     /// 联网创建角色模态面板（11 个职业选择 + 默认站立形象预览 + 名字输入框 + 确定/取消）。
     /// 布局未对拍原版（无原版创角界面基线与读码；按自家版式实现，职业预览复用 <see cref="DnfJobAvatars"/> 默认站立动画）。
     /// </summary>
@@ -290,7 +309,7 @@ namespace Dnf.Play
                         changed = true;
                     }
                 }
-                else if (c >= ' ' && c != '\u007f' && _name.Length < MaxInputChars)
+                else if (CharacterNameInput.AcceptsChar(c) && _name.Length < MaxInputChars)
                 {
                     _name += c;
                     changed = true;
@@ -634,7 +653,7 @@ namespace Dnf.Play
                         changed = true;
                     }
                 }
-                else if (c >= ' ' && c != '\u007f' && _confirmName.Length < MaxInputChars)
+                else if (CharacterNameInput.AcceptsChar(c) && _confirmName.Length < MaxInputChars)
                 {
                     _confirmName += c;
                     changed = true;
