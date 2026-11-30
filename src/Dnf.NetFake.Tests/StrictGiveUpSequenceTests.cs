@@ -56,6 +56,27 @@ public sealed class StrictGiveUpSequenceTests
         Assert.Equal("信封内层", events[8].Note);
     }
 
+    /// <summary>
+    /// 放弃窗口各帧的线上载荷长度 = 整帧总长 − 15 字节帧头:0/9 → 17、0/24 → 16、0/3 → 8、0/36 → 12、0/2 → 57
+    /// (T-L 4.(e) 更正了 NOTES 里的 25 与 66:那是拿 6 字节头算的)。0/9 与 0/2 是压缩的内层(存储块 zlib:11 字节开销加明文 6、46 字节),
+    /// 0/24 的 16 = 12 字节明文 + 4 字节包尾,0/3 与 0/36 是 8、12 字节的未压缩信封内层。总长(32、31、23、27、72)不变。
+    /// </summary>
+    [Fact]
+    public async Task The_wire_payload_lengths_are_total_minus_15_header_17_16_8_12_and_57()
+    {
+        using var rig = new StrictRig();
+        FakeProtocolClient client = await rig.DungeonAsync();
+
+        List<SessionEvent> events = await GiveUpAsync(rig, client);
+
+        Assert.Equal(9, events.Count);
+        Assert.Equal(17, events[1].FrameLength - 15);   // 0/9
+        Assert.Equal(16, events[2].FrameLength - 15);   // 0/24
+        Assert.Equal(8, events[4].FrameLength - 15);    // 0/3
+        Assert.Equal(12, events[6].FrameLength - 15);   // 0/36
+        Assert.Equal(57, events[8].FrameLength - 15);   // 0/2
+    }
+
     [Fact]
     public async Task The_two_compressed_inner_frames_inflate_to_6_and_46_bytes_and_the_others_are_not_compressed()
     {
