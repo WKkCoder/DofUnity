@@ -436,6 +436,16 @@ namespace Dnf.Play
         }
 
         /// <summary>
+        /// 这一槽的技能在本技能表的职业(<see cref="Job"/>)下有没有放法:与 <see cref="Cast"/> 里的第一道检查是同一个判断
+        /// (没有放法的槽按键只会得到 <see cref="SkillCastResult.NotImplemented"/>,不扣魔法、不进冷却)。
+        /// 副本底栏(I-6)用它把放不出来的格画成灰的;<paramref name="slot"/> 为 null 返回 false。
+        /// </summary>
+        public bool IsSlotImplemented(HeroSkillSlot slot)
+        {
+            return slot != null && IsImplemented(Job, slot);
+        }
+
+        /// <summary>
         /// 某个技能学到的等级(配方里"要求学会某技能才进下一段"的判定用);按技能簿创建时自动接上,没接就都当没学。
         /// </summary>
         public Func<int, int> SkillLevelOf { get; set; }
