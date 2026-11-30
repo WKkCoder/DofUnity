@@ -50,6 +50,25 @@ internal sealed class GunnerShapedFixture : IDisposable
 
     public const int MultiDungeonId = 7;
 
+    /// <summary>
+    /// 带出口物件的合成副本定义(迷宫同 <see cref="MultiDungeonPath"/>:2 × 1,起点 (0, 0),首领格 (1, 0)),登记在 <see cref="GatedDungeonId"/> 号上,
+    /// 配一张写了左、右两侧 [pathgate pos] 的房间地图 <see cref="GatedMapPath"/>(<see cref="GatedMapId"/> 号;放在单独的目录里,免得混进 <see cref="DungeonPath"/> 按目录找房间的候选)。
+    /// 出口物件是十个编号共用的一个空壳(没有部件,不用图):多房间工厂在这份数据上造起始房间,左侧是墙、右侧是通向首领格的出口——
+    /// 房间里有出口,"宿主把出口交给战斗会话"才看得见。整局测试不用它(整局会走多房间的换房流程,假服没有);只给直接调多房间工厂(<c>OnlineMultiRoomSetup.CreateRoom</c>)的白盒测试用。
+    /// </summary>
+    public const string GatedDungeonPath = "dungeon/gtest/gated.dgn";
+
+    public const int GatedDungeonId = 8;
+
+    public const string GatedMapDir = "map/gtestgate/";
+
+    public const string GatedMapPath = GatedMapDir + "gated.map";
+
+    public const int GatedMapId = 906;
+
+    /// <summary>出口物件的十个编号(<c>[pathgate object]</c>):从这个数起连续十个,都指向同一个空壳物件。</summary>
+    private const int GateObjectIdBase = 811;
+
     public const int MapMonsterX = 360;
 
     public const int MapMonsterY = 60;
@@ -252,11 +271,30 @@ internal sealed class GunnerShapedFixture : IDisposable
             (RoomMapDir + "tile/t0.til", NewScript().Tag("[pass type]").Int(new int[14 * 6]).Build()),
 
             // 副本目录与地图目录:副本目录里没有 DungeonPath 这个副本(房间候选改按地图目录与副本同名的老约定找),地图目录登记这间房
-            ("dungeon/dungeon.lst", NewScript().Int(99).Str("Other/Other.dgn").Int(MultiDungeonId).Str("gtest/multi.dgn").Build()),
+            ("dungeon/dungeon.lst", NewScript().Int(99).Str("Other/Other.dgn").Int(MultiDungeonId).Str("gtest/multi.dgn").Int(GatedDungeonId).Str("gtest/gated.dgn").Build()),
             (MultiDungeonPath, NewScript()
                 .Tag("[maze info]").Tag("[size]").Int(2, 1).Tag("[greed]").Str("BBEE").Tag("[start map]").Int(0, 0).Tag("[boss map]").Int(1, 0).Tag("[/maze info]")
                 .Build()),
-            ("map/map.lst", NewScript().Int(RoomMapId).Str("gtest/room.map").Build()),
+            ("map/map.lst", NewScript().Int(RoomMapId).Str("gtest/room.map").Int(GatedMapId).Str("gtestgate/gated.map").Build()),
+
+            // 带出口物件的副本定义与房间地图(见 GatedDungeonPath):十个出口物件编号共用一个空壳物件,地图只写左、右两侧的出口位置
+            (GatedDungeonPath, NewScript()
+                .Tag("[pathgate object]").Int(GateObjectIdBase, GateObjectIdBase + 1, GateObjectIdBase + 2, GateObjectIdBase + 3, GateObjectIdBase + 4,
+                    GateObjectIdBase + 5, GateObjectIdBase + 6, GateObjectIdBase + 7, GateObjectIdBase + 8, GateObjectIdBase + 9)
+                .Tag("[maze info]").Tag("[size]").Int(2, 1).Tag("[greed]").Str("BBEE").Tag("[start map]").Int(0, 0).Tag("[boss map]").Int(1, 0).Tag("[/maze info]")
+                .Build()),
+            (GatedMapPath, NewScript()
+                .Tag("[type]").Str("[normal]")
+                .Tag("[greed]").Str("BB")
+                .Tag("[dungeon]").Int(GatedDungeonId)
+                .Tag("[tile]").Str("tile/t0.til", "tile/t0.til", "tile/t0.til", "tile/t0.til", "tile/t0.til")
+                .Tag("[pathgate pos]").Int(16, MapMonsterY, 1100, MapMonsterY)
+                .Tag("[dungeon start area]").Int(300, MapMonsterY - 20, 60, 40)
+                .Tag("[monster]").Int(MonsterCode, 0, 0, MapMonsterX, MapMonsterY, 0, 1, 0).Str("[fixed]", "[normal]")
+                .Build()),
+            (GatedMapDir + "tile/t0.til", NewScript().Tag("[pass type]").Int(new int[14 * 6]).Build()),
+            ("passiveobject/passiveobject.lst", GateObjectCatalog()),
+            ("passiveobject/mapobject/pathgate/gtest/gate.obj", NewScript().Tag("[layer]").Str("[normal]").Build()),
         };
         if (demoWeaponPath != null)
         {
@@ -339,6 +377,17 @@ internal sealed class GunnerShapedFixture : IDisposable
     private Script NewScript()
     {
         return new Script(this);
+    }
+
+    /// <summary>passiveobject.lst:十个出口物件编号(从 <see cref="GateObjectIdBase"/> 起)都指向同一个空壳物件脚本。</summary>
+    private byte[] GateObjectCatalog()
+    {
+        Script list = NewScript();
+        for (int i = 0; i < 10; i++)
+        {
+            list.Int(GateObjectIdBase + i).Str("MapObject/PathGate/GTest/Gate.obj");
+        }
+        return list.Build();
     }
 
     /// <summary>按"标记 / 字符串 / 整数 / 浮点"一个个拼出标记流脚本。</summary>

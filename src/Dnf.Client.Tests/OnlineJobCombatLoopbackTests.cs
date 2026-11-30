@@ -351,6 +351,7 @@ public sealed class OnlineJobCombatLoopbackTests
         Assert.Equal(job, session.CombatJob);
         Assert.Equal(job, session.Character.Job);
         Assert.Equal(job, session.Skills.Job);
+        Assert.Same(h.Progress, session.Progress);                                  // 建房函数把联网主角的等级进度交给了战斗会话
         Assert.Equal(2, session.Hero.AttackCount);
         Assert.Same(profile.HoldFramePolicy, session.Hero.HoldFramePolicy);
         Assert.Null(HeroLook.WeaponPathOf(session.Hero.Outfit));
