@@ -83,7 +83,7 @@ public sealed class DungeonLookRuleTests
         //   rest:a、c 两个,只取第一个(a);waiting:空串跳过、取第一个非空的(c),后面的 a 不取;
         //   move:第一个非空动画读不出 → 这个标签没有动作(第二个 a 不接力);dash:第一个动画没有帧 → 当不存在(第二个 a 也不接力);
         //   attack:三个里读不出的跳过、其余全取(a、c);dashattack:a;jump:有两行,只读第一行的第一个(a);jumpattack:c;
-        //   damage 1:a、damage 2:c(两个都算种类 damage);down:a;buff:c;sit 与 etc 不算
+        //   damage 1:a、damage 2:c(两个都算种类 damage);down:前面有个逗号分隔符(Text 非空但不是字符串值,跳过)、再取第一个动画 a;buff:c;sit 与 etc 不算
         string d = fx.ChrDir + "animation/";
         var expected = new (DungeonMotionKind Kind, string Path, string Frames)[]
         {

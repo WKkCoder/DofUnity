@@ -430,6 +430,13 @@ internal sealed class GunnerShapedFixture : IDisposable
             return this;
         }
 
+        /// <summary>分隔符(如逗号):不是字符串值,但 Text 非空——读动作路径时必须按种类跳过它,而不是只看 Text。</summary>
+        public Script Sep(string text)
+        {
+            _tokens.Add(((byte)TokenType.Separator, _owner.Intern(text)));
+            return this;
+        }
+
         public Script Float(params float[] values)
         {
             foreach (float v in values)
@@ -793,7 +800,7 @@ internal sealed class GunnerShapedFixture : IDisposable
             .Tag("[buff motion]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
             .Tag("[damage motion 1]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
             .Tag("[damage motion 2]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
-            .Tag("[down motion]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[down motion]").Sep(",").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
             .Tag("[sit motion]").Str("animation/g1b_a.ani")
             .Tag("[etc motion]").Str("animation/g1b_c.ani")
             .Build()));

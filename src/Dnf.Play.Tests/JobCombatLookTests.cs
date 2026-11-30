@@ -494,6 +494,30 @@ public sealed class JobCombatLookTests
 
         Assert.False(look.Active);
         Assert.Same(before, hero.Outfit);
+
+        // 记为失败之后,即使服务端又给了好装备,直接同步也不再重试、不再动主角
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.GunA, fx.CapA));
+        Assert.False(look.IsStale());
+        Assert.False(look.Sync(hero));
+        Assert.False(look.Active);
+        Assert.Same(before, hero.Outfit);
+    }
+
+    [Fact]
+    public void Worn_stats_without_a_hero_never_throw_out_of_the_look_chain_and_mark_it_failed()
+    {
+        // 没有主角(取外观上的武器时空引用)属于"任何异常都退回":不抛,按老算法(只看装备栏)给数,外观链记为失败
+        using var w = new GunnerLookWorld(JobCombatProfile.GunnerJob);
+        GunnerShapedFixture fx = w.Fx;
+        TownHero hero = fx.CreateHero();
+        HeroProgress progress = w.NewHeroWearing(fx.CapA);
+        JobCombatLook look = JobCombatLook.TryCreate(w.Assets, progress, w.Profile, hero);
+        Assert.True(look.Active);
+
+        EquipmentStats stats = look.WornStats(w.Assets, null, progress);
+
+        Assert.Equal(HeroPanel.WornEquipment(w.Assets, null, progress), stats);
+        Assert.False(look.Active);
     }
 
     // ------------------------------------------------------------------ (g) 没有外观链的会话:什么都不变;日志行只在有外观链时有
