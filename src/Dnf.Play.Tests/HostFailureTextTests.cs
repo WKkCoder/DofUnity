@@ -27,6 +27,10 @@ public sealed class HostFailureTextTests
     [InlineData("at A.B.D in /p/D.cs:1", "A.B.D")]
     // 没有 "at " 前缀(Unity 日志风格)
     [InlineData("Dnf.Client.TownDemo:Fail (System.Exception) (at /srv/x/TownDemo.cs:1554)", "Dnf.Client.TownDemo:Fail")]
+    // 第一帧没有圆括号、后面一帧有:只在第一行里找(只用 \n 分行,后一帧的圆括号不能算成第一帧的)
+    [InlineData("at Foo.Bar\n   at Baz.Qux(System.String x)", "Foo.Bar")]
+    // 同上,而且开头就是换行(第 0 位是换行、第一行是空的):空行跳过,取第一个非空行
+    [InlineData("\nat Foo.Bar\n   at Baz.Qux(System.String x)", "Foo.Bar")]
     public void The_throw_site_is_the_type_and_method_of_the_first_frame_without_arguments_or_paths(string stackTrace, string expected)
     {
         Assert.Equal(expected, HostFailureText.ThrowSite(stackTrace));
