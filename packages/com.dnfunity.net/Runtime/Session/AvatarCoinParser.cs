@@ -53,7 +53,14 @@ namespace Dnf.Net.Session
         /// <summary>解析。</summary>
         public static bool TryParse(byte[] payload, out AvatarCoinNotice notice)
         {
+            return TryParse(payload, out notice, out _);
+        }
+
+        // 带失败结构信息的重载(诊断用,见 ItemReadFailure):读不通时给出读取游标的偏移;旧公开签名委托它,解析行为只此一份。
+        internal static bool TryParse(byte[] payload, out AvatarCoinNotice notice, out ItemReadFailure failure)
+        {
             notice = null;
+            failure = default;
             if (payload == null)
             {
                 return false;
@@ -61,12 +68,14 @@ namespace Dnf.Net.Session
             PacketReader reader = new PacketReader(payload);
             if (!reader.TryGetByte(out byte flag))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
             if (flag == 0)
             {
                 if (!reader.TryGetByte(out byte errorCode))
                 {
+                    failure = ItemReadFailure.At(reader);
                     return false;
                 }
                 notice = new AvatarCoinNotice(flag, errorCode, 0, reader.Remaining);
@@ -74,6 +83,7 @@ namespace Dnf.Net.Session
             }
             if (!reader.TryGetUInt(out uint coin))
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
             notice = new AvatarCoinNotice(flag, 0, coin, reader.Remaining);

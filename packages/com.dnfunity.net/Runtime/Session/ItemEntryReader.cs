@@ -56,7 +56,8 @@ namespace Dnf.Net.Session
         }
 
         /// <summary>
-        /// 读一个条目。成功时游标停在条目之后;失败返回假并给出原因(<paramref name="fault"/>),游标位置未定义。
+        /// 读一个条目。成功时游标停在条目之后;失败返回假并给出原因(<paramref name="fault"/>),游标位置按契约未定义。
+        /// (实现上读取器不回退,失败后游标停在放弃处;探针的被拒帧归因 <see cref="ItemReadFailure"/> 把它当诊断提示用,有测试钉住,不作为解析契约。)
         /// <paramref name="kindResolver"/> 只在需要物品类型的形状里被调用(宠物栏、身上装备、装备详细记录;删除标记条目不调用),可为 null:
         /// 此时宠物栏与身上装备的非删除条目失败(<see cref="ItemEntryFault.KindUnresolved"/>),装备详细记录按槽位近似。
         /// </summary>

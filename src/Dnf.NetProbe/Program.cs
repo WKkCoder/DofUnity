@@ -95,7 +95,8 @@ internal static class Program
             {
                 return 3;
             }
-            // 进城成功后的三条脱敏计数行:PROBE_ITEMS(与以前一字不差)、PROBE_SKILLS、PROBE_LOOK(见 OnlineEntryProbeLines,有单元测试)。
+            // 进城成功后的三条脱敏计数行:PROBE_ITEMS(与以前一字不差)、PROBE_SKILLS、PROBE_LOOK;
+            // 物品快照里有被整包拒绝的帧时再多一行 PROBE_ITEMS_REJECT(只含被拒帧的类/包号/长度/原因与结构位置,见 OnlineEntryProbeLines,有单元测试)。
             foreach (string probeLine in OnlineEntryProbeLines.Format(result))
             {
                 Console.WriteLine(probeLine);

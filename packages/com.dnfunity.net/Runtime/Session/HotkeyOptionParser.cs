@@ -49,7 +49,14 @@ namespace Dnf.Net.Session
         /// <summary>解析。</summary>
         public static bool TryParse(byte[] payload, out HotkeyOptionNotice notice)
         {
+            return TryParse(payload, out notice, out _);
+        }
+
+        // 带失败结构信息的重载(诊断用,见 ItemReadFailure):读不通时给出读取游标的偏移;旧公开签名委托它,解析行为只此一份。
+        internal static bool TryParse(byte[] payload, out HotkeyOptionNotice notice, out ItemReadFailure failure)
+        {
             notice = null;
+            failure = default;
             if (payload == null)
             {
                 return false;
@@ -60,6 +67,7 @@ namespace Dnf.Net.Session
                 || length != BlockLength
                 || BindingCount * 2 > reader.Remaining)
             {
+                failure = ItemReadFailure.At(reader);
                 return false;
             }
 
@@ -68,6 +76,7 @@ namespace Dnf.Net.Session
             {
                 if (!reader.TryGetUShort(out bindings[i]))
                 {
+                    failure = ItemReadFailure.At(reader);
                     return false;
                 }
             }

@@ -20,6 +20,11 @@ namespace Dnf.Net.Session
     /// 装备详细记录(用户信息本人视图、备用装备组)没有回调时按槽位近似(槽 ≤ 9 为装扮类、槽 22 为宠物类),该近似样本从未触发过、未经验证。
     /// 回调必须无副作用、不抛异常(解析器不会捕获它的异常)。
     /// </para>
+    /// <para>
+    /// 被拒帧归因(纯诊断旁路):每一帧被整包拒绝的帧(计入 <see cref="ItemSyncSnapshot.FramesMalformed"/> 的那些,含缺回调的)还会在
+    /// <see cref="ItemSyncSnapshot.RejectedFrames"/> 记一条只含结构信息的记录(类别、包号、载荷长度、拒绝原因,拿得到时的空间号、条目故障类型、读取失败偏移)。
+    /// 各解析器带 <see cref="ItemReadFailure"/> 的 internal 重载给出偏移与故障;旧公开签名委托它们,解析行为与归约结果不变。
+    /// </para>
     /// </summary>
     public static class ItemSyncParser
     {
@@ -55,17 +60,20 @@ namespace Dnf.Net.Session
                         continue;
                     }
                     seen++;
-                    switch (Dispatch(frame, kindResolver, reducer))
+                    Outcome outcome = Dispatch(frame, kindResolver, reducer, out ItemReadFailure failure);
+                    switch (outcome)
                     {
                         case Outcome.Parsed:
                             parsed++;
                             break;
                         case Outcome.Malformed:
                             malformed++;
+                            reducer.Reject(frame, ItemFrameRejectReason.Malformed, failure);
                             break;
                         case Outcome.KindUnresolved:
                             malformed++;
                             unresolved++;
+                            reducer.Reject(frame, ItemFrameRejectReason.KindUnresolved, failure);
                             break;
                     }
                 }
@@ -74,8 +82,10 @@ namespace Dnf.Net.Session
             return reducer.Build(seen, parsed, malformed, unresolved);
         }
 
-        private static Outcome Dispatch(DecodedFrame frame, IItemKindResolver kindResolver, Reducer reducer)
+        // failure:被拒(返回 Malformed / KindUnresolved)时由各解析器的 internal 重载填写的结构信息(偏移与条目故障类型),其余情况是 default。
+        private static Outcome Dispatch(DecodedFrame frame, IItemKindResolver kindResolver, Reducer reducer, out ItemReadFailure failure)
         {
+            failure = default;
             byte[] payload = frame.Payload;
             int id = frame.Header.PacketId;
 
@@ -83,7 +93,7 @@ namespace Dnf.Net.Session
             {
                 if (id == AvatarCoinParser.PacketId)
                 {
-                    if (AvatarCoinParser.TryParse(payload, out AvatarCoinNotice coin))
+                    if (AvatarCoinParser.TryParse(payload, out AvatarCoinNotice coin, out failure))
                     {
                         reducer.AvatarCoin = coin;
                         return Outcome.Parsed;
@@ -101,7 +111,7 @@ namespace Dnf.Net.Session
             switch (id)
             {
                 case ItemListParser.PacketId:
-                    if (ItemListParser.TryParse(payload, kindResolver, out ItemListNotice space, out ItemParseStatus spaceStatus))
+                    if (ItemListParser.TryParse(payload, kindResolver, out ItemListNotice space, out ItemParseStatus spaceStatus, out failure))
                     {
                         reducer.ApplySpace(space);
                         return Outcome.Parsed;
@@ -109,7 +119,7 @@ namespace Dnf.Net.Session
                     return spaceStatus == ItemParseStatus.KindUnresolved ? Outcome.KindUnresolved : Outcome.Malformed;
 
                 case ItemUpdateParser.PacketId:
-                    if (ItemUpdateParser.TryParse(payload, kindResolver, out ItemUpdateNotice update, out ItemParseStatus updateStatus))
+                    if (ItemUpdateParser.TryParse(payload, kindResolver, out ItemUpdateNotice update, out ItemParseStatus updateStatus, out failure))
                     {
                         reducer.ApplyUpdate(update);
                         return Outcome.Parsed;
@@ -117,7 +127,7 @@ namespace Dnf.Net.Session
                     return updateStatus == ItemParseStatus.KindUnresolved ? Outcome.KindUnresolved : Outcome.Malformed;
 
                 case CeraParser.PacketId:
-                    if (CeraParser.TryParse(payload, out CeraNotice cera))
+                    if (CeraParser.TryParse(payload, out CeraNotice cera, out failure))
                     {
                         reducer.Cera = cera;
                         return Outcome.Parsed;
@@ -125,7 +135,7 @@ namespace Dnf.Net.Session
                     return Outcome.Malformed;
 
                 case CreatureAttributeParser.PacketId:
-                    if (CreatureAttributeParser.TryParse(payload, out CreatureAttributeNotice creatures))
+                    if (CreatureAttributeParser.TryParse(payload, out CreatureAttributeNotice creatures, out failure))
                     {
                         reducer.Creatures = creatures;
                         return Outcome.Parsed;
@@ -133,7 +143,7 @@ namespace Dnf.Net.Session
                     return Outcome.Malformed;
 
                 case ContinuousItemListParser.CoolTimePacketId:
-                    if (ContinuousItemListParser.TryParse(payload, out ContinuousItemListNotice coolTime))
+                    if (ContinuousItemListParser.TryParse(payload, out ContinuousItemListNotice coolTime, out failure))
                     {
                         reducer.CoolTimeItems = coolTime;
                         return Outcome.Parsed;
@@ -141,7 +151,7 @@ namespace Dnf.Net.Session
                     return Outcome.Malformed;
 
                 case ContinuousItemListParser.EffectPacketId:
-                    if (ContinuousItemListParser.TryParse(payload, out ContinuousItemListNotice effect))
+                    if (ContinuousItemListParser.TryParse(payload, out ContinuousItemListNotice effect, out failure))
                     {
                         reducer.EffectItems = effect;
                         return Outcome.Parsed;
@@ -149,7 +159,7 @@ namespace Dnf.Net.Session
                     return Outcome.Malformed;
 
                 case ItemLockParser.PacketId:
-                    if (ItemLockParser.TryParse(payload, out ItemLockNotice locks))
+                    if (ItemLockParser.TryParse(payload, out ItemLockNotice locks, out failure))
                     {
                         reducer.ItemLocks = locks;
                         return Outcome.Parsed;
@@ -157,7 +167,7 @@ namespace Dnf.Net.Session
                     return Outcome.Malformed;
 
                 case ExpandEquipParser.PacketId:
-                    if (ExpandEquipParser.TryParse(payload, kindResolver, out ExpandEquipNotice expand))
+                    if (ExpandEquipParser.TryParse(payload, kindResolver, out ExpandEquipNotice expand, out failure))
                     {
                         reducer.ExpandEquips.Add(expand);
                         return Outcome.Parsed;
@@ -165,7 +175,7 @@ namespace Dnf.Net.Session
                     return Outcome.Malformed;
 
                 case MaxEquipLevelParser.PacketId:
-                    if (MaxEquipLevelParser.TryParse(payload, out MaxEquipLevelNotice maxLevel))
+                    if (MaxEquipLevelParser.TryParse(payload, out MaxEquipLevelNotice maxLevel, out failure))
                     {
                         reducer.MaxEquipLevel = maxLevel;
                         return Outcome.Parsed;
@@ -173,7 +183,7 @@ namespace Dnf.Net.Session
                     return Outcome.Malformed;
 
                 case HotkeyOptionParser.PacketId:
-                    if (HotkeyOptionParser.TryParse(payload, out HotkeyOptionNotice hotkey))
+                    if (HotkeyOptionParser.TryParse(payload, out HotkeyOptionNotice hotkey, out failure))
                     {
                         reducer.HotkeyOption = hotkey;
                         return Outcome.Parsed;
@@ -181,7 +191,7 @@ namespace Dnf.Net.Session
                     return Outcome.Malformed;
 
                 case UserInfoViewParser.PacketId:
-                    if (UserInfoViewParser.TryParse(payload, kindResolver, out UserInfoViewNotice view, out UserInfoViewStatus viewStatus))
+                    if (UserInfoViewParser.TryParse(payload, kindResolver, out UserInfoViewNotice view, out UserInfoViewStatus viewStatus, out failure))
                     {
                         if (view.IsPublicView)
                         {
@@ -232,6 +242,46 @@ namespace Dnf.Net.Session
             public CreatureAttributeNotice Creatures;
             public readonly List<UserInfoViewNotice> PublicViews = new List<UserInfoViewNotice>();
             public readonly List<ExpandEquipNotice> ExpandEquips = new List<ExpandEquipNotice>();
+
+            private readonly List<ItemRejectedFrame> _rejected = new List<ItemRejectedFrame>();
+            private int _rejectedOmitted;
+
+            /// <summary>
+            /// 记一帧被整包拒绝的物品类帧(只记结构信息,不碰任何归约状态):已满 <see cref="ItemSyncSnapshot.MaxRejectedFrames"/> 条就只计数。
+            /// 被拒的帧原本就没有进归约,所以这里不影响任何已有结果。
+            /// </summary>
+            public void Reject(DecodedFrame frame, ItemFrameRejectReason reason, ItemReadFailure failure)
+            {
+                if (_rejected.Count >= ItemSyncSnapshot.MaxRejectedFrames)
+                {
+                    _rejectedOmitted++;
+                    return;
+                }
+                byte[] payload = frame.Payload;
+                _rejected.Add(new ItemRejectedFrame(
+                    frame.Header.Class,
+                    frame.Header.PacketId,
+                    payload != null ? payload.Length : 0,
+                    reason,
+                    SpaceIdOf(frame),
+                    failure.Fault,
+                    failure.Offset));
+            }
+
+            // 空间号只对物品空间包(0/13)与物品增量包(0/14)有意义:就是载荷第一个字节(不管是否受支持的空间号);载荷读不到第一个字节时没有值。
+            private static int? SpaceIdOf(DecodedFrame frame)
+            {
+                byte[] payload = frame.Payload;
+                int id = frame.Header.PacketId;
+                if (frame.Header.Class == PacketClass.Noti
+                    && (id == ItemListParser.PacketId || id == ItemUpdateParser.PacketId)
+                    && payload != null
+                    && payload.Length >= 1)
+                {
+                    return payload[0];
+                }
+                return null;
+            }
 
             private SpaceBuilder Builder(ItemSpace space)
             {
@@ -321,7 +371,9 @@ namespace Dnf.Net.Session
                     seen,
                     parsed,
                     malformed,
-                    kindUnresolved);
+                    kindUnresolved,
+                    _rejected.ToArray(),
+                    _rejectedOmitted);
             }
         }
     }
