@@ -263,6 +263,28 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
     }
 
+    [Fact]
+    public void A_start_room_that_cannot_be_built_whose_1_45_gets_no_return_string_ends_unconfirmed_and_does_not_land_on_the_select_screen()
+    {
+        // 保护:进图成功(信念 In)但起始房造不出(场景台缺省的建房工厂返回"没有房间"),本端发一次 1/45,服务端不回回城串 →
+        // 短窗口(场景台 150 毫秒)到点后未确认收场:不重建选择屏,通知宿主"离开未确认"一次,"离开"行记 confirmed=false belief=in。
+        // 起始房失败但服务端回了回城串的落点(回选择屏)由 LeaveDungeonCharacterizationTests 的 L05 钉着。
+        int unconfirmed = 0;
+        using var rig = new Rig(o => o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed));
+        rig.Port.SetResponder((cls, id, _) => EntryReply(cls, id) ?? Array.Empty<CombatKit.ServerFrame>());   // 入口按标准回包,1/45 一声不吭
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Contains(P + "event=leave reason=RoomBuildFailed reported=0 dropped=0 rooms=0 confirmed=false belief=in", rig.Logs());
+        Assert.DoesNotContain("online room build failed", Reasons(rig.Flow));   // 没有走"起始房失败 → 重建选择屏"的落点
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
