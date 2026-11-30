@@ -1881,12 +1881,16 @@ namespace Dnf.Play
                 heroPanel = progress != null ? HeroPanel.FromStats(progress.Level, progress.Stats, worn) : HeroPanel.FromChr(chr, vitals.Level, worn);
             }
             // 技能快捷槽:有等级进度并接上了技能数据时按它的技能簿排(学会的技能、等级、快捷栏,M35);否则按角色的初始技能表(老行为)
-            HeroSkills heroSkills = profile != null ? HeroSkills.Create(data, chr, profile.Job)
+            // 联网主角的底栏来源(I-6):有职业档案又有同职业的技能视图(A 类)时技能表按视图簿排,联网鬼剑士(C 类)只多画扩展行;其余(B、D 类)为 null,走下面原来的写法
+            DungeonSkillBar skillBar = DungeonSkillBar.For(profile, progress);
+            HeroSkills heroSkills = skillBar != null && skillBar.IsJobView ? skillBar.CreateSkills(data, chr)
+                : profile != null ? HeroSkills.Create(data, chr, profile.Job)
                 : progress != null && progress.HasSkillData ? HeroSkills.Create(data, chr, 0, progress.Skills) : HeroSkills.Create(data, chr, 0);
             var session = new RoomCombatSession(assets, room, actors, strikes, seed, dash, jump, heroSkills, hasWeapon ? weapon.StunMs : 0,
                 hasWeapon ? weapon.DelayRate : -1f, stunTable, vitals, vitals != null ? MonsterDamage.LoadConstants(assets) : null, weaponSound, heroPanel,
                 progress, expWeight, difficulty);
             session.Character = chr;
+            session.UseSkillBar(skillBar);                                           // 联网主角的底栏来源(I-6):B、D 类为 null,空操作
             session.UseJobProfile(profile);                                          // 职业战斗档案(G-1):没有档案是空操作
             session.UseStatuses(data.ActiveStatuses);                                // 怪物招式带的异常状态(M43,E-136)
             // 脚本召唤([SUMMON MONSTER],E-134):造怪走同一个构造器,等级夹到难度表这一档的行数以内;要在 AttachActs 之前装,预读才知道读哪些怪物
@@ -4650,15 +4654,33 @@ namespace Dnf.Play
             }
         }
 
+        // 联网主角的底栏来源(I-6):A 类(职业档案 + 同职业的技能视图)与 C 类(联网鬼剑士)才有;B、D 类为 null,底栏与没有这个功能时逐个相同
+        private DungeonSkillBar _skillBar;
+
+        internal DungeonSkillBar SkillBar => _skillBar;
+
+        /// <summary>造会话时装上底栏来源(<see cref="DungeonSkillBar.For"/>,null 是空操作)。</summary>
+        internal void UseSkillBar(DungeonSkillBar bar)
+        {
+            _skillBar = bar;
+        }
+
         /// <summary>
         /// 原版底栏(<see cref="HudArt"/>,证据 E-088):血球、魔法球、等级牌、SP 数字与 A S D 技能槽(能放亮;冷却中、主角腾不出手或魔法不够时灰,冷却中另盖遮罩,证据 E-112)。
         /// 技能槽按 <see cref="Skills"/> 的次序对应 A、S、D。
+        /// 有底栏来源(<see cref="DungeonSkillBar"/>,I-6)时:A 类的 SP 取视图簿的剩余点数,A、C 类在主行上方画扩展行(认得至少一格才画);其余一字不变。
         /// </summary>
         private void AddHud(List<SceneSprite> into, ref int order)
         {
             HeroVitals v = Vitals;
             // 经验条(证据 E-111):有等级进度才画;分子是本级已攒的经验,分母是本级一共要攒的,等级 85 盖满级图
             HudExp? exp = Progress == null ? (HudExp?)null : new HudExp(Progress.ExpInLevel, Progress.LevelSpan, Progress.Level == Leveling.MaxLevel);
+            if (_skillBar != null)
+            {
+                _hud.Build(into, ref order, v.Level, v.Hp, v.HpMax, v.Mp, v.MpMax, SkillSlotStates(), exp, _skillBar.SkillPoints ?? Progress?.SkillPoints, ItemSlotStates(),
+                    _skillBar.ExtensionStates());
+                return;
+            }
             _hud.Build(into, ref order, v.Level, v.Hp, v.HpMax, v.Mp, v.MpMax, SkillSlotStates(), exp, Progress?.SkillPoints, ItemSlotStates());
         }
 
@@ -4704,6 +4726,8 @@ namespace Dnf.Play
         /// <summary>
         /// 技能槽此刻的显示状态(证据 E-112):主角此刻腾不出手(挥击、放技能、受伤、腾空、倒下)或魔法不够时,图标变灰、小字变灰;
         /// 只是冷却中,图标变灰、小字仍是金色,另按剩余比例盖冷却遮罩。没有生命值对象(无伤害模式)时没有底栏,返回空表。
+        /// 技能表按职业视图簿排的会话(<see cref="DungeonSkillBar.IsJobView"/>,I-6)里,没有放法的格(<see cref="HeroSkills.IsSlotImplemented"/>)恒画灰:
+        /// 图标灰、小字灰(与"魔法不够"同一种灰)、不盖冷却遮罩(它不会进冷却);有放法的格照上面的规则。
         /// </summary>
         public IReadOnlyList<HudSkillState> SkillSlotStates()
         {
@@ -4718,6 +4742,11 @@ namespace Dnf.Play
             {
                 HeroSkillSlot s = Skills.Slots[i];
                 bool castable = free && v.Mp >= s.ConsumeMp;
+                if (_skillBar != null && _skillBar.IsJobView && !Skills.IsSlotImplemented(s))
+                {
+                    states.Add(new HudSkillState(s.Position, s.Def, false, 0.0, s.Level, true));
+                    continue;
+                }
                 states.Add(new HudSkillState(s.Position, s.Def, s.Ready && castable, s.CooldownFraction, s.Level, !castable));
             }
             return states;
