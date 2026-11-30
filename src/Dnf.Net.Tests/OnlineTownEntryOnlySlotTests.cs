@@ -149,7 +149,38 @@ public sealed class OnlineTownEntryOnlySlotTests
         Assert.Empty(rig.RequestedPorts);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(8)]
+    public async Task RunAsync_without_onlySlot_tries_exactly_MaxSlots_slots_when_every_slot_is_refused(int maxSlots)
+    {
+        // 缺省区间的两头:从 0 号起,到 MaxSlots 个槽为止(不看缺省常量 6,也不多试一个)
+        var rig = new OnlineFlowRig();
+        rig.Settings.MaxSlots = maxSlots;
+        rig.ScriptFactory = _ => Script(_ => Refused());
+
+        OnlineEntryResult result = await GatewayTestSupport.Bounded(rig.CreateTownEntry().RunAsync(), 20);
+
+        Assert.False(result.Entered);
+        Assert.Equal(OnlineFailure.NoUsableSlot, result.Failure);
+        Assert.Equal(Enumerable.Range(0, maxSlots).Select(i => (byte)i).ToArray(), SelectedSlots(rig.Channels[0].Pipe));
+    }
+
     // ======== EnterOnSessionAsync(内存版,与 RunAsync 同一套区间) ========
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(8)]
+    public async Task EnterOnSession_without_onlySlot_tries_exactly_MaxSlots_slots_when_every_slot_is_refused(int maxSlots)
+    {
+        (OnlineEntryResult result, DungeonEntryPipe pipe, _, _) = await InMemory(_ => Refused(), maxSlots, onlySlot: null);
+
+        Assert.False(result.Entered);
+        Assert.Equal(OnlineFailure.NoUsableSlot, result.Failure);
+        Assert.Equal(Enumerable.Range(0, maxSlots).Select(i => (byte)i).ToArray(), SelectedSlots(pipe));
+    }
 
     [Fact]
     public async Task EnterOnSession_without_onlySlot_tries_the_slots_in_order_as_before()
