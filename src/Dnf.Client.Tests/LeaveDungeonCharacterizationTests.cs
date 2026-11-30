@@ -74,7 +74,7 @@ public sealed class LeaveDungeonCharacterizationTests
 
     /// <summary>
     /// L-03:1/15 发出去没有任何回应(超时) → 宿主回选图;服务端没收到/没处理,状态仍是城镇。
-    /// (在真服上,"1/15 石沉大海"最常见的成因恰恰是服务端用户状态不是 3,见 L-32。)
+    /// (真服上"1/15 石沉大海"的一个典型成因恰恰是服务端用户状态不是 3,见 L-32;没有真服出现频率的数据,这是推断。)
     /// </summary>
     [Fact]
     public void L03_entry_without_any_reply_to_1_15_times_out_and_server_stays_in_town()
