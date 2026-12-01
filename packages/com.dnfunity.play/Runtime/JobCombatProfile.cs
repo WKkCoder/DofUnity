@@ -59,6 +59,12 @@ namespace Dnf.Play
         /// <summary>起手武器(装备脚本路径,相对 <see cref="EquipRoot"/>);没有起手武器(基础外观空手)是 null:没穿武器时<b>不</b>去换演示武器。</summary>
         public string StarterWeapon { get; }
 
+        /// <summary>
+        /// 占位武器(G-1c):档案没有起手武器(<see cref="StarterWeapon"/> 为 null,即枪手系)时,是鬼剑士起手武器的完整装备脚本路径(<see cref="JobCombatPanel.PlaceholderWeaponPath"/>),
+        /// 副本里没穿武器的这个职业的攻击面板拿它的四项装备数值当占位(<see cref="JobCombatPanel"/>);有起手武器的档案(鬼剑士)是 null。只读,由 <see cref="StarterWeapon"/> 算出,不是构造参数。
+        /// </summary>
+        public string PlaceholderWeapon => StarterWeapon == null ? JobCombatPanel.PlaceholderWeaponPath : null;
+
         /// <summary>攻击动画定住帧的放行策略;null 是不覆盖(老行为)。</summary>
         public HoldFramePolicy HoldFramePolicy { get; }
 

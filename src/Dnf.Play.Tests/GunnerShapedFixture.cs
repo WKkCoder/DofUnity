@@ -114,6 +114,28 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>怪物受击框(类型 14):x 从 −10 起宽 40,y 从 −6 起深 12,z 从 0 起高 60。</summary>
     public static readonly (ushort Type, int[] Values) BlobHurtBox = ((ushort)14, new[] { -10, -6, 0, 40, 12, 60 });
 
+    /// <summary><c>damageModel</c> 时两段普攻的 [critical hit]:压到必不暴击(暴击率 = 3 + 这个 + 装备暴击 − 抗性,远小于 0),伤害与种子无关。</summary>
+    public const float NeverCritical = -1000f;
+
+    /// <summary>
+    /// <c>damageModel</c> 时 <c>[damage fomula constant]</c> 的 26 个浮点(按文件顺序):物理伤害常量 100(第 1 项)、物理减伤常量 20(第 3 项)、魔法伤害常量 100(第 7 项)、
+    /// 魔法减伤常量 20(第 9 项)、元素折算的底 100(第 13 项);随机幅度的底与系数(第 5、6、11、12 项)是 0,其余项伤害公式不用,取 0。
+    /// 于是一次物理普攻(没有基础伤害、带武器攻击力、必不暴击、怪物零防御):(0 + 武器物攻) × (p × 0.01 + 1) × (面板物攻 / 100 + 1),p 是 [damage bonus];
+    /// 怪物被这个主角第一次打中时再乘 1.1(额外命中,<c>HitDamage.BonusHitApplies</c>:怪物等级低于 50 且上一个攻击者不是主角)。
+    /// </summary>
+    public static readonly float[] DamageConstantFloats = BuildDamageConstantFloats();
+
+    private static float[] BuildDamageConstantFloats()
+    {
+        var values = new float[26];
+        values[0] = 100f;
+        values[2] = 20f;
+        values[6] = 100f;
+        values[8] = 20f;
+        values[12] = 100f;
+        return values;
+    }
+
     private const byte TagType = (byte)TokenType.Tag;
     private const byte IntType = (byte)TokenType.Int;
     private const byte StrType = (byte)TokenType.String;
@@ -148,6 +170,24 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <param name="jobs">在 character.lst 里都登记到这份角色脚本上的职业编号(缺省只有 <see cref="Job"/>)。</param>
     public GunnerShapedFixture(string chrPath = DefaultChrPath, string jobTag = DefaultJobTag, string equipRoot = DefaultEquipRoot, bool holdTails = false,
         string demoWeaponPath = null, params int[] jobs)
+        : this(chrPath, jobTag, equipRoot, holdTails, demoWeaponPath, null, false, jobs)
+    {
+    }
+
+    /// <summary>
+    /// G-1c 追加的完整构造:在上面那个构造的基础上多两个选项(上面那个原样转发到这里,<paramref name="gear"/> 为 null、<paramref name="damageModel"/> 为假时数据与追加之前逐字节相同)。
+    /// </summary>
+    /// <param name="gear">
+    /// 不为 null 时,按每一项的路径多放一份装备脚本(装备类型、四项装备数值,见 <see cref="GunnerGear"/>);路径不要与 <paramref name="demoWeaponPath"/> 重复。
+    /// 用来造"占位武器"(生产代码去 <c>DemoHero.SwordmanEquipRoot + "/" + DemoHero.StarterWeapon</c> 读数值)、枪手自己的真武器、戒指等。
+    /// </param>
+    /// <param name="damageModel">
+    /// 为真时让战斗会话走原版伤害公式并且结果手算得出:多放一份只有 <c>[damage fomula constant]</c> 的 <c>Etc/EtcParameter.etc</c>(常量见 <see cref="DamageConstantFloats"/>,
+    /// 随机幅度的底与系数都是 0,结果与种子无关;没有受击硬直表,硬直仍走占位值),并把两段普攻的攻击信息换成"带武器攻击力([weapon damage apply] 1)、必不暴击([critical hit] −1000)"的写法
+    /// (两段的 [damage bonus]、击退不变)。不为真时普攻没有武器攻击力这一项、也没有公式常量,伤害走占位值。
+    /// </param>
+    public GunnerShapedFixture(string chrPath, string jobTag, string equipRoot, bool holdTails, string demoWeaponPath, IReadOnlyList<GunnerGear> gear, bool damageModel,
+        params int[] jobs)
     {
         ChrPath = chrPath;
         JobTag = jobTag;
@@ -305,6 +345,22 @@ internal sealed class GunnerShapedFixture : IDisposable
                 .Tag("[layer variation]").Int(650).Str("wp_a")
                 .Tag("[sub type]").Int(0).Build()));
         }
+        if (gear != null)
+        {
+            foreach (GunnerGear g in gear)
+            {
+                scripts.Add((g.Path, GearScript(g, jobTag)));
+            }
+        }
+        if (damageModel)
+        {
+            scripts.RemoveAll(s => s.Name == atkDir + "atk1.atk" || s.Name == atkDir + "atk2.atk");
+            scripts.Add((atkDir + "atk1.atk", NewScript().Tag("[damage bonus]").Int(Attack1Bonus).Tag("[weapon damage apply]").Int(1).Tag("[critical hit]").Float(NeverCritical)
+                .Tag("[damage reaction]").Tag("[down]").Tag("[push aside]").Int(Attack1PushAside).Build()));
+            scripts.Add((atkDir + "atk2.atk", NewScript().Tag("[damage bonus]").Int(Attack2Bonus).Tag("[weapon damage apply]").Int(1).Tag("[critical hit]").Float(NeverCritical)
+                .Tag("[damage reaction]").Tag("[down]").Tag("[push aside]").Int(Attack2PushAside).Build()));
+            scripts.Add(("etc/etcparameter.etc", NewScript().Tag("[damage fomula constant]").Float(DamageConstantFloats).Tag("[/damage fomula constant]").Build()));
+        }
 
         var files = new List<TestData.PvfFileSpec>();
         var strings = new List<byte[]>();
@@ -377,6 +433,36 @@ internal sealed class GunnerShapedFixture : IDisposable
     private Script NewScript()
     {
         return new Script(this);
+    }
+
+    /// <summary>
+    /// 一件合成装备脚本(G-1c):装备类型;<see cref="GunnerGear.Layers"/> 为真时另带本职业的动画职业块与一个图层(与演示武器同形);
+    /// 非零的装备数值各写一个标签([equipment …attack] 后面跟第二个数 0,与原版写法一致),为零的不写(读出来也是 0)。
+    /// </summary>
+    private byte[] GearScript(GunnerGear gear, string jobTag)
+    {
+        Script s = NewScript().Tag("[equipment type]").Str(gear.EquipmentType);
+        if (gear.Layers)
+        {
+            s.Tag("[animation job]").Str(jobTag).Tag("[variation]").Int(3, 2).Tag("[layer variation]").Int(650).Str("wp_a").Tag("[sub type]").Int(0);
+        }
+        if (gear.PhysicalAttack != 0)
+        {
+            s.Tag("[equipment physical attack]").Int(gear.PhysicalAttack, 0);
+        }
+        if (gear.MagicalAttack != 0)
+        {
+            s.Tag("[equipment magical attack]").Int(gear.MagicalAttack, 0);
+        }
+        if (gear.PhysicalCritical != 0f)
+        {
+            s.Tag("[physical critical hit]").Float(gear.PhysicalCritical);
+        }
+        if (gear.MagicalCritical != 0f)
+        {
+            s.Tag("[magical critical hit]").Float(gear.MagicalCritical);
+        }
+        return s.Build();
     }
 
     /// <summary>passiveobject.lst:十个出口物件编号(从 <see cref="GateObjectIdBase"/> 起)都指向同一个空壳物件脚本。</summary>
@@ -524,4 +610,43 @@ internal sealed class GunnerShapedFixture : IDisposable
         }
         return TestData.BuildImg(frames);
     }
+}
+
+/// <summary>
+/// 神枪手线 G-1c:一件合成装备脚本的描述(<see cref="GunnerShapedFixture"/> 构造函数的 gear 参数)。
+/// 数值是随手写的小数(物理攻击、魔法攻击取整数,两项暴击取浮点);为零的项脚本里不写,读出来也是 0。
+/// </summary>
+internal readonly struct GunnerGear
+{
+    public GunnerGear(string path, string equipmentType, int physicalAttack = 0, int magicalAttack = 0, float physicalCritical = 0f, float magicalCritical = 0f,
+        bool layers = false)
+    {
+        Path = path;
+        EquipmentType = equipmentType;
+        PhysicalAttack = physicalAttack;
+        MagicalAttack = magicalAttack;
+        PhysicalCritical = physicalCritical;
+        MagicalCritical = magicalCritical;
+        Layers = layers;
+    }
+
+    /// <summary>装备脚本的完整 PVF 路径(小写斜杠)。</summary>
+    public string Path { get; }
+
+    /// <summary>[equipment type] 的值,如 <c>[weapon]</c>、<c>[ring]</c>。</summary>
+    public string EquipmentType { get; }
+
+    public int PhysicalAttack { get; }
+
+    public int MagicalAttack { get; }
+
+    public float PhysicalCritical { get; }
+
+    public float MagicalCritical { get; }
+
+    /// <summary>
+    /// 为真时脚本带本职业的动画职业块与一个图层(装得上外观:<c>HeroLook.TrySwapWeapon</c> 读得出这件武器);
+    /// 为假时只有装备类型与数值(装备栏里穿得上、外观上穿不出来:造"装备栏有武器而外观没有"的场面用)。
+    /// </summary>
+    public bool Layers { get; }
 }
