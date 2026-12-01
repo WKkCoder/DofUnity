@@ -1138,4 +1138,52 @@ public class OnlineDungeonRoomMultiTests
         Assert.True(last.IsLast);
         Assert.Equal(U, last.Exits);
     }
+
+    // ================================================================== S-3 D4:后面的房间规划不出一致的出口
+
+    /// <summary>三乘二:(0,0) → (1,0) → (2,0),起点 (0,0)、首领 (2,0)。和 <see cref="WideSouth"/> 一起是"第一步一致、第二步各说各的"。</summary>
+    private static DungeonMaze WideEast() => Maze(3, 2, new[] { R, L | R, L, 0, 0, 0 }, new[] { (0, 0) }, new[] { (2, 0) });
+
+    /// <summary>三乘二:(0,0) → (1,0) → (1,1),起点 (0,0)、首领 (1,1)。</summary>
+    private static DungeonMaze WideSouth() => Maze(3, 2, new[] { R, L | D, 0, 0, U, 0 }, new[] { (0, 0) }, new[] { (1, 1) });
+
+    [Fact]
+    public async Task Candidate_mazes_that_agree_on_the_first_step_but_not_on_the_second_end_the_run_with_NoExit_in_the_second_room_and_build_no_room()
+    {
+        // 起始房:两个迷宫都说向右走到 (1,0),规划一致,进多房间;第二间 (1,0):一个说向右(首领格 (2,0)),一个说向下(首领格 (1,1)),各说各的。
+        // 以前第二间照"没有出口"建下去、不放弃,主角杀光之后无处可去,整局悄悄卡到总超时;现在写 NoExit 并放弃,第二间房不建
+        using Rig rig = await Rig.Start(Plans(1, 1, 1), new[] { WideEast(), WideSouth() });
+        Assert.True(rig.Room.MultiRoom);
+        Assert.Equal(GateSide.Right, rig.Run.ExitSide);
+
+        await rig.Drive(() => rig.Run.Aborted || rig.Run.RoomIndex == 1, "第二间没有一致的出口:宿主放弃(不该换进去)");
+
+        Assert.True(rig.Run.Aborted, "宿主不该进第二间:" + string.Join(" | ", rig.HostLog.Lines));
+        Assert.Equal(HostedAbort.NoExit, rig.Run.AbortReason);
+        Assert.True(rig.Run.Failed);                                              // 流程据此回城镇,与其他房间中止同一条路
+        Assert.Equal((0, 1), (rig.Run.RoomIndex, rig.Run.RoomsEntered));          // 没有换进去
+        Assert.Single(rig.Entries);                                               // 只有起始房间造过:第二间一间也没造
+        Assert.Single(rig.Server.Moves);
+        string[] lines = rig.HostLog.Lines;
+        Assert.Equal(4, lines.Length);
+        Assert.Equal(Host + "align status=Aligned mazes=2 plan=Step exit=Right", lines[0]);
+        Assert.Equal(Host + "move status=Posted room=0 attempt=1 exit=Right", lines[1]);
+        Assert.Equal(Host + "enter status=NoExit plan=Ambiguous room=1", lines[2]);
+        Assert.Matches(new Regex(@"^DNF_NET stage=room abort reason=NoExit room=0 rooms=1 phase=Fighting netEnded=false moveInFlight=(true|false) load=\w+ fallback=town$"), lines[3]);
+        Assert.Equal(HostedBotStop.Aborted, StopReasonAfterAdvance(rig));
+    }
+
+    [Fact]
+    public async Task The_same_two_mazes_with_a_boss_map_in_the_second_room_still_enter_it_without_an_exit()
+    {
+        // 对照:第二间的地图是首领图时,规划直接是"最后一间",没有出口是对的,不放弃
+        using Rig rig = await Rig.Start(Plans(1, 1, 1), new[] { WideEast(), WideSouth() }, new Opts { Setup = s => s.IsBossMap = mapId => mapId == 906 });
+
+        await rig.Drive(() => rig.Run.Aborted || rig.Run.RoomIndex == 1, "换进第二间(首领房间)");
+
+        Assert.False(rig.Run.Aborted, "首领房间不该放弃:" + string.Join(" | ", rig.HostLog.Lines));
+        Assert.Equal(1, rig.Run.RoomIndex);
+        Assert.Contains(Host + "enter status=Ready room=1 spawned=1 expected=1 extra=0 exit=none", rig.HostLog.Lines);
+        Assert.DoesNotContain(rig.HostLog.Lines, l => l.Contains("NoExit"));
+    }
 }

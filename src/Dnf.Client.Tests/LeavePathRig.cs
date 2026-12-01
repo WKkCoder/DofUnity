@@ -82,6 +82,15 @@ internal sealed class LeavePathRigOptions
     /// 要走"等不到"的测试(信念 Maybe 的超时、回城串被扣住)自己调小。
     /// </summary>
     public int LeaveShortWindowMs { get; set; } = 1500;
+
+    /// <summary>
+    /// 多房间:候选迷宫的工厂;缺省 null = 一个 2×1 迷宫(起点格右出口通向首领格)。
+    /// 每次造房时现取,所以测试可以在第一局之后改回 null 让下一局走缺省迷宫(S-3 D4 用它造"候选迷宫在第二步上意见不一"的场景)。
+    /// </summary>
+    public Func<DungeonMaze[]> Mazes { get; set; }
+
+    /// <summary>多房间:把房间接线的 <c>DNF_NET stage=room</c> 日志行也写进测试台的日志;缺省关,免得既有测试的日志多出行。</summary>
+    public bool LogRoomLines { get; set; }
 }
 
 /// <summary>
@@ -501,7 +510,7 @@ internal sealed class LeavePathRig : IDisposable
                 bossCells: new[] { new CellRect(1, 0, 1, 0) },
                 gateSet: null);
             multi = new OnlineMultiRoomSetup(
-                new[] { maze },
+                Options.Mazes != null ? Options.Mazes() : new[] { maze },
                 (entry, plan) =>
                 {
                     if (entry.Room > 0 && Options.Build == LeaveRoomBuild.SecondRoomFactoryReturnsNull)
@@ -520,6 +529,10 @@ internal sealed class LeavePathRig : IDisposable
                     return Fixture.Create(Templates(count), plan, gates);
                 });
             multi.MoveWaitLimitMs = Options.MoveWaitLimitMs;
+            if (Options.LogRoomLines)
+            {
+                multi.Log = AddLog;
+            }
         }
 
         HostedRoomRun run = room.CreateRun(

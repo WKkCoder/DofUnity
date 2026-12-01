@@ -159,7 +159,8 @@ namespace Dnf.Client
     /// <item>最后一间没有出口:清图与结算沿用单房间的老路;清图通知一到(阶段离开 <see cref="OnlineCombatPhase.Fighting"/>)出口就不再用。</item>
     /// <item>走不下去时放弃这一局(<see cref="HostedRoomRun.Abort"/>,流程回城镇,与进副本失败同一条路),每种都有明确的原因(<see cref="HostedAbort"/>)与一行日志:
     /// 换房被拒到额度、等不到新房间或装载握手(联网层 10 秒超时,或这里的 <see cref="OnlineMultiRoomSetup.MoveWaitLimitMs"/> 兜底)、联网战斗中途收场(断线、整段超时)、新房间的格子或迷宫对不上、
-    /// 造不出新房间或没有出口物件、新房间的怪造不全。绝不在对不上的时候发"不安全"的换房命令:目标格只来自候选迷宫一致的规划,不一致就不进多房间。</item>
+    /// 后面的房间规划不出出口又不是最后一间(<see cref="HostedAbort.NoExit"/>)、造不出新房间或没有出口物件、新房间的怪造不全。
+    /// 绝不在对不上的时候发"不安全"的换房命令:目标格只来自候选迷宫一致的规划,不一致就不进多房间。</item>
     /// </list>
     /// 起始房间对不上、规划不出下一步、或这个副本本来就只有一间(规划结论是"最后一间")时不进多房间,走与以前一字不变的单房间路径。
     /// </para>
@@ -716,8 +717,25 @@ namespace Dnf.Client
         }
 
         /// <summary>
-        /// 状态机进了新房间:核对格坐标(必须就是请求的目标格)、迷宫(仍有候选解释得了这一格)、新房间(能造、有出口物件、怪与新表一一对上),都过了才
-        /// <see cref="HostedRoomRun.EnterRoom"/>;任何一项过不了就放弃这一局(原因与日志都明写)。
+        /// 后面的房间"没有出口、又不是最后一间"(S-3 D4;纯函数):规划既不是往下走一步,也不是"最后一间"(<see cref="HostedMazeNext.Last"/>),
+        /// 而且这间房的地图不是首领图(<paramref name="bossMap"/>)——也就是规划结论是走不通(<see cref="HostedMazeNext.Unreachable"/>)
+        /// 或候选迷宫各说各的(<see cref="HostedMazeNext.Ambiguous"/>)。这样的房间以前照"没有出口"建下去、不放弃,主角杀光之后无处可去,整局悄悄卡到总超时;
+        /// 现在由 <see cref="Enter"/> 明确放弃(<see cref="HostedAbort.NoExit"/>)。首领房间、往下走一步与"最后一间"都不算。
+        /// </summary>
+        internal static bool IsDeadEnd(HostedMazeStep next, bool bossMap)
+        {
+            return !bossMap && !next.IsStep && next.Kind != HostedMazeNext.Last;
+        }
+
+        /// <summary>"后面的房间没有出口"那一行日志的正文(<c>enter status=NoExit plan=&lt;Unreachable|Ambiguous&gt; room=&lt;n&gt;</c>,不含前缀;S-3 D4):只有规划结论的名字与房间序号。</summary>
+        internal static string NoExitText(HostedMazeNext plan, int room)
+        {
+            return "enter status=NoExit plan=" + plan + " room=" + N(room);
+        }
+
+        /// <summary>
+        /// 状态机进了新房间:核对格坐标(必须就是请求的目标格)、迷宫(仍有候选解释得了这一格)、规划(往下有出口,或这间就是最后一间)、
+        /// 新房间(能造、有出口物件、怪与新表一一对上),都过了才 <see cref="HostedRoomRun.EnterRoom"/>;任何一项过不了就放弃这一局(原因与日志都明写)。
         /// </summary>
         private void Enter(HostedRoomRun run, OnlineDungeonCombat machine, int room)
         {
@@ -742,7 +760,14 @@ namespace Dnf.Client
                 return;
             }
             _visited.Add((cellX, cellY));
-            HostedMazeStep next = HostedRoomMazePlan.Plan(aligned, cellX, cellY, _visited, BossMap(_multi, mapId));
+            bool bossMap = BossMap(_multi, mapId);
+            HostedMazeStep next = HostedRoomMazePlan.Plan(aligned, cellX, cellY, _visited, bossMap);
+            if (IsDeadEnd(next, bossMap))
+            {
+                Write(NoExitText(next.Kind, room));
+                Abort(run, HostedAbort.NoExit);
+                return;
+            }
             GateSide entryGate = ExitBits.Opposite(_step.Side);
             GateSide? exit = next.IsStep ? next.Side : (GateSide?)null;
             int expected = table.Count;
