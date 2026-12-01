@@ -255,7 +255,7 @@ public static class FakeWireCodec
             b.U16(c.Uid)
                 .U32((uint)nameBytes.Length).Raw(nameBytes)
                 .U8(0).U8(c.Job).U8(c.GrowTypeByte).U8(c.Level).U8(0x44).U8(c.Status)
-                .U8(0) // equips count
+                .Raw(FakeFixtureWire.BuildCompactEquipList(c)) // 装备表:u8 个数 + 个数 × 22 字节;没夹具时恰是一个 0 字节(与之前一致)
                 .U8(0x57).U8(0x68).U32(0x11223344u).U8(0x01).U8(0x02).U32(0x55667788u)
                 .U8(0x7A).U8(0x7B).U8(0x7C).U32(0u);
         }
