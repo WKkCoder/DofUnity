@@ -534,7 +534,61 @@ namespace Dnf.Client
             return false;
         }
 
-        /// <summary>起始房间对本地迷宫、规划出口;对得上而且规划出了一步才返回 true(<paramref name="step"/> 是那一步),其余情形写一行 <c>fallback=single</c> 的日志、返回 false。</summary>
+        /// <summary>"这个副本按设计只有一间房"的那一行日志的正文(不含前缀;S-3 D5):不带 <c>fallback</c> 字样,免得被当成故障。</summary>
+        internal const string SingleRoomText = "align status=SingleRoom";
+
+        /// <summary>
+        /// 起始房间对位的结局算不算"这个副本按设计只有一间房"(S-3 D5;纯函数)。判据:<paramref name="candidates"/> 里所有非空的候选迷宫(至少一个)都是 1×1 的单格迷宫,
+        /// 服务端报的起始格就是那一格 (0, 0),并且结局是下面两种之一——
+        /// <list type="bullet">
+        /// <item>这一格被迷宫判成空格(<paramref name="status"/> 为 <see cref="HostedMazeStatus.CellMismatch"/>;出口码是"空格"的活动本、村庄袭击);</item>
+        /// <item>对上了(<see cref="HostedMazeStatus.Aligned"/>)而规划是"最后一间"(<see cref="HostedMazeNext.Last"/>,塔类)或"走不通"(<see cref="HostedMazeNext.Unreachable"/>,没有首领格的进阶祭坛)。</item>
+        /// </list>
+        /// 离线数据核对(T-L §2.3)里这 195 个单格副本每次都会写 <c>fallback=single</c>,容易被误读成故障;它们改写 <see cref="SingleRoomText"/>。
+        /// 其余退回仍写 <c>fallback=single</c>:起始房不在起点、没有候选迷宫、地图出口码对不上(<see cref="HostedMazeStatus.MapMismatch"/>)、
+        /// 多格迷宫对不上或规划不出下一步、服务端的起始格不在单格迷宫里、候选意见不一(<see cref="HostedMazeNext.Ambiguous"/>),
+        /// 以及起始房造不出、造房抛异常、没有出口物件(后三种发生在对位之后,不经过这里)。
+        /// </summary>
+        /// <param name="candidates">候选迷宫(宿主给的原始清单,不是对位筛过的;null 与其中的 null 项当作没有)。</param>
+        /// <param name="plan">对上之后的规划结论;没有对上(没有规划)传 null。</param>
+        internal static bool IsSingleRoomByDesign(IReadOnlyList<DungeonMaze> candidates, int cellX, int cellY, HostedMazeStatus status, HostedMazeNext? plan)
+        {
+            if (candidates == null || cellX != 0 || cellY != 0)
+            {
+                return false;
+            }
+            int count = 0;
+            foreach (DungeonMaze maze in candidates)
+            {
+                if (maze == null)
+                {
+                    continue;
+                }
+                if (maze.Cols != 1 || maze.Rows != 1)
+                {
+                    return false;
+                }
+                count++;
+            }
+            if (count == 0)
+            {
+                return false;
+            }
+            switch (status)
+            {
+                case HostedMazeStatus.CellMismatch:
+                    return true;
+                case HostedMazeStatus.Aligned:
+                    return plan == HostedMazeNext.Last || plan == HostedMazeNext.Unreachable;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// 起始房间对本地迷宫、规划出口;对得上而且规划出了一步才返回 true(<paramref name="step"/> 是那一步),其余情形返回 false:
+        /// 单格迷宫的副本(<see cref="IsSingleRoomByDesign"/>)写 <see cref="SingleRoomText"/> 一行,别的退回写一行 <c>fallback=single</c> 的日志。
+        /// </summary>
         private bool TryAlign(OnlineDungeonCombat machine, OnlineMultiRoomSetup multi, out HostedMazeStep step)
         {
             step = default;
@@ -551,14 +605,18 @@ namespace Dnf.Client
             Alignment = status;
             if (status != HostedMazeStatus.Aligned)
             {
-                Write(multi, "align status=" + status + " mazes=" + N(aligned.Count) + " fallback=single");
+                Write(multi, IsSingleRoomByDesign(multi.Mazes, cellX, cellY, status, null)
+                    ? SingleRoomText
+                    : "align status=" + status + " mazes=" + N(aligned.Count) + " fallback=single");
                 return false;
             }
             var visited = new HashSet<(int X, int Y)> { (cellX, cellY) };
             step = HostedRoomMazePlan.Plan(aligned, cellX, cellY, visited, BossMap(multi, mapId));
             if (!step.IsStep)
             {
-                Write(multi, "align status=Aligned mazes=" + N(aligned.Count) + " plan=" + step.Kind + " fallback=single");
+                Write(multi, IsSingleRoomByDesign(multi.Mazes, cellX, cellY, status, step.Kind)
+                    ? SingleRoomText
+                    : "align status=Aligned mazes=" + N(aligned.Count) + " plan=" + step.Kind + " fallback=single");
                 return false;
             }
             _mazes = aligned;

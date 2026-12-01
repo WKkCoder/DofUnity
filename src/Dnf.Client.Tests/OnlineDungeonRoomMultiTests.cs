@@ -739,7 +739,8 @@ public class OnlineDungeonRoomMultiTests
         var plans = new[] { new FakeMultiRoomServer.RoomPlan(0, 0, CombatKit.Sequential(2)) };
         using Rig rig = await Rig.Start(plans, One(one));
 
-        AssertSingleRoom(rig, "Aligned", "align status=Aligned mazes=1 plan=Last fallback=single", 0);
+        // S-3 D5:单格迷宫按设计只有一间房,日志写 SingleRoom、不再带 fallback 字样(对位结局 Alignment 仍是 Aligned)
+        AssertSingleRoom(rig, "Aligned", "align status=SingleRoom", 0);
     }
 
     [Fact]
@@ -1185,5 +1186,55 @@ public class OnlineDungeonRoomMultiTests
         Assert.Equal(1, rig.Run.RoomIndex);
         Assert.Contains(Host + "enter status=Ready room=1 spawned=1 expected=1 extra=0 exit=none", rig.HostLog.Lines);
         Assert.DoesNotContain(rig.HostLog.Lines, l => l.Contains("NoExit"));
+    }
+
+    // ================================================================== S-3 D5:单格迷宫按设计只有一间房,真退回仍写 fallback=single
+
+    private static FakeMultiRoomServer.RoomPlan[] OneRoom() => new[] { new FakeMultiRoomServer.RoomPlan(0, 0, CombatKit.Sequential(2)) };
+
+    [Fact]
+    public async Task A_one_cell_maze_without_a_boss_cell_is_single_room_by_design_and_says_so()
+    {
+        // 进阶祭坛一类:1×1、没有首领格,规划是 Unreachable;对位本身是 Aligned
+        using Rig rig = await Rig.Start(OneRoom(), One(Maze(1, 1, new[] { R }, new[] { (0, 0) }, Array.Empty<(int, int)>())));
+
+        AssertSingleRoom(rig, "Aligned", "align status=SingleRoom", 0);
+    }
+
+    [Fact]
+    public async Task A_one_cell_maze_whose_only_cell_is_empty_is_single_room_by_design_and_says_so()
+    {
+        // 活动本、村庄袭击一类:1×1、出口码是空格,对位结局 CellMismatch
+        using Rig rig = await Rig.Start(OneRoom(), One(Maze(1, 1, new[] { 0 }, new[] { (0, 0) }, Array.Empty<(int, int)>())));
+
+        AssertSingleRoom(rig, "CellMismatch", "align status=SingleRoom", 0);
+    }
+
+    [Fact]
+    public async Task A_one_cell_maze_that_cannot_explain_the_start_cell_the_server_names_is_a_real_fallback()
+    {
+        // 服务端说起始格是 (1,0),本地迷宫只有 (0,0) 一格:这不是"设计上只有一间",是对不上
+        var plans = new[] { new FakeMultiRoomServer.RoomPlan(1, 0, CombatKit.Sequential(2)) };
+        using Rig rig = await Rig.Start(plans, One(Maze(1, 1, new[] { 0 }, new[] { (0, 0) }, Array.Empty<(int, int)>())));
+
+        AssertSingleRoom(rig, "CellMismatch", "align status=CellMismatch mazes=0 fallback=single", 0);
+    }
+
+    [Fact]
+    public async Task A_one_cell_maze_whose_map_the_exit_code_does_not_allow_is_a_real_fallback()
+    {
+        using Rig rig = await Rig.Start(OneRoom(), One(Maze(1, 1, new[] { R }, new[] { (0, 0) }, new[] { (0, 0) })), new Opts { Setup = s => s.MapAllowsExits = (mapId, exits) => false });
+
+        AssertSingleRoom(rig, "MapMismatch", "align status=MapMismatch mazes=0 fallback=single", 0);
+    }
+
+    [Fact]
+    public async Task A_one_cell_maze_next_to_a_bigger_candidate_is_not_single_room_by_design()
+    {
+        // 候选里有 1×1(规划 Last)也有 2×2(规划 Step):意见不一,不能说"只有一间房"
+        DungeonMaze one = Maze(1, 1, new[] { R }, new[] { (0, 0) }, new[] { (0, 0) });
+        using Rig rig = await Rig.Start(OneRoom(), new[] { one, LRight() });
+
+        AssertSingleRoom(rig, "Aligned", "align status=Aligned mazes=2 plan=Ambiguous fallback=single", 0);
     }
 }
