@@ -1024,12 +1024,19 @@ namespace Dnf.Net.Session
     /// 联网战斗日志行的拼法(纯函数,调用方只管打)。每一行都以 <see cref="Prefix"/> 开头,只含阶段名、枚举名、本地序号、包类与包号和各种计数,
     /// <b>不含任何载荷内容</b>(包括服务端怪编号),也不含异常消息;数字一律按固定文化输出;没有值的字段写 <c>-</c>。
     /// 一个有意的例外:换房失败那一行带服务端回的错误码(<c>code=</c>,一个小整数的协议枚举值,没有它就没法在真服上对账是哪一道检查拒的);
-    /// 换房成功那一行带新起始地图读完之后载荷里剩的字节数(<c>trailing=</c>,一个计数,用来对账怪记录的步长)。
+    /// 换房成功那一行带新起始地图读完之后载荷里剩的字节数与健康基线的差(<c>tail=</c>,一个有符号计数,用来对账怪记录的步长,见 <see cref="HealthyTrailingBytes"/>)。
     /// </summary>
     public static class OnlineCombatLog
     {
         /// <summary>联网战斗各行的统一前缀。</summary>
         public const string Prefix = "DNF_NET stage=combat";
+
+        /// <summary>
+        /// 真服的新房间起始地图通知(0/29)读完所有字段之后恒剩下的字节数:4 字节包尾校验(T-L 离线核对 4.(c)(d) 对 11 份真服抓帧的观察)。
+        /// <c>RoomEntered</c> 行的 <c>tail=</c> 打的是"实际剩余字节数减去它":<c>tail=0</c> 是健康,正数是多出来的字节,负数是比健康值少
+        /// (<c>tail=-4</c> 就是一个尾巴字节都没剩)。以前直接打剩余字节数(<c>trailing=</c>),健康值 4 需要读的人心里记着,这里把基线收进代码。
+        /// </summary>
+        public const int HealthyTrailingBytes = 4;
 
         /// <summary>汇总行里最多列出多少个不同的透传包号(再多的只记一个"+N")。</summary>
         public const int MaxPassthroughIds = 32;
@@ -1083,7 +1090,7 @@ namespace Dnf.Net.Session
                 case OnlineCombatEventKind.RoomEntered:
                     sb.Append(" room=").Append(Number(e.Room));
                     sb.Append(" roomMonsters=").Append(Number(e.RoomMonsters));
-                    sb.Append(" trailing=").Append(Number(e.TrailingBytes));
+                    sb.Append(" tail=").Append(Number(e.TrailingBytes - HealthyTrailingBytes));
                     sb.Append(" total=").Append(Number(e.Total));
                     break;
                 case OnlineCombatEventKind.FrameIgnored:

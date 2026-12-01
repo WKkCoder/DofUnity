@@ -247,7 +247,7 @@ public class OnlineDungeonCombatMultiRoomTests
                 Prefix + " event=RoomMoveSent room=0",
                 Prefix + " event=RoomMoveRefused room=0 code=20",
                 Prefix + " event=RoomMoveSent room=0",
-                Prefix + " event=RoomEntered room=1 roomMonsters=2 trailing=0 total=5",
+                Prefix + " event=RoomEntered room=1 roomMonsters=2 tail=-4 total=5",   // 合成载荷剩 0 字节;健康基线 4,所以是 0 - 4 = -4
                 Prefix + " event=RoomLoadedSent room=1",
                 Prefix + " event=RoomLoaded room=1",
                 Prefix + " event=KillSent local=0 sent=4 confirmed=3 total=5",
@@ -891,7 +891,7 @@ public class OnlineDungeonCombatMultiRoomTests
         Assert.Equal(5 + 1 + 1 + 1 + 2, envelopes);                         // 5 条确认、起始地图、装载完成、清图、结果与奖励
     }
 
-    /// <summary>新房间的起始地图通知后面带多余字节:照样换表,多出的字节数写进 RoomEntered 的日志行(trailing=,给真服对账怪记录步长用)。</summary>
+    /// <summary>新房间的起始地图通知后面带多余字节:照样换表,多出的字节数减去健康基线 4 写进 RoomEntered 的日志行(tail=,给真服对账怪记录步长用)。</summary>
     [Fact]
     public async Task Trailing_bytes_of_the_new_start_map_are_counted_in_the_room_entered_line()
     {
@@ -916,7 +916,7 @@ public class OnlineDungeonCombatMultiRoomTests
         OnlineDungeonCombatResult r = await run;
 
         Assert.Equal(OnlineDungeonCombatOutcome.ReturnReady, r.Outcome);
-        Assert.Contains(Prefix + " event=RoomEntered room=1 roomMonsters=2 trailing=5 total=5", w.Log.Lines);
+        Assert.Contains(Prefix + " event=RoomEntered room=1 roomMonsters=2 tail=1 total=5", w.Log.Lines);   // 合成载荷 0 字节 + 多出 5 字节 = 剩 5;5 - 4 = 1
     }
 
     // ======== 服务端防作弊计数的建模 ========
