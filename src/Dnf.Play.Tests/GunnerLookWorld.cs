@@ -17,13 +17,18 @@ internal sealed class GunnerLookWorld : IDisposable
 {
     /// <param name="job">枪手系职业号(2 或 5);数据里登记的就是它的角色脚本与外观目录。</param>
     /// <param name="alsoSwordman">职业 0 也登记到同一份角色脚本上:造"没有档案的默认路径"对照会话(<see cref="CreateDefaultSession"/>)用。</param>
-    public GunnerLookWorld(int job, bool alsoSwordman = false)
+    /// <param name="gear">
+    /// G-1b × G-1c 整合测试追加:多放几份手写数值的装备脚本(见 <see cref="GunnerGear"/>),主要是 <see cref="JobCombatPanel.PlaceholderWeaponPath"/> 上的占位武器;
+    /// 为 null(缺省)时数据与追加之前逐字节相同。
+    /// </param>
+    /// <param name="damageModel">同上,为真时战斗会话走原版伤害公式(见 <see cref="GunnerShapedFixture"/> 的同名选项);缺省为假。</param>
+    public GunnerLookWorld(int job, bool alsoSwordman = false, IReadOnlyList<GunnerGear> gear = null, bool damageModel = false)
     {
         Job = job;
         Profile = JobCombatProfile.For(job);
         Fx = alsoSwordman
-            ? new GunnerShapedFixture(Profile.ChrPath, Profile.JobTag, Profile.EquipRoot, false, null, job, EquipRules.SwordmanJob)
-            : new GunnerShapedFixture(Profile.ChrPath, Profile.JobTag, Profile.EquipRoot, false, null, job);
+            ? new GunnerShapedFixture(Profile.ChrPath, Profile.JobTag, Profile.EquipRoot, false, null, gear, damageModel, job, EquipRules.SwordmanJob)
+            : new GunnerShapedFixture(Profile.ChrPath, Profile.JobTag, Profile.EquipRoot, false, null, gear, damageModel, job);
         Data = Fx.BuildLookGameData();
     }
 
