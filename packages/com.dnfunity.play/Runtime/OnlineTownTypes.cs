@@ -475,6 +475,51 @@ namespace Dnf.Play
             return line;
         }
 
+        /// <summary>
+        /// 一次切区有了结局时 <see cref="AreaChange"/> 的 <c>outcome=</c> 词(S-3 C(d)):确认 ok、被禁止 forbidden、被拒/回退 rejected、发送失败 send_failed、超时 timeout;
+        /// 不是"有了结局"的状态(没有在途、在途中、被开关挡下、映射不了)返回 null。与 <see cref="OnlineTownWorld.Poll"/> 写 <c>areachange</c> 行用的是同一套词。
+        /// </summary>
+        public static string AreaChangeOutcome(AreaChangeStatus status)
+        {
+            switch (status)
+            {
+                case AreaChangeStatus.Confirmed:
+                    return "ok";
+                case AreaChangeStatus.Forbidden:
+                    return "forbidden";
+                case AreaChangeStatus.RolledBack:
+                    return "rejected";
+                case AreaChangeStatus.SendFailed:
+                    return "send_failed";
+                case AreaChangeStatus.Timeout:
+                    return "timeout";
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// 切区校准日志的一行(S-3 C(d);纯函数):<c>DNF_ONLINE stage=town calib areachange seq=&lt;n&gt; outcome=&lt;词&gt; townfallback=&lt;布尔&gt; townfallbackafter=&lt;布尔&gt; crosstown=&lt;布尔&gt;</c>。
+        /// <c>seq</c>:本次进城以来第几次有了结局的切区(从 1 起);<c>outcome</c>:同 <see cref="AreaChange"/> 的词(<see cref="AreaChangeOutcome"/>);
+        /// <c>townfallback</c>:这次切区发命令时"起始城镇是否是退回来的"(进城行同名字段的当前值——进城时服务端报的村不在本地图册里则为 true,此时命令里的来源区取的是本地的、可能与服务端不符);
+        /// <c>townfallbackafter</c>:这次结局之后的值(确认了就变 false:服务端按本地区号收了我们,两边对上了;其余结局不变);
+        /// <c>crosstown</c>:来源区与目标区是否属于不同城镇(村号变了)。只含序号、枚举词与布尔,没有村号、区号、坐标、唯一号或分钟数。
+        /// 这一行写在 <c>areachange</c> 行之后;<paramref name="result"/> 不是有了结局的状态时返回 null。
+        /// </summary>
+        public static string AreaChangeCalibration(int seq, AreaChangeResult result, bool townFallback, bool townFallbackAfter)
+        {
+            string outcome = AreaChangeOutcome(result.Status);
+            if (outcome == null)
+            {
+                return null;
+            }
+            return "DNF_ONLINE stage=town calib areachange seq=" + seq.ToString(CultureInfo.InvariantCulture)
+                + " outcome=" + outcome
+                + " townfallback=" + BoolToken(townFallback)
+                + " townfallbackafter=" + BoolToken(townFallbackAfter)
+                + " crosstown=" + BoolToken(result.From.Town != result.To.Town);
+        }
+
         public static string Disconnect(string reason, int? code = null)
         {
             string line = "DNF_ONLINE stage=town event=disconnect reason=" + (string.IsNullOrEmpty(reason) ? "connection_lost" : reason);

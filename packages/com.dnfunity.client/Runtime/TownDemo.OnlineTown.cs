@@ -66,7 +66,8 @@ namespace Dnf.Client
                     _onlineAtlas,
                     _onlineSelectOptions?.Titles,
                     _onlineAreaSync,
-                    line => Debug.Log(line));
+                    line => Debug.Log(line),
+                    calibrationLog: true);      // S-3:每次切区有了结局多写一行 townfallback 前后值的校准日志
             }
         }
 

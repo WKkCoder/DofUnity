@@ -44,6 +44,9 @@ namespace Dnf.Client
         private bool _exiting;
         private bool _disconnectLogged;
         private bool _disposed;
+        private readonly bool _calibration;      // S-3 C(d):切区校准日志(缺省关)
+        private bool _townFallbackLive;          // 进城行 townfallback 的当前值:进城时算出来的,第一次切区被确认后变 false
+        private int _areaChangeSeq;
 
         private OnlineTownController(
             OnlineShellHost host,
@@ -51,7 +54,9 @@ namespace Dnf.Client
             OnlineHeroProfile profile,
             int startTown,
             OnlineTownCommandCoordinator coordinator,
-            Action<string> log)
+            Action<string> log,
+            bool townFallback,
+            bool calibration)
         {
             _host = host;
             _atlas = atlas;
@@ -59,6 +64,8 @@ namespace Dnf.Client
             StartTown = startTown;
             _coordinator = coordinator;
             _log = log;
+            _townFallbackLive = townFallback;
+            _calibration = calibration;
         }
 
         public OnlineHeroProfile Profile { get; }
@@ -69,7 +76,11 @@ namespace Dnf.Client
         public OnlineTownPrompt CurrentPrompt => World?.CurrentPrompt;
         public bool DisconnectLogged => _disconnectLogged;
 
-        /// <summary>按当前处于 <c>InGame</c> 的宿主创建在线城镇控制器并写一条脱敏进城日志。</summary>
+        /// <summary>
+        /// 按当前处于 <c>InGame</c> 的宿主创建在线城镇控制器并写一条脱敏进城日志。
+        /// <paramref name="calibrationLog"/>(S-3 C(d),缺省 false = 关,日志与以前逐字节一样):为 true 时,每次切区有了结局,
+        /// 在原来的 <c>areachange</c> 行之后多写一行 <see cref="OnlineTownLog.AreaChangeCalibration"/>(进城行 <c>townfallback</c> 在这次切区前后的值)。纯观测。
+        /// </summary>
         public static OnlineTownController Create(
             OnlineShellHost host,
             TownAtlas atlas,
@@ -77,7 +88,8 @@ namespace Dnf.Client
             bool areaSyncEnabled = true,
             Action<string> log = null,
             ITownCommandTransport customTransport = null,
-            long commandTimeoutMs = OnlineTownCommandCoordinator.DefaultTimeoutMs)
+            long commandTimeoutMs = OnlineTownCommandCoordinator.DefaultTimeoutMs,
+            bool calibrationLog = false)
         {
             if (host == null)
             {
@@ -122,7 +134,7 @@ namespace Dnf.Client
             var coordinator = new OnlineTownCommandCoordinator(transport, profile.ServerUniqueId, effectiveAreaSync, commandTimeoutMs);
 
             log?.Invoke(OnlineTownLog.Enter(profile, townFallback, coordinator.AreaSyncEnabled));
-            return new OnlineTownController(host, atlas, profile, startTown, coordinator, log);
+            return new OnlineTownController(host, atlas, profile, startTown, coordinator, log, townFallback, calibrationLog);
         }
 
         /// <summary>包住离线建造好的 <see cref="ITownWorld"/>,保持底层 <see cref="TownSession"/> 不被二次包装。</summary>
@@ -225,7 +237,11 @@ namespace Dnf.Client
             }
             if (World != null)
             {
-                World.Poll(nowMs);
+                AreaChangeResult areaResult = World.Poll(nowMs);
+                if (_calibration)
+                {
+                    LogAreaChangeCalibration(areaResult);
+                }
             }
             else
             {
@@ -251,6 +267,26 @@ namespace Dnf.Client
                     : OnlineTownLog.Disconnect("connection_lost"));
                 _host.Flow.NotifyDisconnected(cause);
             }
+        }
+
+        /// <summary>
+        /// 一次切区有了结局就写一行校准日志(S-3 C(d)):进城行 <c>townfallback</c> 在这次切区前后的值。
+        /// 前后值只有一条规则:切区被确认(<c>0/23</c> 与 <c>0/24</c> 里的村区与我们发的目标对上了),说明服务端按本地区号把我们放进了图册里的一块区,
+        /// 此后命令里的来源区与服务端一致,值变 false;被拒、被禁、超时、发送失败都不确认服务端把我们放在了哪,值不变。
+        /// 不是"有了结局"的状态(没有在途、在途中)不写。
+        /// </summary>
+        private void LogAreaChangeCalibration(AreaChangeResult result)
+        {
+            bool before = _townFallbackLive;
+            bool after = result.Status == AreaChangeStatus.Confirmed ? false : before;
+            string line = OnlineTownLog.AreaChangeCalibration(_areaChangeSeq + 1, result, before, after);
+            if (line == null)
+            {
+                return;
+            }
+            _areaChangeSeq++;
+            _townFallbackLive = after;
+            _log?.Invoke(line);
         }
 
         /// <summary>
