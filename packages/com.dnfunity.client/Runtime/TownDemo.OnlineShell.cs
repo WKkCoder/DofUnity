@@ -31,6 +31,7 @@ namespace Dnf.Client
         private OnlineAutoOptions _onlineAutoOptions;
         private OnlineAutoDriver _onlineAutoDriver;
         private long _onlineAutoStartMs;
+        private int _onlineMaxDungeonSeconds;   // -dnfonlinemaxdungeonseconds <1..3600>:每局时限(S-2;0 = 没指定:手动游玩不限,带 -dnfonlineauto 缺省 90 秒)
         private OnlineShellHost _shell;      // 联网外壳;进游戏之后它继续拥有联网会话
         private string _shellDir;            // 数据目录(第一次进游戏时开声音要用)
         private GameFlow _frozenFlow;        // 掉线或换角色时外壳拿回屏幕:被冻住的游戏流程
@@ -310,6 +311,14 @@ namespace Dnf.Client
 
         private void ParseOnlineAutoArguments(string[] args)
         {
+            if (!OnlineRunBounds.TryParseMaxDungeonSeconds(args, out _onlineMaxDungeonSeconds, out string capError))
+            {
+                // S-2:每局时限写错就不启动(时限是安全上限,不能悄悄当没写)
+                Debug.Log("DNF_TOWN_DEMO online auto error=" + capError);
+                Debug.Log("DNF_ONLINE result=fail stage=args elapsedMs=0");
+                Quit(1);
+                return;
+            }
             bool ok = OnlineAutoOptions.TryParse(args, _onlineMode, out OnlineAutoOptions parsed, out string ignoredReason, out string error);
             if (!ok)
             {

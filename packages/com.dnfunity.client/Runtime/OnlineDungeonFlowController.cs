@@ -113,6 +113,15 @@ namespace Dnf.Client
         public TownAtlas Atlas { get; set; }
         public TownPlace? ReturnPlace { get; set; }
         public IGlyphFonts Fonts { get; set; }
+
+        /// <summary>
+        /// 每局时限(S-2):从请求进图(离开 <see cref="OnlineDungeonFlowPhase.Idle"/>)起算,到点而这一局还在战斗阶段,就走统一离开入口
+        /// (<c>reason=run-cap</c>)回城。null 或不为正 = 不限(缺省,手动游玩);时钟是 <see cref="OnlineDungeonFlowController.Poll"/> 的 nowMs,可注入。
+        /// </summary>
+        public TimeSpan? MaxDungeonDuration { get; set; }
+
+        /// <summary>时限前多久在在线状态行出一次提示,缺省 60 秒;时限不超过它就不出提示。</summary>
+        public TimeSpan RunCapHintLead { get; set; } = TimeSpan.FromSeconds(OnlineRunBounds.RunCapHintLeadSeconds);
     }
 
     /// <summary>
@@ -345,6 +354,9 @@ namespace Dnf.Client
 
             /// <summary>服务端先把玩家送回了城镇(战斗里本端没发 1/45 就看到完整回城串):本端不发 1/45,直接回城镇(S-1)。</summary>
             ServerReturn = 8,
+
+            /// <summary>本端按上限自己决定离开(S-2:时限、击杀数、起始房清完):走统一离开过程,确认回城是预期内的结束(不记失败)。</summary>
+            BoundedExit = 9,
         }
 
         private readonly IOnlineDungeonSessionPort _port;
@@ -412,6 +424,11 @@ namespace Dnf.Client
         // 最近一次 Poll 的时刻:RequestGiveUpDungeon 没有时间参数,瞬时提示的到期时刻从它起算(宿主每帧在流程轮询之前先轮询控制器,所以不会旧)
         private long _lastPollMs;
 
+        // S-2 每局上限:这一局的计时起点(请求进图那一刻的最近轮询时刻)、时限提示是否已出过、本局被请求的有界收场
+        private long _runStartMs;
+        private bool _runCapHintShown;
+        private DungeonBound _boundRequested;
+
         /// <summary>进副本结算就绪(且已完成 <c>LeaveExclusiveReceiveAsync</c> 恢复正常收发)后触发,供 <c>r18-settleui</c> 接手。</summary>
         public event Action<OnlineDungeonSettlementReady> SettlementStarted;
 
@@ -430,6 +447,18 @@ namespace Dnf.Client
         /// 收到 0/27 及之后(含 1/16 被拒)置 <see cref="ServerDungeonBelief.In"/>,被明确拒绝或确认回城后回 <see cref="ServerDungeonBelief.None"/>;每局进图从 None 起。
         /// </summary>
         internal ServerDungeonBelief Belief => (ServerDungeonBelief)Volatile.Read(ref _belief);
+
+        /// <summary>
+        /// 本局被请求的有界收场(S-2:时限到、击杀数到、起始房清完)。<see cref="RequestBoundedLeave"/> 被受理的那一刻置位,下一次请求进图时清零;
+        /// 驱动器据此知道"本端正在按上限离开副本",不再往房间里推进战斗。
+        /// </summary>
+        internal DungeonBound RequestedBound => _boundRequested;
+
+        /// <summary>
+        /// 最近一次**确认回到城镇**的有界收场(S-2)。只有统一离开过程确认了回城才置位(未确认收场、断线都不置),下一次请求进图时清零;
+        /// 驱动器在城镇里看到它非 None,就把这一局当作"预期内的结束"成功收场。
+        /// </summary>
+        internal DungeonBound LandedBound { get; private set; }
 
         /// <summary>
         /// 本局当前的离开计划(只读观察口,给测试核对控制器实际算出来的来源与等待窗口;没有离开在途时是 default)。
@@ -462,6 +491,10 @@ namespace Dnf.Client
                     if (_transientNotice.Kind == DungeonSelectNoticeKind.GiveUpUnavailable && _phase != _giveUpHintPhase)
                     {
                         return null;
+                    }
+                    if (_transientNotice.Kind == DungeonSelectNoticeKind.RunCapSoon && _phase != OnlineDungeonFlowPhase.InDungeon)
+                    {
+                        return null;   // S-2:"时限快到了"只在战斗阶段里有意义,离开或回了城镇就不再挂着
                     }
                     return _transientNotice;
                 }
@@ -546,6 +579,7 @@ namespace Dnf.Client
                     break;
                 case OnlineDungeonFlowPhase.InDungeon:
                     PumpInDungeon(nowMs);
+                    CheckRunCap(nowMs);
                     break;
                 case OnlineDungeonFlowPhase.GivingUp:
                     PumpGivingUp(nowMs);
@@ -611,6 +645,55 @@ namespace Dnf.Client
             }
             SetTransientTownNotice(DungeonSelectNoticeKind.GiveUpUnavailable, _lastPollMs);
             _giveUpHintPhase = _phase;
+        }
+
+        /// <summary>
+        /// 本端按上限自己决定离开副本的入口(S-2:时限到、击杀数到、起始房清完;驱动器与时限检查调它)。
+        /// 只在战斗阶段(<see cref="OnlineDungeonFlowPhase.InDungeon"/>)且这一局还没有离开在途时受理:走统一离开入口
+        /// (<see cref="BeginLeave"/>,来源 <see cref="DungeonLeaveOrigin.AutoAbort"/>、收场分支 <see cref="PendingExitKind.BoundedExit"/>),
+        /// 发一次 1/45、有限时间等回城判据;确认回城是预期内的结束(<see cref="LandedBound"/>),等不到按"未确认收场"(关连接回登录页)。
+        /// 受理返回 true;其它阶段、已有离开在途、<see cref="DungeonBound.None"/>、已销毁一律不动流程、不发命令,返回 false。
+        /// </summary>
+        internal bool RequestBoundedLeave(DungeonBound bound)
+        {
+            if (_disposed || bound == DungeonBound.None || _leavePlanned)
+            {
+                return false;
+            }
+            if (_phase != OnlineDungeonFlowPhase.InDungeon || _combatRunner == null)
+            {
+                return false;
+            }
+            _boundRequested = bound;
+            _activeRunNotice = new DungeonSelectNotice(DungeonSelectNoticeKind.BoundedLeaving);
+            BeginLeave(DungeonLeaveOrigin.AutoAbort, PendingExitKind.BoundedExit, null);
+            return true;
+        }
+
+        /// <summary>
+        /// 每局时限检查(S-2):战斗阶段里,从请求进图起算已到 <see cref="OnlineDungeonFlowOptions.MaxDungeonDuration"/> 就走有界离开(<see cref="DungeonBound.RunCap"/>);
+        /// 没到但已进入"时限前 <see cref="OnlineDungeonFlowOptions.RunCapHintLead"/>"这一段(且时限比它长),这一局出一次提示。没设时限(缺省)什么都不做。
+        /// </summary>
+        private void CheckRunCap(long nowMs)
+        {
+            TimeSpan? cap = _options.MaxDungeonDuration;
+            if (!cap.HasValue || cap.Value <= TimeSpan.Zero || _phase != OnlineDungeonFlowPhase.InDungeon || _leavePlanned)
+            {
+                return;
+            }
+            long capMs = (long)cap.Value.TotalMilliseconds;
+            long elapsedMs = nowMs - _runStartMs;
+            if (elapsedMs >= capMs)
+            {
+                RequestBoundedLeave(DungeonBound.RunCap);
+                return;
+            }
+            long leadMs = (long)_options.RunCapHintLead.TotalMilliseconds;
+            if (!_runCapHintShown && capMs > leadMs && elapsedMs >= capMs - leadMs)
+            {
+                _runCapHintShown = true;
+                SetTransientTownNotice(DungeonSelectNoticeKind.RunCapSoon, nowMs);
+            }
         }
 
         /// <summary>退出前中止正在跑的联网异步任务并有限等待收敛,防止无主异常或退出卡死。</summary>
@@ -750,6 +833,10 @@ namespace Dnf.Client
             _holdSettlementForMenu = false;
             _entryFailedOnCmd15Or16Timeout = false;
             _transientNotice = null;
+            _runStartMs = _lastPollMs;               // S-2:每局时限从请求进图这一刻起算
+            _runCapHintShown = false;
+            _boundRequested = DungeonBound.None;
+            LandedBound = DungeonBound.None;
             _activeRunNotice = new DungeonSelectNotice(DungeonSelectNoticeKind.Entering);
             _runCts = new CancellationTokenSource();
             _phase = OnlineDungeonFlowPhase.Entering;
@@ -1440,6 +1527,39 @@ namespace Dnf.Client
                     {
                         SetTransientTownNotice(DungeonSelectNoticeKind.Aborted, nowMs);
                         _flow.CompleteOnlineDungeonAbort("online abort ServerKicked");
+                    }
+                    break;
+                }
+
+                case PendingExitKind.BoundedExit:
+                {
+                    // S-2 有界收场(时限 / 击杀数 / 起始房清完):本端按上限自己决定离开,走统一离开过程(来源 AutoAbort)。
+                    // 确认回城 = 预期内的结束:回城镇、记一次"放弃"(不记失败)、没有 fail 行、城镇里挂一条信息语气的"已达上限"提示;
+                    // 等不到回城判据 = 未确认收场(关连接回登录页),与别的离开路径一样,不在本地假装已回城。
+                    OnlineDungeonCombatResult combat = _leaveResult ?? _pendingCombatResult;
+                    int reported = _activeRun?.Reported ?? combat?.Sent ?? 0;
+                    int dropped = _activeRun?.Dropped ?? combat?.Refused ?? 0;
+                    int rooms = _activeRun?.RoomsEntered ?? (combat != null ? combat.Room + 1 : 1);
+                    DungeonBound bound = _boundRequested;
+                    string boundToken = OnlineRunBounds.Token(bound);
+                    DungeonLeaveEnding ending = LeaveEnding();
+                    WriteLog(OnlineDungeonLog.Leave(boundToken, reported, dropped, rooms, null, null, LeaveConfirmedField, LeaveBeliefField));
+
+                    ClearRunState();
+                    _phase = OnlineDungeonFlowPhase.Idle;
+                    if (!releasedOk || _disconnected || _port.IsDisconnected)
+                    {
+                        TriggerDisconnectCleanup();
+                    }
+                    else if (ending == DungeonLeaveEnding.Unconfirmed)
+                    {
+                        TriggerLeaveUnconfirmed();
+                    }
+                    else
+                    {
+                        LandedBound = bound;
+                        SetTransientTownNotice(DungeonSelectNoticeKind.BoundedReturned, nowMs);
+                        _flow.CompleteOnlineGiveUp("online bounded " + boundToken);
                     }
                     break;
                 }

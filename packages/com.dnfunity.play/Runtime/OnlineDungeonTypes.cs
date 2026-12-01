@@ -280,6 +280,15 @@ namespace Dnf.Play
         /// 用这条短提示告诉玩家"不是点坏了"(信息语气,不是错误,联网自动机不会把它当失败)。
         /// </summary>
         GiveUpUnavailable = 11,
+
+        /// <summary>S-2:每局时限快到了(缺省提前 60 秒,只出一次):在线状态行上的一句文字(信息语气,没有任何版面改动)。</summary>
+        RunCapSoon = 12,
+
+        /// <summary>S-2:到了本局上限(时限、击杀数或起始房清完),正在离开副本回城(等待语气;和"正在放弃…"同样的进行中提示)。</summary>
+        BoundedLeaving = 13,
+
+        /// <summary>S-2:到了本局上限,已经回到城镇(信息语气,不是错误,联网自动机不会把它当失败)。</summary>
+        BoundedReturned = 14,
     }
 
     /// <summary>副本选择/进副本/回城期间的非阻塞提示状态。</summary>
@@ -305,9 +314,12 @@ namespace Dnf.Play
                     case DungeonSelectNoticeKind.Entering:
                     case DungeonSelectNoticeKind.GivingUp:
                     case DungeonSelectNoticeKind.Connecting:
+                    case DungeonSelectNoticeKind.BoundedLeaving:
                         return ShellTone.Wait;
                     case DungeonSelectNoticeKind.Info:
                     case DungeonSelectNoticeKind.GiveUpUnavailable:
+                    case DungeonSelectNoticeKind.RunCapSoon:
+                    case DungeonSelectNoticeKind.BoundedReturned:
                         return ShellTone.Info;
                     default:
                         return ShellTone.Error;
@@ -331,6 +343,12 @@ namespace Dnf.Play
                     return hasFonts ? "正在连接副本…" : "CONNECTING TO DUNGEON...";
                 case DungeonSelectNoticeKind.GiveUpUnavailable:
                     return hasFonts ? "当前阶段不能放弃回城" : "CANNOT GIVE UP NOW";
+                case DungeonSelectNoticeKind.RunCapSoon:
+                    return hasFonts ? "本局即将到达时限，将自动返回城镇" : "RUN TIME LIMIT SOON";
+                case DungeonSelectNoticeKind.BoundedLeaving:
+                    return hasFonts ? "已达本局上限，正在返回城镇…" : "RUN LIMIT REACHED. RETURNING...";
+                case DungeonSelectNoticeKind.BoundedReturned:
+                    return hasFonts ? "已达本局上限，已返回城镇" : "RUN LIMIT REACHED";
                 case DungeonSelectNoticeKind.Rejected:
                     return hasFonts ? "服务端拒绝进入该副本" : "ENTRY REJECTED BY SERVER";
                 case DungeonSelectNoticeKind.Timeout:
