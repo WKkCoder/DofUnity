@@ -37,6 +37,20 @@ public sealed class FakeStrictOptions
     /// <summary>迷宫高(格);缺省取剧本里房间格坐标的包围盒(最大 Y 加 1)。</summary>
     public int? MazeHeight { get; set; }
 
+    /// <summary>
+    /// 1/75 专用拒绝旋钮(默认 null = 不拒绝;只在严格模式生效)。设了之后,假服收到结算菜单命令 1/75 就不处理:用户状态不变、不推回城信号,
+    /// 只回真服形状的 3 字节失败应答 <c>[0, 错误码, 命令]</c>(命令回显客户端发的那一个;依据 T-J 审计 G-9:真服的 1/75 失败回复是这个形状)。
+    /// 通用拒绝旋钮 <see cref="FakeChannelScenario.RejectedCommands"/> 对 1/75 只回 2 字节 <c>[0, 码]</c>,宿主的 <c>TryParseEplpReply</c> 要 3 字节所以不认,触不到真正的拒绝(审计 L-25)。
+    /// </summary>
+    public byte? EplpRejectCode { get; set; }
+
+    /// <summary>
+    /// "扣住回城串"旋钮(默认 false;只在严格模式生效)。设了之后,假服照常受理回城类命令(1/45 放弃回城;执行类 1/75),用户状态照常回到城镇(3),
+    /// 1/75 的成功应答也照常回,但<b>不推回城通知</b>(1/45 的 0/9、0/24、0/3、0/36、0/2 序列;1/75 之后的 0/2 或 0/23 加 0/24)——
+    /// 模拟"服务端处理了、宿主却等不到回城串"(审计 L-26)。事件日志记 <c>return_withheld</c>。
+    /// </summary>
+    public bool WithholdReturnString { get; set; }
+
     /// <summary>环境变量取值是否表示"开"(只认 <c>1</c>)。</summary>
     public static bool IsEnabledByEnvironmentValue(string value)
     {

@@ -12,8 +12,9 @@ namespace Dnf.Client.Tests;
 /// r22-giveup-signal 的宿主层核对:真服放弃之后推来的是 0/9、0/24、0/3、0/36、0/2(没有 0/23),战斗层现在把它判成"放弃回城成功"
 /// (<c>GaveUp</c>,但没见过 0/23,所以用户区快照为 null)。宿主这一侧要做的事本来就合理:返回区域的判定拿不到 0/23 就是 unknown,
 /// 照样按"放弃回城"走完(计一次放弃、不是失败、离场原因 GaveUp),并且没有超时提示;这里只加测试,不动宿主。
-/// 凑不成判据的窗口(缺 0/24 或缺 0/2)仍然是老样子:等满放弃超时、离场原因 Timeout、亮超时提示。
-/// 既有的超时用例原样保留在 <see cref="OnlineDungeonFlowGapCombatTests"/> 里。
+/// 凑不成判据的窗口(缺 0/24 或缺 0/2)仍然是老样子:等满放弃超时、离场原因 Timeout;
+/// 但 S-1 之后不再本地假装回城(原先是回城镇并亮超时提示),改为未确认收场:关连接、回登录页(日志 confirmed=false belief=in)。
+/// 既有的超时用例改写后放在 <see cref="OnlineDungeonFlowGapCombatTests"/> 里。
 /// </summary>
 public sealed class OnlineDungeonFlowGapGiveUpSignalTests
 {
@@ -125,7 +126,7 @@ public sealed class OnlineDungeonFlowGapGiveUpSignalTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=return area=unknown",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
@@ -156,7 +157,7 @@ public sealed class OnlineDungeonFlowGapGiveUpSignalTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=return area=unknown",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
@@ -168,14 +169,17 @@ public sealed class OnlineDungeonFlowGapGiveUpSignalTests
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public void A_window_missing_the_0_24_or_the_0_2_still_ends_as_a_timeout_with_the_notice(bool without24, bool without2)
+    public void A_window_missing_the_0_24_or_the_0_2_still_times_out_and_ends_unconfirmed(bool without24, bool without2)
     {
-        // 保护:凑不成判据((0/23 且 0/24)或(0/24 且 0/2))的窗口没有被误判成回城——照旧等满放弃超时,离场原因 Timeout,返回区域 unknown,亮超时提示
+        // 保护:凑不成判据((0/23 且 0/24)或(0/24 且 0/2))的窗口没有被误判成回城——照旧等满放弃超时,离场原因 Timeout。
+        // S-1 改写:超时不再回城镇(也不亮超时提示、不写返回区域行),改为未确认收场(confirmed=false belief=in,通知宿主关连接、回登录页)。
+        int unconfirmed = 0;
         using var rig = new Rig(o =>
         {
             o.ReturnPlace = new TownPlace(ReturnTownId, ReturnAreaId);
             o.TransientNoticeDurationMs = 1;
             o.CombatOptions = GiveUpOptions(150);
+            o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed);
         });
         ServeRoomDungeon(rig, 2, _ => RealWindow(ParseableAreaUsers(), without24, without2));
         rig.Start();
@@ -183,19 +187,17 @@ public sealed class OnlineDungeonFlowGapGiveUpSignalTests
         rig.PumpUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.InDungeon);
 
         rig.Ctrl.RequestGiveUpDungeon();
-        rig.PumpUntil(() => rig.Flow.Stage == GameStage.Town && rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+        rig.PumpUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1",
-            P + "event=return area=unknown",
+            P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1 confirmed=false belief=in",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
-        Assert.Equal(1, rig.Flow.GiveUps);
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(GameStage.Dungeon, rig.Flow.Stage);
+        Assert.Equal(0, rig.Flow.GiveUps);
         Assert.Equal(0, rig.Flow.Failures);
-        Assert.Equal("online giveup", Reasons(rig.Flow).Last());
-        DungeonSelectNotice notice = rig.Ctrl.ActiveNotice;
-        Assert.NotNull(notice);
-        Assert.Equal(DungeonSelectNoticeKind.Timeout, notice.Kind);
+        Assert.Null(rig.Ctrl.ActiveNotice);
     }
 }

@@ -326,6 +326,7 @@ public sealed class OnlineSettlementFlowTests
                 ReturnDelayMs = 20,
                 Log = l => { lock (Logs) Logs.Add(l); },
                 OnDisconnected = () => Disconnects++,
+                LeaveShortWindow = TimeSpan.FromMilliseconds(150),   // S-1:自动离开发 1/45 后等回城串的窗口取小值(真实时间)
             };
             configureDungeon?.Invoke(dungeonOpts);
 
@@ -546,6 +547,12 @@ public sealed class OnlineSettlementFlowTests
                     new CombatKit.ServerFrame(CombatKit.Noti, SettlementNoticeAParser.PacketId, ValidSettlementABytes()),
                     new CombatKit.ServerFrame(CombatKit.Noti, SettlementNoticeBParser.PacketId, ValidSettlementBBytes()),
                 };
+            }
+            if (cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId)
+            {
+                // S-1:本端决定离开(1/16 被拒、结算通知超时的中止……)会先发 1/45;服务端此时在副本里,照真服回回城串,
+                // 控制器等到回城串才回选择屏/城镇(之前是不发 1/45、直接回)
+                return OnlineDungeonFlowGapKit.ReturnStringFrames();
             }
             return combatServer.Handle(cls, id, payload);
         });

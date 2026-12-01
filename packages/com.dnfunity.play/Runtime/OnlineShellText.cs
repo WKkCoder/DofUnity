@@ -167,6 +167,7 @@ namespace Dnf.Play
                 case OnlineNoticeKind.Cancelled: return cjk ? "已取消" : "CANCELLED";
                 case OnlineNoticeKind.Unexpected: return cjk ? "出现意外错误" : "UNEXPECTED ERROR";
                 case OnlineNoticeKind.Kicked: return cjk ? "账号在别处登录" : "ACCOUNT LOGGED IN ELSEWHERE";
+                case OnlineNoticeKind.LeaveUnconfirmed: return cjk ? "服务端未确认离开副本，请重新登录" : "LEAVE NOT CONFIRMED BY SERVER   PLEASE LOG IN AGAIN";
                 default: return string.Empty;
             }
         }

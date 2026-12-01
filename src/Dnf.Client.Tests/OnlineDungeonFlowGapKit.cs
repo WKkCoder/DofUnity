@@ -479,15 +479,47 @@ internal static class OnlineDungeonFlowGapKit
         return new TownAtlas(paths, p => scripts.TryGetValue(p, out ScriptLine[] doc) ? doc : null, _ => false);
     }
 
+    /// <summary>标准的放弃回城回包:0/23 + 0/24(真服还会跟 0/2,回城判据只要其中任一成对就够)。</summary>
+    public static CombatKit.ServerFrame[] ReturnStringFrames()
+    {
+        return new[]
+        {
+            new CombatKit.ServerFrame(CombatKit.Noti, TownAreaPayloads.UserAreaPacketId, UserAreaBytes((byte)ReturnTownId, (byte)ReturnAreaId)),
+            new CombatKit.ServerFrame(CombatKit.Noti, TownAreaPayloads.AreaUsersPacketId, AreaUsersBytes((byte)ReturnTownId, (byte)ReturnAreaId)),
+        };
+    }
+
     /// <summary>
-    /// 把场景台摆成"能进一间真房间的副本":入口两步命令按标准回包,放弃回城(1/45)交给 <paramref name="onGiveUp"/>(null 就当没收到),
-    /// 其余命令交给战斗假服务端(<paramref name="monsters"/> 只怪);建房工厂造一间单房间(合成房间夹具,怪数同)。
+    /// 入口两步按标准回包(同 <see cref="EntryReply"/>)、1/45 回标准回城串、其余命令一声不吭:
+    /// "进图成功、本端随后自己决定离开"(建房失败等)的场景用——控制器发 1/45 撤出副本,服务端照真服放人。
     /// </summary>
-    public static void ServeRoomDungeon(Rig rig, int monsters = 2, Func<byte[], IEnumerable<CombatKit.ServerFrame>> onGiveUp = null)
+    public static CombatKit.ServerFrame[] EntryOrLeaveReply(PacketClass cls, int packetId)
+    {
+        CombatKit.ServerFrame[] entry = EntryReply(cls, packetId);
+        if (entry != null)
+        {
+            return entry;
+        }
+        return cls == PacketClass.Cmd && packetId == SessionLifecyclePayloads.GiveUpGamePacketId
+            ? ReturnStringFrames()
+            : Array.Empty<CombatKit.ServerFrame>();
+    }
+
+    /// <summary>"服务端对 1/45 一声不吭"的回应(<see cref="ServeRoomDungeon"/> 的 <c>onGiveUp</c> 参数用):专门造"发了放弃却等不到回城串"。</summary>
+    public static readonly Func<byte[], IEnumerable<CombatKit.ServerFrame>> SilentGiveUp = _ => Array.Empty<CombatKit.ServerFrame>();
+
+    /// <summary>
+    /// 把场景台摆成"能进一间真房间的副本":入口两步命令按标准回包,放弃回城(1/45)交给 <paramref name="onGiveUp"/>
+    /// (null 就回标准回城串 <see cref="ReturnStringFrames"/>,与真服一致;要"服务端不回"传 <see cref="SilentGiveUp"/>),
+    /// 其余命令交给战斗假服务端(<paramref name="monsters"/> 只怪);建房工厂造一间单房间(合成房间夹具,怪数同)。
+    /// <paramref name="onCommand"/>(可选)在每条命令被回应之前先被调用一次(只看、不改回应)。
+    /// </summary>
+    public static void ServeRoomDungeon(Rig rig, int monsters = 2, Func<byte[], IEnumerable<CombatKit.ServerFrame>> onGiveUp = null, Action<PacketClass, int> onCommand = null)
     {
         var combatServer = new FakeCombatServer(CombatKit.Sequential(monsters));
         rig.Port.SetResponder((cls, id, payload) =>
         {
+            onCommand?.Invoke(cls, id);   // 探针:每条命令到达服务端的那一刻先让测试看一眼(例如读控制器此刻的信念)
             CombatKit.ServerFrame[] entry = EntryReply(cls, id, DungeonAId, monsters);
             if (entry != null)
             {
@@ -495,7 +527,7 @@ internal static class OnlineDungeonFlowGapKit
             }
             if (cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId)
             {
-                return onGiveUp != null ? onGiveUp(payload) : Array.Empty<CombatKit.ServerFrame>();
+                return onGiveUp != null ? onGiveUp(payload) : ReturnStringFrames();
             }
             return combatServer.Handle(cls, id, payload);
         });
@@ -574,6 +606,7 @@ internal static class OnlineDungeonFlowGapKit
             Options = new OnlineDungeonFlowOptions
             {
                 CombatOptions = CombatKit.Options(pollMilliseconds: 10),
+                LeaveShortWindow = TimeSpan.FromMilliseconds(150),   // 自动离开(进图失败、中止)发 1/45 后等回城串的窗口:真实时间,取小值免得静默的假服务端拖慢测试
                 LoadingNoticeTimeout = TimeSpan.FromMilliseconds(70),
                 DungeonInfoTimeout = TimeSpan.FromMilliseconds(70),
                 StartMapTimeout = TimeSpan.FromMilliseconds(70),

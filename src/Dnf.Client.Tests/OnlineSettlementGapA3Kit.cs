@@ -36,6 +36,12 @@ internal static class OnlineSettlementGapA3Kit
     /// <summary>通用的"战斗超时中止"那两行(超时路径上没人接手挂起时落到这里):离开原因取战斗结局名 Timeout,不带结果/奖励解析状态。</summary>
     public const string LeaveTimeout = "DNF_ONLINE stage=dungeon event=leave reason=Timeout reported=2 dropped=0 rooms=1";
 
+    /// <summary>
+    /// 同 <see cref="LeaveTimeout"/>,但这条中止走了统一离开过程(S-1:战斗在结算等待里超时、<b>没有任何订阅者</b>接手,本端发一次 1/45、等到回城串才回城镇):
+    /// 行尾多 <c>confirmed=true belief=in</c>。有订阅者接手却没挂起的那几种仍是落回旧的通用中止(放权之后才决定回城,没有 1/45),行尾没有这两项。
+    /// </summary>
+    public const string LeaveTimeoutUnified = LeaveTimeout + " confirmed=true belief=in";
+
     public const string FailTimeoutCombat = "DNF_ONLINE stage=dungeon event=fail reason=Timeout step=Combat";
 
     /// <summary>订阅者抛异常时控制器写的失败行:原因固定 SettlementHandlerFault,步骤写异常的类型名(不含命名空间、不含消息)。</summary>

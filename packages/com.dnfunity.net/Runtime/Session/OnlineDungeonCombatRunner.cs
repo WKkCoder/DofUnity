@@ -40,6 +40,12 @@ namespace Dnf.Net.Session
         /// 只靠 0/24 加 0/2 成立时没见到 0/23,<see cref="OnlineDungeonCombatResult.UserArea"/> 为 null。
         /// </summary>
         GaveUp,
+
+        /// <summary>
+        /// 本端没发 1/45,服务端却把用户推回了城镇:战斗里看到完整回城串((0/23 且 0/24)或(0/24 且 0/2),与到达顺序无关)——
+        /// 例如服务端的装载超时踢出(审计 L-31)。只有 <see cref="OnlineDungeonCombatOptions.StopOnServerReturn"/> 打开时才会有这个结局(缺省关,探针与既有调用方不受影响)。
+        /// </summary>
+        ServerReturned,
     }
 
     /// <summary>战斗跑器的结果:结局、终了阶段、全部事件与各种计数(都不含载荷内容)。</summary>
@@ -217,7 +223,9 @@ namespace Dnf.Net.Session
         private readonly ConcurrentQueue<KillRequest> _kills = new ConcurrentQueue<KillRequest>();
         private readonly ConcurrentQueue<MoveRequest> _moves = new ConcurrentQueue<MoveRequest>();
         private int _started;
-        private int _giveUpRequested;
+        // 放弃请求(原子):0 = 没请求;-1 = 已请求、用选项里的 GiveUpTimeout;大于 0 = 已请求、等回城判据的窗口(100 纳秒刻度数,见 PostGiveUp(TimeSpan))。
+        // 请求与窗口放在同一个变量里一次写入:循环线程只要看到非 0,窗口就一定已经定好。
+        private long _giveUpTicks;
         private volatile bool _ended;
         private volatile OnlineDungeonCombat _machine;
 
@@ -276,7 +284,7 @@ namespace Dnf.Net.Session
         /// </summary>
         public bool PostKill(int localId)
         {
-            if (_ended || Volatile.Read(ref _giveUpRequested) != 0)
+            if (_ended || Volatile.Read(ref _giveUpTicks) != 0)
             {
                 return false;
             }
@@ -297,7 +305,7 @@ namespace Dnf.Net.Session
             {
                 throw new ArgumentOutOfRangeException(nameof(room), "房间序号不能为负");
             }
-            if (_ended || Volatile.Read(ref _giveUpRequested) != 0)
+            if (_ended || Volatile.Read(ref _giveUpTicks) != 0)
             {
                 return false;
             }
@@ -333,7 +341,7 @@ namespace Dnf.Net.Session
             {
                 throw new ArgumentOutOfRangeException(nameof(room), "房间序号不能为负");
             }
-            if (_ended || Volatile.Read(ref _giveUpRequested) != 0)
+            if (_ended || Volatile.Read(ref _giveUpTicks) != 0)
             {
                 return false;
             }
@@ -352,7 +360,59 @@ namespace Dnf.Net.Session
             {
                 return false;
             }
-            return Interlocked.Exchange(ref _giveUpRequested, 1) == 0;
+            return Interlocked.CompareExchange(ref _giveUpTicks, -1, 0) == 0;
+        }
+
+        /// <summary>
+        /// 同 <see cref="PostGiveUp()"/>,但等回城判据的上限用 <paramref name="window"/> 代替 <see cref="OnlineDungeonCombatOptions.GiveUpTimeout"/>
+        /// (统一离开副本过程里,自动中止与结算回退取短窗口、用户放弃取缺省 15 秒)。只有这一次请求被收下(返回 true)时窗口才生效;此前已请求过放弃时返回 false,窗口不变。
+        /// </summary>
+        /// <param name="window">等回城判据的上限,必须大于 0 且不超过 int.MaxValue 毫秒。</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="window"/> 不在范围内。</exception>
+        public bool PostGiveUp(TimeSpan window)
+        {
+            if (window <= TimeSpan.Zero || window.TotalMilliseconds > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(window), "window 必须大于 0 且不超过 int.MaxValue 毫秒");
+            }
+            if (_ended)
+            {
+                return false;
+            }
+            return Interlocked.CompareExchange(ref _giveUpTicks, window.Ticks, 0) == 0;
+        }
+
+        /// <summary>
+        /// "只离开"的一次运行(统一离开副本过程用):没有进过战斗(进图失败、起始房造不出)或战斗跑器已经收场的时候,本端仍要让服务端放人。
+        /// 做法:在一张空的起始地图上预先放一条放弃请求(窗口 <paramref name="window"/>),然后照常 <see cref="RunAsync"/>——
+        /// 第一圈循环就发一次 1/45(<see cref="OnlineDungeonCombat.RequestGiveUpAsync"/>),之后回心跳、等回城判据((0/23 且 0/24)或(0/24 且 0/2)),
+        /// 判据成立以 <see cref="OnlineDungeonCombatOutcome.GaveUp"/>、窗口到点以 <see cref="OnlineDungeonCombatOutcome.Timeout"/> 收尾:与战斗中的放弃是同一份循环与同一个判据,没有第二份实现。
+        /// 同一个跑器只能跑一次;从不因为连接、收发或取消抛异常(同 <see cref="RunAsync"/>)。
+        /// </summary>
+        /// <param name="window">等回城判据的上限,必须大于 0 且不超过 int.MaxValue 毫秒。</param>
+        /// <param name="log">日志回调,同 <see cref="RunAsync"/>。</param>
+        /// <param name="cancellationToken">取消令牌。</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="window"/> 不在范围内。</exception>
+        /// <exception cref="InvalidOperationException">这个跑器已经跑过一次。</exception>
+        public Task<OnlineDungeonCombatResult> RunLeaveOnlyAsync(TimeSpan window, Action<string> log, CancellationToken cancellationToken = default)
+        {
+            if (window <= TimeSpan.Zero || window.TotalMilliseconds > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(window), "window 必须大于 0 且不超过 int.MaxValue 毫秒");
+            }
+            if (Volatile.Read(ref _started) != 0)
+            {
+                throw new InvalidOperationException("一个战斗跑器只能跑一次");
+            }
+            PostGiveUp(window);
+            return RunAsync(EmptyStartMap(), log, cancellationToken);
+        }
+
+        // 空起始地图:地图类型 0(没有地图体)、没有怪、没有物品;只为让状态机有张表可建,离开过程里没有任何击杀与换房
+        private static StartMapNotice EmptyStartMap()
+        {
+            return new StartMapNotice(0, 0, 0, 0, 0, 0, 0, null,
+                new StartMapMonsterRecord[0], new StartMapItemRecord[0], null, new StartMapQuadRecord[0], 0xFF, 0);
         }
 
         /// <summary>
@@ -467,7 +527,7 @@ namespace Dnf.Net.Session
                     _cancel.ThrowIfCancellationRequested();
 
                     // 零:若已请求放弃回城且尚未发 1/45,立刻丢弃排队未发的击杀与换房,只发一次 1/45
-                    if (Volatile.Read(ref _owner._giveUpRequested) != 0 && !_combat.IsGivingUp)
+                    if (Volatile.Read(ref _owner._giveUpTicks) != 0 && !_combat.IsGivingUp)
                     {
                         while (_owner._kills.TryDequeue(out _)) { }
                         while (_owner._moves.TryDequeue(out _)) { }
@@ -554,13 +614,20 @@ namespace Dnf.Net.Session
                         {
                             return OnlineDungeonCombatOutcome.Timeout;
                         }
-                        if (nowGiveUp - _giveUpSentAt >= _options.GiveUpTimeout)
+                        long windowTicks = Volatile.Read(ref _owner._giveUpTicks);
+                        TimeSpan giveUpWindow = windowTicks > 0 ? TimeSpan.FromTicks(windowTicks) : _options.GiveUpTimeout;
+                        if (nowGiveUp - _giveUpSentAt >= giveUpWindow)
                         {
                             return OnlineDungeonCombatOutcome.Timeout;
                         }
                     }
                     else
                     {
+                        // 本端没发 1/45,服务端却已把人推回城镇(只在选项打开时才会成立):不再战斗,交给宿主按"服务端先踢人"收尾
+                        if (_combat.ServerReturned)
+                        {
+                            return OnlineDungeonCombatOutcome.ServerReturned;
+                        }
                         if (_combat.Phase == OnlineCombatPhase.Settled)
                         {
                             return OnlineDungeonCombatOutcome.ReturnReady;

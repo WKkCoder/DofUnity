@@ -171,6 +171,7 @@ public sealed class OnlineSettlementGapA3TimedOutHandoffLogTests
     {
         // 保护:超时路径上事件没有任何订阅者——控制器不走"结算通知超时"的交接(不写"离开(SettlementTimeout)"行、不造交接数据),
         // 直接走通用的超时中止:"离开(Timeout)"与"失败(Timeout/Combat)"两行,回城镇、记一次失败、亮"超时"提示。
+        // S-1:这条中止现在走统一离开过程——本端先发一次 1/45(场景台的服务端回回城串),等到回城串才回城镇,"离开"行尾多 confirmed=true belief=in。
         using var scene = new HandoffScene(timedOut: true, HandoffSubscriber.None);
         SettleRig rig = scene.Rig;
 
@@ -178,7 +179,7 @@ public sealed class OnlineSettlementGapA3TimedOutHandoffLogTests
         Exception leaked = Record.Exception(() => rig.PumpUntil(() => scene.BackInTownAndIdle));
         Assert.Null(leaked);
 
-        string[] expected = Lines(Opening, LeaveTimeout, FailTimeoutCombat);
+        string[] expected = Lines(Opening, LeaveTimeoutUnified, FailTimeoutCombat);
         Assert.Equal(expected, scene.Logs());
         Assert.Equal(0, scene.Invocations);
         Assert.Null(scene.Ready);

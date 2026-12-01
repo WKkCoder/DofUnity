@@ -345,6 +345,7 @@ internal static class OnlineDungeonFlowGapR4Kit
             Options = new OnlineDungeonFlowOptions
             {
                 CombatOptions = CombatKit.Options(pollMilliseconds: 10),
+                LeaveShortWindow = TimeSpan.FromMilliseconds(150),   // 同 Rig:自动离开发 1/45 后等回城串的窗口取小值
                 LoadingNoticeTimeout = TimeSpan.FromMilliseconds(70),
                 DungeonInfoTimeout = TimeSpan.FromMilliseconds(70),
                 StartMapTimeout = TimeSpan.FromMilliseconds(70),
@@ -455,7 +456,7 @@ internal static class OnlineDungeonFlowGapR4Kit
             }
             if (cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId)
             {
-                return onGiveUp != null ? onGiveUp(payload) : Array.Empty<CombatKit.ServerFrame>();
+                return onGiveUp != null ? onGiveUp(payload) : ReturnStringFrames();
             }
             return combatServer.Handle(cls, id, payload);
         });

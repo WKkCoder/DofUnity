@@ -59,7 +59,7 @@ public sealed class OnlineDungeonFlowGapR4WhiteBoxTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=GaveUp reported=1 dropped=0 rooms=1",
+            P + "event=leave reason=GaveUp reported=1 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=return area=unknown",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
@@ -96,7 +96,7 @@ public sealed class OnlineDungeonFlowGapR4WhiteBoxTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=Timeout reported=1 dropped=0 rooms=1",
+            P + "event=leave reason=Timeout reported=1 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=fail reason=Timeout step=Combat",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
