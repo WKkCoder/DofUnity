@@ -1,5 +1,4 @@
 using System;
-using Dnf.Game;
 using Dnf.Render;
 
 // 本项目自己的设计(G-1b,神枪手线):联网枪手(职业 2、女枪手 5)走职业自己的副本战斗路径(G-1)时,主角穿服务端下发的武器与时装,与城镇里一样。
@@ -152,8 +151,9 @@ namespace Dnf.Play
             {
                 try
                 {
-                    // 装备栏里没有武器、外观上的武器来自紧凑记录起步时,面板不能因此多出这把武器的数值
-                    string lookWeapon = progress.Worn.Get(EquipmentParts.Weapon) == null ? HeroLook.WeaponPathOf(hero.Outfit) : null;
+                    // 装备栏里没有武器、外观上的武器来自紧凑记录起步时,面板不能因此多出这把武器的数值。
+                    // "装备栏武器格有没有东西"与占位的让位判定共用 JobCombatPanel.SlotWeaponWorn(外观链活动时占位也只看这一格,两边不能各说各话)
+                    string lookWeapon = JobCombatPanel.SlotWeaponWorn(progress) ? null : HeroLook.WeaponPathOf(hero.Outfit);
                     return _session.WornStats(path => HeroLook.SameEquipPath(path, lookWeapon) ? default : EquipmentStats.Read(assets, path), hero);
                 }
                 catch (Exception)

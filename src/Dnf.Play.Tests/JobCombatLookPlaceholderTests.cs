@@ -389,3 +389,162 @@ public sealed class JobCombatLookPlaceholderTests
         Assert.Equal(3, s.Kills);
     }
 }
+
+/// <summary>
+/// G-1b × G-1c 整合的单元测试:占位判定新增的可选参数 <c>outfitWeaponCounts</c>(外观里的武器算不算"穿着",缺省为真 = G-1c 的规则)与外观链、占位共用的
+/// 装备栏武器格判定 <see cref="JobCombatPanel.SlotWeaponWorn"/>。数据与做法同 <see cref="JobCombatPanelTests"/>(G-1c 的合成夹具与手写的数,期望值是手算的字面数)。
+/// 钉住的事:缺省与显式给真逐项一样;给假时只看装备栏;外观里有武器而装备栏空,是两种取值唯一不同的一格;读占位脚本的次数不因这个参数而变。
+/// </summary>
+public sealed class JobCombatPanelOutfitRuleTests
+{
+    private static readonly Func<string, EquipmentStats> PlaceholderReader = path => path == JobCombatPanel.PlaceholderWeaponPath ? PlaceholderKit.PlaceholderStats : default;
+
+    private static HeroProgress Progress(bool slotWeapon)
+    {
+        HeroProgress progress = ExpTests.Progress();
+        if (slotWeapon)
+        {
+            PlaceholderKit.Wear(progress, PlaceholderKit.Gear(1, PlaceholderKit.UnreadableWeaponPath, EquipmentParts.Weapon));    // 这件武器读不出外观,也读不到数值
+        }
+        return progress;
+    }
+
+    /// <summary>空手的主角;<paramref name="outfitWeapon"/> 为真时外观里穿上 <paramref name="job"/> 这个职业自己的真枪(夹具要是用这个职业造的)。</summary>
+    private static TownHero Hero(GunnerShapedFixture fx, int job, bool outfitWeapon)
+    {
+        TownHero hero = fx.CreateHero();
+        if (outfitWeapon)
+        {
+            Assert.True(HeroLook.TrySwapWeapon(fx.Assets, hero, PlaceholderKit.GunPath(job)));
+        }
+        return hero;
+    }
+
+    [Fact]
+    public void The_slot_check_looks_at_the_weapon_slot_and_nothing_else()
+    {
+        Assert.False(JobCombatPanel.SlotWeaponWorn(null));
+        Assert.False(JobCombatPanel.SlotWeaponWorn(Progress(false)));
+        Assert.True(JobCombatPanel.SlotWeaponWorn(Progress(true)));
+
+        HeroProgress ring = ExpTests.Progress();                                   // 装备栏里穿的不是武器
+        PlaceholderKit.Wear(ring, PlaceholderKit.Gear(2, PlaceholderKit.RingPath, EquipmentParts.Ring));
+        Assert.False(JobCombatPanel.SlotWeaponWorn(ring));
+    }
+
+    [Theory]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, true, true)]        // 外观里有武器、装备栏空:缺省(与显式给真)算穿着……
+    [InlineData(true, false, false, false)]      // ……给假就不算:这是两种取值唯一不同的一格
+    [InlineData(false, true, true, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, true, false, true)]
+    public void The_outfit_weapon_counts_as_worn_only_when_asked_to_while_the_weapon_slot_always_counts(bool outfitWeapon, bool slotWeapon, bool outfitWeaponCounts, bool expected)
+    {
+        using GunnerShapedFixture fx = PlaceholderKit.Fixture(JobCombatProfile.GunnerJob);
+        TownHero hero = Hero(fx, JobCombatProfile.GunnerJob, outfitWeapon);
+        HeroProgress progress = Progress(slotWeapon);
+
+        Assert.Equal(expected, JobCombatPanel.WeaponWorn(hero, progress, outfitWeaponCounts));
+        if (outfitWeaponCounts)
+        {
+            Assert.Equal(expected, JobCombatPanel.WeaponWorn(hero, progress));     // 缺省就是给真
+        }
+    }
+
+    [Fact]
+    public void Without_a_hero_or_a_progress_the_outfit_rule_changes_nothing_and_nothing_throws()
+    {
+        using GunnerShapedFixture fx = PlaceholderKit.Fixture(JobCombatProfile.GunnerJob);
+        TownHero bare = fx.CreateHero();
+
+        foreach (bool outfitWeaponCounts in new[] { true, false })
+        {
+            Assert.False(JobCombatPanel.WeaponWorn(null, null, outfitWeaponCounts));
+            Assert.False(JobCombatPanel.WeaponWorn(bare, null, outfitWeaponCounts));
+            Assert.False(JobCombatPanel.WeaponWorn(null, Progress(false), outfitWeaponCounts));
+            Assert.True(JobCombatPanel.WeaponWorn(null, Progress(true), outfitWeaponCounts));
+        }
+    }
+
+    [Theory]
+    [InlineData(-1, true, false, false, false)]                                // 没有档案:没有占位
+    [InlineData(0, true, false, false, false)]                                 // 鬼剑士档案:不论怎样都没有占位
+    [InlineData(0, false, true, false, false)]
+    [InlineData(0, true, true, true, false)]
+    [InlineData(JobCombatProfile.GunnerJob, true, false, false, true)]         // 枪手、什么武器也没有:不论给真给假都补
+    [InlineData(JobCombatProfile.FemaleGunnerJob, true, false, false, true)]
+    [InlineData(JobCombatProfile.GunnerJob, false, false, false, true)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, false, false, false, true)]
+    [InlineData(JobCombatProfile.GunnerJob, true, true, false, false)]         // 外观里有武器、装备栏空:给真(G-1c)让位……
+    [InlineData(JobCombatProfile.FemaleGunnerJob, true, true, false, false)]
+    [InlineData(JobCombatProfile.GunnerJob, false, true, false, true)]         // ……给假(外观链活动的会话)照补
+    [InlineData(JobCombatProfile.FemaleGunnerJob, false, true, false, true)]
+    [InlineData(JobCombatProfile.GunnerJob, true, false, true, false)]         // 装备栏里有武器:不论给真给假都让位
+    [InlineData(JobCombatProfile.FemaleGunnerJob, false, false, true, false)]
+    [InlineData(JobCombatProfile.GunnerJob, false, true, true, false)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, true, true, true, false)]
+    public void The_placeholder_decision_follows_the_outfit_rule_per_call(int job, bool outfitWeaponCounts, bool outfitWeapon, bool slotWeapon, bool expected)
+    {
+        using GunnerShapedFixture fx = PlaceholderKit.Fixture(JobCombatProfile.GunnerJob);
+        TownHero hero = Hero(fx, JobCombatProfile.GunnerJob, outfitWeapon);
+        HeroProgress progress = Progress(slotWeapon);
+
+        Assert.Equal(expected, JobCombatPanel.GivesPlaceholder(JobCombatProfile.For(job), hero, progress, outfitWeaponCounts));
+        if (outfitWeaponCounts)
+        {
+            Assert.Equal(expected, JobCombatPanel.GivesPlaceholder(JobCombatProfile.For(job), hero, progress));    // 缺省就是给真
+        }
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void With_the_outfit_rule_off_a_drawn_weapon_does_not_keep_the_placeholder_away_and_it_is_read_once(int job)
+    {
+        using GunnerShapedFixture fx = PlaceholderKit.Fixture(job);
+        TownHero armed = Hero(fx, job, outfitWeapon: true);
+        HeroProgress empty = Progress(false);
+        var reads = new List<string>();
+        Func<string, EquipmentStats> read = path =>
+        {
+            reads.Add(path);
+            return PlaceholderReader(path);
+        };
+        var worn = new EquipmentStats(7, 5, 0.5f, 0.25f);
+
+        // 外观里有枪、装备栏空:缺省(与显式给真)占位让位,原样返回、不读脚本
+        Assert.Equal((7, 5, 0.5f, 0.25f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, read, JobCombatProfile.For(job), armed, empty)));
+        Assert.Equal((7, 5, 0.5f, 0.25f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, read, JobCombatProfile.For(job), armed, empty, true)));
+        Assert.Empty(reads);
+
+        // 给假:占位照加,读一次占位那一件
+        Assert.Equal((107, 65, 3.0f, 1.75f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, read, JobCombatProfile.For(job), armed, empty, false)));
+        Assert.Equal(new[] { JobCombatPanel.PlaceholderWeaponPath }, reads);
+
+        // 从数据里读的那个重载同样转发这个参数
+        Assert.Equal((107, 65, 3.0f, 1.75f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, fx.Assets, JobCombatProfile.For(job), armed, empty, false)));
+        Assert.Equal((7, 5, 0.5f, 0.25f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, fx.Assets, JobCombatProfile.For(job), armed, empty, true)));
+        Assert.Equal((7, 5, 0.5f, 0.25f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, fx.Assets, JobCombatProfile.For(job), armed, empty)));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void With_the_outfit_rule_off_a_weapon_in_the_slot_still_makes_the_placeholder_step_aside(int job)
+    {
+        using GunnerShapedFixture fx = PlaceholderKit.Fixture(job);
+        var worn = new EquipmentStats(7, 5, 0.5f, 0.25f);
+        TownHero bare = Hero(fx, job, outfitWeapon: false);
+        TownHero armed = Hero(fx, job, outfitWeapon: true);
+        HeroProgress slot = Progress(true);
+
+        Assert.Equal((7, 5, 0.5f, 0.25f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, PlaceholderReader, JobCombatProfile.For(job), bare, slot, false)));
+        Assert.Equal((7, 5, 0.5f, 0.25f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, PlaceholderReader, JobCombatProfile.For(job), armed, slot, false)));
+        // 对照:同样没有武器的外观 + 空的装备栏,给假与给真一样加占位
+        Assert.Equal((107, 65, 3.0f, 1.75f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, PlaceholderReader, JobCombatProfile.For(job), bare, Progress(false), false)));
+        Assert.Equal((107, 65, 3.0f, 1.75f), PlaceholderKit.Of(JobCombatPanel.WithPlaceholder(worn, PlaceholderReader, JobCombatProfile.For(job), bare, Progress(false), true)));
+    }
+}
