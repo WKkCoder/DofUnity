@@ -1880,7 +1880,10 @@ namespace Dnf.Play
             if (vitals != null)
             {
                 EquipmentStats worn = look != null ? look.WornStats(assets, room.Hero, progress) : HeroPanel.WornEquipment(assets, room.Hero, progress);
-                worn = JobCombatPanel.WithPlaceholder(worn, assets, profile, room.Hero, progress);   // 没穿武器的枪手补一份与同级鬼剑士持平的占位(G-1c);其余情形原样
+                // 没穿武器的枪手补一份与同级鬼剑士持平的占位(G-1c);其余情形原样。
+                // 外观链(G-1b)活动时"穿着武器"只看装备栏的武器格:外观上的枪可能只来自紧凑记录(画得出来、数值按 0 算),不能拿它挡掉占位;
+                // 外观链没有或已失败(上一行 WornStats 里出错也算,所以下面在它之后才取 Active)时仍是 G-1c 的规则,外观里的武器件也算
+                worn = JobCombatPanel.WithPlaceholder(worn, assets, profile, room.Hero, progress, outfitWeaponCounts: look == null || !look.Active);
                 heroPanel = progress != null ? HeroPanel.FromStats(progress.Level, progress.Stats, worn) : HeroPanel.FromChr(chr, vitals.Level, worn);
             }
             // 技能快捷槽:有等级进度并接上了技能数据时按它的技能簿排(学会的技能、等级、快捷栏,M35);否则按角色的初始技能表(老行为)
