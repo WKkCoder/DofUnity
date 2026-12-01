@@ -362,6 +362,10 @@ internal sealed class GunnerShapedFixture : IDisposable
             scripts.Add(("etc/etcparameter.etc", NewScript().Tag("[damage fomula constant]").Float(DamageConstantFloats).Tag("[/damage fomula constant]").Build()));
         }
 
+        // G-1b(副本里穿服务端下发的武器与时装)追加的合成数据:只追加,上面的一行没动(见 AddLookData)
+        var lookImages = new List<(string Name, byte[] Data)>();
+        AddLookData(scripts, lookImages, chrPath, root, jobTag);
+
         var files = new List<TestData.PvfFileSpec>();
         var strings = new List<byte[]>();
         foreach (string s in _pool)
@@ -383,6 +387,7 @@ internal sealed class GunnerShapedFixture : IDisposable
             (AvatarImageRoot + "/coat/gt_coat0105a.img", BuildImg(10, 200, 10)),
             (BlobImage, BuildBlobImg()),
         }));
+        File.WriteAllBytes(Path.Combine(Root, "ImagePacks2", "b_g1b.npk"), TestData.BuildNpk(lookImages));
         Assets = DnfAssets.Open(Root);
     }
 
@@ -511,6 +516,13 @@ internal sealed class GunnerShapedFixture : IDisposable
             return this;
         }
 
+        /// <summary>分隔符(如逗号):不是字符串值,但 Text 非空——读动作路径时必须按种类跳过它,而不是只看 Text。</summary>
+        public Script Sep(string text)
+        {
+            _tokens.Add(((byte)TokenType.Separator, _owner.Intern(text)));
+            return this;
+        }
+
         public Script Float(params float[] values)
         {
             foreach (float v in values)
@@ -609,6 +621,352 @@ internal sealed class GunnerShapedFixture : IDisposable
             frames.Add(f);
         }
         return TestData.BuildImg(frames);
+    }
+
+    // ====================================================================== G-1b:副本里穿服务端下发的武器与时装的合成数据
+    // 全部追加在夹具原有数据之外:新的装备脚本(g1b_*.equ)、新的图包(b_g1b.npk)、新的物品编号;角色脚本只在末尾追加了武器命中与武器声音两个标签,
+    // 它们下标 0 的那一项与"根本没有这两个标签"时取到的值逐项相同(命中停顿 0、倍率 -1、静音),所以夹具原来的用法(G-1 的整套测试)行为一点没变。
+    // 物品登记在 BuildLookGameData 造的合成物品目录里(编号从 LookCodeBase 起),物品路径就是装备脚本在本夹具 PVF 里的路径。
+
+    /// <summary>合成物品目录里的物品编号从这个数起。</summary>
+    public const int LookCodeBase = 970000;
+
+    /// <summary>角色脚本 [weapon hit info] 下标 1 那一项的命中停顿毫秒数与命中延迟倍率(下标 0 是"中性"的:停顿 0、倍率 -1)。</summary>
+    public const int GunStunMs = 44;
+
+    public const float GunDelayRate = 0.5f;
+
+    /// <summary>角色脚本 [weapon wav] 下标 1 那一块的四个声音标签:挥动 A、挥动 B、命中 A、命中 B(下标 0 那一块是空的)。</summary>
+    public static readonly string[] GunSounds = { "sw_a", "sw_b", "hit_a", "hit_b" };
+
+    /// <summary>被截断的装备脚本(有标记流的魔数,正文却不是 5 的倍数):读它时解析器抛格式错误。</summary>
+    private static readonly byte[] TruncatedScript = { 0xB0, 0xD0, 0x01, 0x02, 0x03 };
+
+    private string _lookRoot;
+
+    /// <summary>合成物品目录里的一件装备:物品编号、部位(时装 0 到 9、武器 10,也是服务端的槽号)、装备类型标签与脚本路径(完整的 PVF 路径)。</summary>
+    public sealed class LookItem
+    {
+        internal LookItem(int code, int part, string type, string equPath)
+        {
+            Code = code;
+            Part = part;
+            Type = type;
+            EquPath = equPath;
+        }
+
+        public int Code { get; }
+
+        public int Part { get; }
+
+        public string Type { get; }
+
+        public string EquPath { get; }
+    }
+
+    /// <summary>登记进合成物品目录的全部装备(<see cref="BuildLookGameData"/> 用)。</summary>
+    public IReadOnlyList<LookItem> LookItems { get; private set; }
+
+    /// <summary>读"副本里用到的全部动作"的小角色脚本(只给动作集合的读取测试用,没有登记进 character.lst):各标签的写法见 <see cref="AddLookData"/>。</summary>
+    public string SetChrPath { get; private set; }
+
+    // ---- 武器(部位 10)。图片按文件名在武器根目录下找:层名 gunb = 种类 gun + 字母 b,文件 gun<B 四位>b.img
+
+    /// <summary>两层(gunb、gunc)、都是两帧;[sub type] 1(命中表里是停顿 44、倍率 0.5 的那一项,声音四个都有);脚本写了 [equipment physical attack] 777。</summary>
+    public LookItem GunA { get; private set; }
+
+    /// <summary>一层、两帧;[sub type] 0(命中表与声音表里都是"中性"项:停顿 0、倍率 -1、静音),所以穿它与空手在战斗里没有区别。</summary>
+    public LookItem GunNeutral { get; private set; }
+
+    /// <summary>一层、两帧;[sub type] 5(超出命中表与声音表的下标:武器相关常量读不到,按空手时的值)。</summary>
+    public LookItem GunNoConst { get; private set; }
+
+    /// <summary>一层、只有一帧:城镇里画得出来(第 0 帧在),副本里放不全(别的动作要第 1 帧)。</summary>
+    public LookItem GunShort { get; private set; }
+
+    /// <summary>图片没放进图包:城镇与副本都画不出来。</summary>
+    public LookItem GunNoImage { get; private set; }
+
+    /// <summary>脚本被截断:读它抛格式错误(按"读不出来"处理)。</summary>
+    public LookItem GunTruncated { get; private set; }
+
+    /// <summary>图包里的图片是被截断的 IMG(有 IMG 的魔数,内容读不出):读第 0 帧时抛格式错误,不是 <see cref="Dnf.Data.DnfFormatException"/> 以外的异常也一样要被外观链拦住。</summary>
+    public LookItem GunCorrupt { get; private set; }
+
+    /// <summary>两层:gunb 两帧、gunc 只有一帧(整件要每一层都齐才算画得全)。</summary>
+    public LookItem GunHalf { get; private set; }
+
+    /// <summary>两层,与 <see cref="GunHalf"/> 反过来:gunb 只有一帧、gunc 两帧(缺的是第一层,最后一层齐)。</summary>
+    public LookItem GunHalfFirst { get; private set; }
+
+    // ---- 时装
+
+    /// <summary>帽子,两层(cap_a 键 3000、cap_b 键 3100),各两帧。</summary>
+    public LookItem CapA { get; private set; }
+
+    /// <summary>头发(与基础外观里的默认头发同部位,穿上后原位替换),一层 hair_a 键 2222。</summary>
+    public LookItem HairB { get; private set; }
+
+    /// <summary>脸,一层 face_a 键 1500。</summary>
+    public LookItem FaceA { get; private set; }
+
+    /// <summary>上衣,两层(coat_a 键 1111、coat_b 键 1112),各两帧;脚本写了 [equipment physical attack] 50(时装的数值不进攻击面板)。</summary>
+    public LookItem CoatA { get; private set; }
+
+    /// <summary>另一件上衣(换上衣用):一层 coat_a 键 1111。</summary>
+    public LookItem CoatB { get; private set; }
+
+    /// <summary>裤子,一层 pants_a 键 800。</summary>
+    public LookItem PantsA { get; private set; }
+
+    /// <summary>鞋,一层 shoes_a 键 700。</summary>
+    public LookItem ShoesA { get; private set; }
+
+    /// <summary>胸饰:图片没放进图包(城镇与副本都画不出来)。</summary>
+    public LookItem BreastNoImage { get; private set; }
+
+    /// <summary>腰饰,一层 waist_a 键 900、只有一帧:城镇里画得出来,副本里放不全。</summary>
+    public LookItem WaistShort { get; private set; }
+
+    /// <summary>皮肤,换上编号 9 的身体图(两帧)。</summary>
+    public LookItem SkinA { get; private set; }
+
+    /// <summary>皮肤,身体图编号 8,只有一帧(副本里放不全)。</summary>
+    public LookItem SkinShort { get; private set; }
+
+    /// <summary>皮肤,身体图编号 7,图包里没有这张图。</summary>
+    public LookItem SkinNoImage { get; private set; }
+
+    /// <summary>帽子脚本被截断:读它抛格式错误。</summary>
+    public LookItem CapTruncated { get; private set; }
+
+    /// <summary>灵气(部位 9),一层 aurora_a,图包里的图片是被截断的 IMG:读它时抛格式错误。</summary>
+    public LookItem AuroraCorrupt { get; private set; }
+
+    /// <summary>戒指(装备栏部位 <see cref="Dnf.Game.EquipmentParts.Ring"/>):不是武器也不是时装,脚本写了 [equipment physical attack] 33;只在"装备版本变而外观清单不变"与攻击面板的测试里用。</summary>
+    public LookItem RingA { get; private set; }
+
+    /// <summary>"帧数梯度"装备的脚本路径:腰饰,单层,图片恰有 <paramref name="frames"/> 帧(1 到 11);动作覆盖规则的边界测试用,不进物品目录。</summary>
+    public string RangeEquPath(int frames)
+    {
+        return _lookRoot + "/avatar/waist/g1b_range" + frames.ToString("D2") + ".equ";
+    }
+
+    private void AddLookData(List<(string Name, byte[] Data)> scripts, List<(string Name, byte[] Data)> images, string chrPath, string root, string jobTag)
+    {
+        _lookRoot = root;
+        string weaponRoot = AvatarImageRoot.Substring(0, AvatarImageRoot.LastIndexOf('/')) + "/weapon/gun";
+        var items = new List<LookItem>();
+
+        LookItem Add(int offset, int part, string type, string dir, string file, int a, int b, (int Key, string Name)[] layers,
+            int subType = -1, int attack = 0, byte[] raw = null)
+        {
+            string equPath = root + "/" + dir + "/" + file;
+            Script s = NewScript().Tag("[equipment type]").Str(type).Tag("[animation job]").Str(jobTag).Tag("[variation]").Int(a, b);
+            if (layers.Length > 0)
+            {
+                s.Tag("[layer variation]");
+                foreach ((int key, string name) in layers)
+                {
+                    s.Int(key).Str(name);
+                }
+            }
+            if (attack > 0)
+            {
+                s.Tag("[equipment physical attack]").Int(attack, 0);
+            }
+            if (subType >= 0)
+            {
+                s.Tag("[sub type]").Int(subType);
+            }
+            scripts.Add((equPath, raw ?? s.Build()));
+            var item = new LookItem(LookCodeBase + offset, part, type, equPath);
+            items.Add(item);
+            return item;
+        }
+
+        void Img(string path, int frames, int r, int g, int b) => images.Add((path, BuildFramesImg(frames, r, g, b)));
+        void Corrupt(string path) => images.Add((path, BuildFramesImg(2, 9, 9, 9).Take(20).ToArray()));
+        string Av(string part, string file) => AvatarImageRoot + "/" + part + "/" + file;
+        (int, string)[] None = Array.Empty<(int, string)>();
+
+        // 武器
+        GunA = Add(1, 10, "[weapon]", "weapon/gun", "g1b_gun_a.equ", 3, 2, new[] { (2000, "gunb"), (2100, "gunc") }, subType: 1, attack: 777);
+        Img(weaponRoot + "/gun0002b.img", 2, 200, 100, 100);
+        Img(weaponRoot + "/gun0002c.img", 2, 100, 100, 200);
+        GunNeutral = Add(2, 10, "[weapon]", "weapon/gun", "g1b_gun_b.equ", 3, 3, new[] { (2000, "gunb") }, subType: 0);
+        Img(weaponRoot + "/gun0003b.img", 2, 150, 150, 50);
+        GunNoConst = Add(3, 10, "[weapon]", "weapon/gun", "g1b_gun_c.equ", 3, 4, new[] { (2000, "gunb") }, subType: 5);
+        Img(weaponRoot + "/gun0004b.img", 2, 50, 150, 150);
+        GunShort = Add(4, 10, "[weapon]", "weapon/gun", "g1b_gun_short.equ", 3, 5, new[] { (2000, "gunb") }, subType: 1);
+        Img(weaponRoot + "/gun0005b.img", 1, 90, 90, 90);
+        GunNoImage = Add(5, 10, "[weapon]", "weapon/gun", "g1b_gun_noimg.equ", 3, 6, new[] { (2000, "gunb") }, subType: 1);
+        GunTruncated = Add(6, 10, "[weapon]", "weapon/gun", "g1b_gun_trunc.equ", 3, 7, None, raw: TruncatedScript);
+        GunCorrupt = Add(7, 10, "[weapon]", "weapon/gun", "g1b_gun_corrupt.equ", 3, 8, new[] { (2000, "gunb") }, subType: 1);
+        Corrupt(weaponRoot + "/gun0008b.img");
+        GunHalf = Add(8, 10, "[weapon]", "weapon/gun", "g1b_gun_half.equ", 3, 9, new[] { (2000, "gunb"), (2100, "gunc") }, subType: 0);
+        Img(weaponRoot + "/gun0009b.img", 2, 120, 60, 60);
+        Img(weaponRoot + "/gun0009c.img", 1, 60, 60, 120);
+        // 与 GunHalf 反过来:第一层(gunb)只有一帧、最后一层(gunc)两帧——"并集"与"只看最后一层"在它上面分得开
+        GunHalfFirst = Add(26, 10, "[weapon]", "weapon/gun", "g1b_gun_halfb.equ", 3, 10, new[] { (2000, "gunb"), (2100, "gunc") }, subType: 0);
+        Img(weaponRoot + "/gun0010b.img", 1, 70, 70, 70);
+        Img(weaponRoot + "/gun0010c.img", 2, 70, 70, 140);
+
+        // 时装
+        CapA = Add(11, 0, "[hat avatar]", "avatar/cap", "g1b_cap_a.equ", 1, 2, new[] { (3000, "cap_a"), (3100, "cap_b") });
+        Img(Av("cap", "gt_cap0102a.img"), 2, 220, 30, 30);
+        Img(Av("cap", "gt_cap0102b.img"), 2, 30, 220, 30);
+        HairB = Add(12, 1, "[hair avatar]", "avatar/hair", "g1b_hair_b.equ", 0, 4, new[] { (2222, "hair_a") });
+        Img(Av("hair", "gt_hair0004a.img"), 2, 30, 30, 220);
+        FaceA = Add(13, 2, "[face avatar]", "avatar/face", "g1b_face_a.equ", 0, 3, new[] { (1500, "face_a") });
+        Img(Av("face", "gt_face0003a.img"), 2, 220, 220, 30);
+        CoatA = Add(14, 3, "[coat avatar]", "avatar/coat", "g1b_coat_a.equ", 1, 6, new[] { (1111, "coat_a"), (1112, "coat_b") }, attack: 50);
+        Img(Av("coat", "gt_coat0106a.img"), 2, 30, 220, 220);
+        Img(Av("coat", "gt_coat0106b.img"), 2, 220, 30, 220);
+        CoatB = Add(15, 3, "[coat avatar]", "avatar/coat", "g1b_coat_b.equ", 1, 7, new[] { (1111, "coat_a") });
+        Img(Av("coat", "gt_coat0107a.img"), 2, 120, 220, 120);
+        PantsA = Add(16, 4, "[pants avatar]", "avatar/pants", "g1b_pants_a.equ", 2, 1, new[] { (800, "pants_a") });
+        Img(Av("pants", "gt_pants0201a.img"), 2, 100, 100, 220);
+        ShoesA = Add(17, 5, "[shoes avatar]", "avatar/shoes", "g1b_shoes_a.equ", 2, 2, new[] { (700, "shoes_a") });
+        Img(Av("shoes", "gt_shoes0202a.img"), 2, 220, 100, 100);
+        BreastNoImage = Add(18, 6, "[breast avatar]", "avatar/breast", "g1b_breast_noimg.equ", 1, 2, new[] { (950, "breast_a") });
+        WaistShort = Add(19, 7, "[waist avatar]", "avatar/waist", "g1b_waist_short.equ", 1, 1, new[] { (900, "waist_a") });
+        Img(Av("waist", "gt_waist0101a.img"), 1, 180, 180, 60);
+        SkinA = Add(20, 8, "[skin avatar]", "avatar/skin", "g1b_skin_a.equ", 0, 9, None);
+        Img(Av("skin", "gt_body0009.img"), 2, 230, 170, 120);
+        SkinShort = Add(21, 8, "[skin avatar]", "avatar/skin", "g1b_skin_short.equ", 0, 8, None);
+        Img(Av("skin", "gt_body0008.img"), 1, 230, 170, 130);
+        SkinNoImage = Add(22, 8, "[skin avatar]", "avatar/skin", "g1b_skin_noimg.equ", 0, 7, None);
+        CapTruncated = Add(23, 0, "[hat avatar]", "avatar/cap", "g1b_cap_trunc.equ", 1, 3, None, raw: TruncatedScript);
+        AuroraCorrupt = Add(24, 9, "[aurora avatar]", "avatar/aurora", "g1b_aurora_corrupt.equ", 0, 5, new[] { (400, "aurora_a") });
+        Corrupt(Av("aurora", "gt_aurora0005a.img"));
+
+        // 戒指:装备栏里的非武器装备(装备版本变、武器与时装清单不变的那种变化;攻击面板里它的数值要算)
+        RingA = Add(25, Dnf.Game.EquipmentParts.Ring, "[ring]", "ring", "g1b_ring_a.equ", 1, 1, None, attack: 33);
+        LookItems = items;
+
+        // 帧数梯度:腰饰、单层,图片恰有 n 帧(n = 1 到 11),变体 (7, n) → gt_waist07<n 两位>a.img
+        for (int n = 1; n <= 11; n++)
+        {
+            scripts.Add((RangeEquPath(n), NewScript().Tag("[equipment type]").Str("[waist avatar]").Tag("[animation job]").Str(jobTag)
+                .Tag("[variation]").Int(7, n).Tag("[layer variation]").Int(900).Str("waist_a").Build()));
+            Img(Av("waist", "gt_waist07" + n.ToString("D2") + "a.img"), n, 100, 100, 100);
+        }
+
+        // 角色脚本末尾追加武器命中表与武器声音表(见上面的说明):下标 0 中性,下标 1 是停顿 GunStunMs、倍率 GunDelayRate、四个声音都有的那一种
+        byte[] extra = NewScript()
+            .Tag("[weapon hit info]")
+            .Str("[cut]", "[no blood]").Int(0).Float(-1f, 0f, 0f)
+            .Str("[blow]", "[blood]").Int(GunStunMs).Float(GunDelayRate, 0.25f, 0.75f)
+            .Tag("[weapon wav]")
+            .Tag("[weapon wav]").Str(GunSounds)
+            .Build();
+        int chrAt = scripts.FindIndex(t => t.Name == chrPath);
+        byte[] chrBytes = scripts[chrAt].Data;
+        var merged = new byte[chrBytes.Length + extra.Length - 2];
+        Buffer.BlockCopy(chrBytes, 0, merged, 0, chrBytes.Length);
+        Buffer.BlockCopy(extra, 2, merged, chrBytes.Length, extra.Length - 2);
+        scripts[chrAt] = (chrPath, merged);
+
+        // 小角色脚本:动作集合的读取规则(第一行、第一个非空动画、攻击取全部、读不出或没有帧的当不存在、坐下与技能动作不算)
+        string animDir = ChrDir + "animation/";
+        string bodyImage = Av("skin", "gt_body0000.img");
+        SetChrPath = ChrDir + "g1bset.chr";
+        // 每个标签都写了不止一个动画(除 attack 外只该取第一个非空的那个;每个标签的第二个动画与第一个不同,多取一个就会多出一个动作)
+        scripts.Add((SetChrPath, NewScript()
+            .Tag("[rest motion]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[waiting motion]").Str("", "animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[move motion]").Str("animation/g1b_missing.ani", "animation/g1b_a.ani")
+            .Tag("[dash motion]").Str("animation/g1b_empty.ani", "animation/g1b_a.ani")
+            .Tag("[attack motion]").Str("animation/g1b_a.ani", "animation/g1b_missing.ani", "animation/g1b_c.ani")
+            .Tag("[dashattack motion]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[jump motion]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[jump motion]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[jumpattack motion]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[buff motion]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[damage motion 1]").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[damage motion 2]").Str("animation/g1b_c.ani", "animation/g1b_a.ani")
+            .Tag("[down motion]").Sep(",").Str("animation/g1b_a.ani", "animation/g1b_c.ani")
+            .Tag("[sit motion]").Str("animation/g1b_a.ani")
+            .Tag("[etc motion]").Str("animation/g1b_c.ani")
+            .Build()));
+        scripts.Add((animDir + "g1b_a.ani", BuildAni(bodyImage, false, (3, 100, false, null), (2, 100, false, null), (3, 100, false, null))));
+        scripts.Add((animDir + "g1b_c.ani", BuildAni(bodyImage, false, (7, 100, false, null), (0, 100, false, null))));
+        scripts.Add((animDir + "g1b_empty.ani", BuildAni(bodyImage, false)));
+    }
+
+    /// <summary>n 帧的 IMG,每帧 2×2 不透明(帧间只差红色一级,颜色编的)。</summary>
+    private static byte[] BuildFramesImg(int frameCount, int r, int g, int b)
+    {
+        var frames = new List<TestData.ImgFrameSpec>();
+        for (int k = 0; k < frameCount; k++)
+        {
+            var bgra = new byte[16];
+            for (int i = 0; i < 4; i++)
+            {
+                bgra[i * 4] = (byte)b;
+                bgra[i * 4 + 1] = (byte)g;
+                bgra[i * 4 + 2] = (byte)(r + k);
+                bgra[i * 4 + 3] = 255;
+            }
+            TestData.ImgFrameSpec f = TestData.ImgFrameSpec.Raw(ImgPixelFormat.Argb8888, 2, 2, bgra);
+            f.X = -3;
+            f.Y = -4;
+            f.FrameWidth = 20;
+            f.FrameHeight = 30;
+            frames.Add(f);
+        }
+        return TestData.BuildImg(frames);
+    }
+
+    /// <summary>
+    /// 合成物品目录(游戏数据):职业 0 的占位角色脚本、经验表、技能点表(联网进度要它们)与 <see cref="LookItems"/> 里每件装备的类型和可用职业;
+    /// 物品路径就是装备脚本在本夹具 PVF 里的路径,所以按物品读出来的外观脚本就是上面造的那些。内存里的脚本集合,不落盘。
+    /// </summary>
+    public Dnf.Game.GameData BuildLookGameData()
+    {
+        var pool = new List<string>();
+        var source = new Dnf.Script.MemoryScriptSource();
+
+        int Intern2(string text)
+        {
+            int at = pool.IndexOf(text);
+            if (at < 0)
+            {
+                pool.Add(text);
+                at = pool.Count - 1;
+            }
+            return at;
+        }
+
+        (byte Type, int Value) Tag(string text) => (TagType, Intern2(text));
+        (byte Type, int Value) Str(string text) => (StrType, Intern2(text));
+        (byte Type, int Value) Int(int value) => (IntType, value);
+        void Put(string path, params (byte Type, int Value)[] tokens) => source.AddBytes(path, TestData.BuildTokenScript(tokens));
+
+        Put(Dnf.Game.GameData.CharacterListPath, Int(Dnf.Game.EquipRules.SwordmanJob), Str("swordman/test.chr"));
+        Put("character/swordman/test.chr", Tag("[job]"), Str("[swordman]"));
+        Put(Dnf.Game.ExpTable.Path, Enumerable.Range(1, 99).Select(i => Int(i * 100)).ToArray());
+        var spTable = new List<(byte Type, int Value)> { Tag("[sp table]") };
+        for (int level = 1; level <= 60; level++)
+        {
+            spTable.Add(Int(level));
+            spTable.Add(Int(3));
+        }
+        Put(Dnf.Game.SpTable.Path, spTable.ToArray());
+
+        var list = new List<(byte Type, int Value)>();
+        foreach (LookItem item in LookItems)
+        {
+            list.Add(Int(item.Code));
+            list.Add(Str(item.EquPath.Substring("equipment/".Length)));
+            Put(item.EquPath, Tag("[equipment type]"), Str(item.Type), Int(0), Tag("[usable job]"), Str("[all]"));
+        }
+        Put(Dnf.Game.ItemCatalog.EquipmentListPath, list.ToArray());
+
+        // 字符串表最后生成(标记流里存的是它的序号)
+        source.AddBytes(Dnf.Game.GameData.StringTablePath, TestData.BuildStringTable(pool.Select(s => Encoding.ASCII.GetBytes(s)).ToList()));
+        return new Dnf.Game.GameData(source);
     }
 }
 

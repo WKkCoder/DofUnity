@@ -1826,6 +1826,8 @@ namespace Dnf.Play
             {
                 HeroLook.Apply(assets, room.Hero, progress);
             }
+            // 联网枪手进副本:穿服务端下发的武器与时装(G-1b);没有档案、不是枪手、离线时是 null、什么也不做。放在取武器常量之前,常量才按穿好的武器取
+            JobCombatLook look = JobCombatLook.TryCreate(assets, progress, profile, room.Hero);
             for (int i = 0; chr != null && i < room.Hero.AttackCount; i++)
             {
                 strikes.Add(HeroStrikeInfo.Read(data, chr.AttackInfoPath(i)));
@@ -1877,8 +1879,11 @@ namespace Dnf.Play
             HeroPanel heroPanel = null;
             if (vitals != null)
             {
-                EquipmentStats worn = HeroPanel.WornEquipment(assets, room.Hero, progress);
-                worn = JobCombatPanel.WithPlaceholder(worn, assets, profile, room.Hero, progress);   // 没穿武器的枪手补一份与同级鬼剑士持平的占位(G-1c);其余情形原样
+                EquipmentStats worn = look != null ? look.WornStats(assets, room.Hero, progress) : HeroPanel.WornEquipment(assets, room.Hero, progress);
+                // 没穿武器的枪手补一份与同级鬼剑士持平的占位(G-1c);其余情形原样。
+                // 外观链(G-1b)活动时"穿着武器"只看装备栏的武器格:外观上的枪可能只来自紧凑记录(画得出来、数值按 0 算),不能拿它挡掉占位;
+                // 外观链没有或已失败(上一行 WornStats 里出错也算,所以下面在它之后才取 Active)时仍是 G-1c 的规则,外观里的武器件也算
+                worn = JobCombatPanel.WithPlaceholder(worn, assets, profile, room.Hero, progress, outfitWeaponCounts: look == null || !look.Active);
                 heroPanel = progress != null ? HeroPanel.FromStats(progress.Level, progress.Stats, worn) : HeroPanel.FromChr(chr, vitals.Level, worn);
             }
             // 技能快捷槽:有等级进度并接上了技能数据时按它的技能簿排(学会的技能、等级、快捷栏,M35);否则按角色的初始技能表(老行为)
@@ -1893,6 +1898,7 @@ namespace Dnf.Play
             session.Character = chr;
             session.UseSkillBar(skillBar);                                           // 联网主角的底栏来源(I-6):B、D 类为 null,空操作
             session.UseJobProfile(profile);                                          // 职业战斗档案(G-1):没有档案是空操作
+            session.UseJobLook(look);                                                // 联网枪手的服务端外观(G-1b):没有是空操作
             session.UseStatuses(data.ActiveStatuses);                                // 怪物招式带的异常状态(M43,E-136)
             // 脚本召唤([SUMMON MONSTER],E-134):造怪走同一个构造器,等级夹到难度表这一档的行数以内;要在 AttachActs 之前装,预读才知道读哪些怪物
             session.UseSummons((code, level, index) => builder.Build(index, new RoomMonsterSpawn(code, 0, 0, 0, 0, 0, 0, 0, "[fixed]", "[normal]"),
@@ -3347,6 +3353,10 @@ namespace Dnf.Play
                 _equipVersion = progress.EquipVersion;
                 ApplyEquipment(progress);
             }
+            else if (_look != null && _look.IsStale())
+            {
+                ApplyEquipment(progress);   // 装备版本没动、服务端外观变了(时装清单、只靠紧凑记录起步的武器):联网枪手的外观链重新同步(G-1b)
+            }
             if (_progressVersion == progress.Version)
             {
                 return;
@@ -3372,6 +3382,10 @@ namespace Dnf.Play
         /// </summary>
         private void ApplyEquipment(HeroProgress progress)
         {
+            if (ApplyJobLookEquipment(progress))
+            {
+                return;   // 联网枪手进副本:服务端外观链接管了这次换装(G-1b);没有外观链或它出了错就走下面的老路
+            }
             TownHero hero = _room.Hero;
             string want = progress.WeaponPath ?? DemoHero.StarterWeapon;
             if (_profile != null)
