@@ -143,16 +143,19 @@ namespace Dnf.Client
         /// 后端同时充当频道目录的来源;<paramref name="picker"/> 是真界面的素材(为 null 时用 <paramref name="art"/> 的图包与光束)。
         /// 为 false(默认)时一切照旧:两个阶段是占位、自动放行,用默认频道端口连接。
         /// <paramref name="characterSelect"/> 非 null 时选角界面用服务器给的真名册(<see cref="OnlineShellOptions.CharacterSelect"/>),为 null 是外壳原来的占位名册。
+        /// <paramref name="frameLog"/> 非 null 时打开逐帧诊断日志(B12,<c>-dnfframelog</c>):每个联网会话收发的每一帧写一行 <c>DNF_FRAME …</c> 交给它(只有方向、类号、包号、整帧长度、信封结果、毫秒数);为 null(默认)时一切与以前一字不变。
         /// </summary>
         public static OnlineShellHost Create(OnlineShellSetup setup, CharacterSelectScene art, Action<string> log, bool serverUi = false, ServerPickerScene picker = null,
-            OnlineCharacterSelectOptions characterSelect = null, ChannelDirectoryCatalog directoryCatalog = null, IGlyphFonts fonts = null, bool allowCharacterWrite = false)
+            OnlineCharacterSelectOptions characterSelect = null, ChannelDirectoryCatalog directoryCatalog = null, IGlyphFonts fonts = null, bool allowCharacterWrite = false,
+            Action<string> frameLog = null)
         {
             if (setup == null)
             {
                 throw new ArgumentNullException(nameof(setup));
             }
-            return new OnlineShellHost(setup, new OnlineShellBackend(setup.CreateSettings(), log, directoryCatalog, allowCharacterWrite),
-                art, log, fonts, serverUi, picker, characterSelect, allowCharacterWrite);
+            var backend = new OnlineShellBackend(setup.CreateSettings(), log, directoryCatalog, allowCharacterWrite);
+            backend.FrameLog = frameLog;
+            return new OnlineShellHost(setup, backend, art, log, fonts, serverUi, picker, characterSelect, allowCharacterWrite);
         }
 
         internal OnlineShellHost(OnlineShellSetup setup, OnlineShellBackend backend, CharacterSelectScene art, Action<string> log, IGlyphFonts fonts,

@@ -28,6 +28,7 @@ namespace Dnf.Client
         private bool _serverUi;              // -dnfserverui:选服务器、选频道用真界面(不带时这两个阶段是占位、自动放行)
         private bool _onlineAllowCharWrite;  // -dnfallowcharwrite:仅开发构建生效，允许联网选角创角/删角写操作(默认 false)
         private int _netDirPort;             // -dnfdirport <1..65535>:仅开发构建覆盖频道目录端口(缺省 0 = 默认 7001)
+        private bool _frameLog;              // -dnfframelog:逐帧诊断日志(B12,默认关):联网会话收发的每一帧写一行 DNF_FRAME(只有方向、类号、包号、长度、信封结果、毫秒数,没有载荷)
         private OnlineAutoOptions _onlineAutoOptions;
         private OnlineAutoDriver _onlineAutoDriver;
         private long _onlineAutoStartMs;
@@ -93,7 +94,8 @@ namespace Dnf.Client
                     _onlineSelectOptions,
                     _serverUi ? ChannelDirectoryCatalog.Create(_assets, _fonts != null) : null,
                     _fonts,
-                    allowCharWrite);
+                    allowCharWrite,
+                    _frameLog ? (Action<string>)(line => Debug.Log(line)) : null);
                 _onlineAutoDriver = _onlineAutoOptions != null ? new OnlineAutoDriver(_onlineAutoOptions, line => Debug.Log(line)) : null;
                 _onlineAutoStartMs = (long)(Time.realtimeSinceStartupAsDouble * 1000.0);
                 _shellDir = dir;

@@ -91,6 +91,9 @@ internal sealed class LeavePathRigOptions
 
     /// <summary>多房间:把房间接线的 <c>DNF_NET stage=room</c> 日志行也写进测试台的日志;缺省关,免得既有测试的日志多出行。</summary>
     public bool LogRoomLines { get; set; }
+
+    /// <summary>打开逐帧诊断日志(B12,宿主的 <c>-dnfframelog</c>):外壳的联网会话把 <c>DNF_FRAME …</c> 行写进测试台的日志;缺省关,免得既有测试的日志多出行。</summary>
+    public bool FrameLog { get; set; }
 }
 
 /// <summary>
@@ -189,7 +192,8 @@ internal sealed class LeavePathRig : IDisposable
             LoopbackOnlineStack.DefaultAccount,
             LoopbackOnlineStack.DefaultPassword);
 
-        Shell = OnlineShellHost.Create(setup, art: null, log: AddLog, serverUi: false);
+        Shell = OnlineShellHost.Create(setup, art: null, log: AddLog, serverUi: false,
+            frameLog: Options.FrameLog ? (Action<string>)AddLog : null);
         Driver = new OnlineAutoDriver(
             new OnlineAutoOptions(
                 characterSlot: 0,

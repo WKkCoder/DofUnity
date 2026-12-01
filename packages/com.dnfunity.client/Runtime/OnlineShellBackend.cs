@@ -512,6 +512,13 @@ namespace Dnf.Client
         /// <summary>是否允许发出创建/删除角色的写命令(缺省 false);为 false 时直接返回 Disabled、不触碰会话。</summary>
         public bool AllowCharacterWrite { get; set; } = false;
 
+        /// <summary>
+        /// 逐帧诊断日志的去处(B12,宿主的 <c>-dnfframelog</c>;缺省 null = 关,一切与以前一字不变)。非 null 时此后每次登录新造的真会话都打开逐帧日志
+        /// (<see cref="OnlineClientSession.EnableFrameTrace"/>):收发的每一帧写一行 <c>DNF_FRAME …</c>,只有方向、类号、包号、整帧长度、信封结果与毫秒数,没有载荷内容。
+        /// 假会话(测试替身)没有真会话,这个去处对它没有作用。
+        /// </summary>
+        public Action<string> FrameLog { get; set; }
+
         /// <summary>连接掉线(只在当前会话、连接建立之后掉线时触发;可能在任何线程上)。</summary>
         public event Action Disconnected;
 
@@ -798,6 +805,11 @@ namespace Dnf.Client
                 throw new InvalidOperationException("没有连接配置");
             }
             IOnlineSessionPort port = _portFactory(CopyTemplate());
+            Action<string> frameLog = FrameLog;
+            if (frameLog != null)
+            {
+                port.Real?.EnableFrameTrace(frameLog);
+            }
             var fresh = new Slot(port);
             fresh.LostHandler = () => OnLost(fresh);
             port.Lost += fresh.LostHandler;

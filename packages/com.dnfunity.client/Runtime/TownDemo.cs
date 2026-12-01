@@ -63,6 +63,7 @@ namespace Dnf.Client
     ///         [-dnfnohero] [-dnfhero x,y,left|right,rest|move,毫秒[,镜头x]] [-dnfautowalk 秒:动作,…]
     ///         [-dnfmonsters | -dnfnomonsters] [-dnfnodamage] [-dnfplayat &lt;秒&gt;] [-dnfnosound | -dnfsound]
     ///         [-dnfjobcombat](G-1,默认关:联网的神枪手/女枪手进副本按自己职业的角色脚本与近战普攻战斗;关着或职业不是枪手系时与以前一字不变,见 TownDemo.JobCombat.cs)
+    ///         [-dnfframelog](B12,默认关:带 -dnfonline 时联网会话收发的每一帧写一行 DNF_FRAME dir=in|out cls= id= len= env= t=,只有方向、类号、包号、整帧长度、信封结果与毫秒数,没有载荷内容;每个会话最多 20000 行;不带时一字不变)
     ///         [-dnfdungeon &lt;副本定义路径&gt; [-dnfbot | -dnfexplore] [-dnfsmash] [-dnfseed &lt;整数&gt;] [-dnfrandomlayout] [-dnfafterclear &lt;秒&gt;] [-dnfdifficulty 0..4]]
     ///         [-dnfflow … -dnfraisedifficulty](M33:副本难度;流程自动机在选择界面把难度调到当前能选的最高一档)
     /// 带 -dnfshot 时只离屏渲染一帧写成 PNG 就退出(用来和 CPU 合成器逐字节对照,见 tools/unity-build-town.sh);
@@ -566,6 +567,9 @@ namespace Dnf.Client
                         break;
                     case "-dnfnofont":
                         _noFont = true;
+                        break;
+                    case "-dnfframelog":
+                        _frameLog = true;        // 逐帧诊断日志(B12,默认关;只对联网外壳 -dnfonline 有作用),见 TownDemo.OnlineShell.cs
                         break;
                 }
             }
