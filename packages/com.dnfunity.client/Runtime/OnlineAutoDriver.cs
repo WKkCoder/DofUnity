@@ -29,6 +29,15 @@ namespace Dnf.Client
         /// <summary>击杀上限可设的最大值(S-2)。</summary>
         public const int MaxKillLimit = 9999;
 
+        /// <summary>只进城模式缺省停留的秒数(S-2;<c>-dnfonlineauto-townsec</c> 没给时用它)。</summary>
+        public const int DefaultTownStaySeconds = 3;
+
+        /// <summary>只进城停留秒数可设的最小值(0 = 进城即收场,S-2)。</summary>
+        public const int MinTownSeconds = 0;
+
+        /// <summary>只进城停留秒数可设的最大值(S-2)。</summary>
+        public const int MaxTownSeconds = 300;
+
         private readonly SettlementChoice[] _settlementChoices;
 
         public OnlineAutoOptions(
@@ -40,7 +49,10 @@ namespace Dnf.Client
             int? maxLevel = null,
             bool requireSlayer = false,
             int? killLimit = null,
-            bool startRoomOnly = false)
+            bool startRoomOnly = false,
+            bool townOnly = false,
+            int? townSeconds = null,
+            bool townReselect = false)
         {
             if (characterSlot < 0)
             {
@@ -66,6 +78,18 @@ namespace Dnf.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(killLimit), killLimit, "击杀上限必须在 1..9999");
             }
+            if (townSeconds.HasValue && (townSeconds.Value < MinTownSeconds || townSeconds.Value > MaxTownSeconds))
+            {
+                throw new ArgumentOutOfRangeException(nameof(townSeconds), townSeconds, "只进城停留秒数必须在 0..300");
+            }
+            if (!townOnly && (townSeconds.HasValue || townReselect))
+            {
+                throw new ArgumentException("停留秒数与回选角只能和只进城同用", nameof(townOnly));
+            }
+            if (townOnly && (killLimit.HasValue || startRoomOnly))
+            {
+                throw new ArgumentException("只进城不进副本,不能和击杀上限、只清起始房同用", nameof(townOnly));
+            }
             CharacterSlot = characterSlot;
             DungeonId = dungeonId;
             DungeonMode = dungeonMode;
@@ -74,6 +98,9 @@ namespace Dnf.Client
             RequireSlayer = requireSlayer;
             KillLimit = killLimit;
             StartRoomOnly = startRoomOnly;
+            TownOnly = townOnly;
+            TownSeconds = townSeconds;
+            TownReselect = townReselect;
             if (settlementChoices == null || settlementChoices.Count == 0)
             {
                 _settlementChoices = new[] { SettlementChoice.ReturnToTown };
@@ -117,6 +144,18 @@ namespace Dnf.Client
         /// <summary>驱动器自己的每局上限(击杀数、只清起始房)是否启用;每局时长上限在进副本控制器里,不在这里。</summary>
         public bool BoundsEnabled => KillLimit.HasValue || StartRoomOnly;
 
+        /// <summary>只进城(S-2):进游戏落到城镇后停留固定时长就成功收场,不选图、不进副本。与击杀上限、只清起始房互斥。</summary>
+        public bool TownOnly { get; }
+
+        /// <summary>只进城停留的秒数(0..300);null = 用 <see cref="DefaultTownStaySeconds"/>。只在 <see cref="TownOnly"/> 时能设。</summary>
+        public int? TownSeconds { get; }
+
+        /// <summary>只进城的停留时长(毫秒)。</summary>
+        public long TownStayMs => (TownSeconds ?? DefaultTownStaySeconds) * 1000L;
+
+        /// <summary>只进城:停留结束后经"回选角"入口回到选角界面再成功收场(不再选角、不再按回车)。只在 <see cref="TownOnly"/> 时能设。</summary>
+        public bool TownReselect { get; }
+
         public override string ToString()
         {
             string text = "OnlineAutoOptions(char=" + CharacterSlot
@@ -139,6 +178,18 @@ namespace Dnf.Client
             if (StartRoomOnly)
             {
                 text += ",startRoomOnly=true";
+            }
+            if (TownOnly)
+            {
+                text += ",townOnly=true";
+            }
+            if (TownSeconds.HasValue)
+            {
+                text += ",townSec=" + TownSeconds.Value.ToString(CultureInfo.InvariantCulture);
+            }
+            if (TownReselect)
+            {
+                text += ",townReselect=true";
             }
             return text + ")";
         }
@@ -174,6 +225,9 @@ namespace Dnf.Client
             bool requireSlayer = false;
             int? killLimit = null;
             bool startRoomOnly = false;
+            bool townOnly = false;
+            int? townSeconds = null;
+            bool townReselect = false;
 
             for (int i = 0; i < args.Count; i++)
             {
@@ -250,7 +304,30 @@ namespace Dnf.Client
                     case "-dnfonlineauto-startroomonly":
                         startRoomOnly = true;
                         break;
+                    case "-dnfonlineauto-townonly":
+                        townOnly = true;
+                        break;
+                    case "-dnfonlineauto-townsec":
+                        if (next == null || !TryParseNonNegativeInt(next, out int stay) || stay < MinTownSeconds || stay > MaxTownSeconds)
+                        {
+                            error = "BadTownSeconds";
+                            return false;
+                        }
+                        townSeconds = stay;
+                        i++;
+                        break;
+                    case "-dnfonlineauto-townreselect":
+                        townReselect = true;
+                        break;
                 }
+            }
+
+            // 组合冲突(S-2 只进城):停留秒数与回选角只在只进城里有意义;只进城不进副本,不能和击杀上限、只清起始房同用。
+            // 与别的安全开关一样不分是否联网、有没有 -dnfonlineauto 都当错误(不能悄悄当没写)。
+            if ((!townOnly && (townSeconds.HasValue || townReselect)) || (townOnly && (killLimit.HasValue || startRoomOnly)))
+            {
+                error = "BadCombo";
+                return false;
             }
 
             if (!requested)
@@ -263,7 +340,8 @@ namespace Dnf.Client
                 return true;
             }
 
-            options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec, maxLevel, requireSlayer, killLimit, startRoomOnly);
+            options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec, maxLevel, requireSlayer, killLimit, startRoomOnly,
+                townOnly, townSeconds, townReselect);
             return true;
         }
 
@@ -332,6 +410,12 @@ namespace Dnf.Client
         /// </summary>
         public const int ExitCodeGateRejected = 3;
 
+        /// <summary>
+        /// 只进城 + 回选角(S-2)时,请求回选角之后最多等外壳回到选角界面多久(毫秒,驱动器的 <c>elapsedMs</c> 时钟)。
+        /// 等不到按失败收场(<c>stage=reselect</c>),不重试。
+        /// </summary>
+        public const long ReselectWaitMs = 30000;
+
         private readonly OnlineAutoOptions _options;
         private readonly Action<string> _log;
 
@@ -354,6 +438,9 @@ namespace Dnf.Client
         private HostedRoomBot _roomBot;
         private bool _resultLogged;
         private DungeonBound _bound;   // S-2:驱动器自己(击杀数 / 起始房)已经请求过的有界离开;请求之后房间冻结,等控制器确认回城
+        private long _townEnteredMs = -1;          // S-2 只进城:第一次看到城镇阶段的时刻(驱动器的 elapsedMs);-1 = 还没进城
+        private bool _reselectRequested;           // S-2 只进城 + 回选角:已经请求过回选角(只请求一次,不重试)
+        private long _reselectRequestedMs;
 
         public OnlineAutoDriver(OnlineAutoOptions options, Action<string> log = null)
         {
@@ -387,6 +474,10 @@ namespace Dnf.Client
             {
                 return;
             }
+            if (ReselectTimedOut(elapsedMs))
+            {
+                return;
+            }
             if (flow.Stage == OnlineShellStage.InGame)
             {
                 _enteredGameOnce = true;
@@ -401,8 +492,26 @@ namespace Dnf.Client
 
             if (flow.Notice != null && flow.Notice.IsError)
             {
-                Fail(StageCode(flow.Stage), elapsedMs);
+                // 回选角期间的失败(重连被拒、取回角色表出错)一律记 stage=reselect,让人一眼看出是这一段(没真服验证过的那一段)出的事
+                Fail(_reselectRequested ? "reselect" : StageCode(flow.Stage), elapsedMs);
                 return;
+            }
+
+            if (_reselectRequested)
+            {
+                // S-2 只进城 + 回选角:已经请求回选角。外壳重连当前频道、取回角色表期间不重复提交任何一步;
+                // 回到选角界面就成功收场——只是确认"回选角这条路走通了",不再选角、不再按回车(第二次进选角不会提交任何角色)。
+                switch (flow.Stage)
+                {
+                    case OnlineShellStage.CharacterSelect:
+                        Stage = "reselect";
+                        CompleteSuccess(elapsedMs);
+                        return;
+                    case OnlineShellStage.ChannelSelect:
+                    case OnlineShellStage.Loading:
+                        Stage = "reselect";
+                        return;
+                }
             }
 
             if (_lastShellStageSerial != flow.StageSerial)
@@ -553,6 +662,10 @@ namespace Dnf.Client
             {
                 return;
             }
+            if (ReselectTimedOut(elapsedMs))
+            {
+                return;
+            }
             if (dungeonController != null && dungeonController.Phase == OnlineDungeonFlowPhase.Entering)
             {
                 // 进图五步(含 Retry 自动再进同一副本)在途期间静待进入新副本,避免把旧局收尾或过渡态误判为异常返城
@@ -571,6 +684,11 @@ namespace Dnf.Client
                     if (dungeonController != null && dungeonController.ActiveNotice != null && dungeonController.ActiveNotice.Tone == ShellTone.Error)
                     {
                         Fail("town", elapsedMs);
+                        return;
+                    }
+                    if (_options.TownOnly)
+                    {
+                        StepTownOnly(flow, elapsedMs);
                         return;
                     }
                     if (dungeonController != null && dungeonController.LandedBound != DungeonBound.None)
@@ -644,6 +762,15 @@ namespace Dnf.Client
                     Stage = "loading";
                     break;
 
+                case GameStage.CharacterSelect:
+                    // S-2 只进城 + 回选角:游戏流程已经停在选角阶段,等宿主把外壳带回选角界面(宿主每帧的 PumpOnlineShell 做这一步)。
+                    // 回到选角界面的成功判定与等待上限在 StepShell / ReselectTimedOut。没请求过回选角时什么也不动(缺省行为与以前一字不变)。
+                    if (_reselectRequested)
+                    {
+                        Stage = "reselect";
+                    }
+                    break;
+
                 case GameStage.Dungeon:
                     _selectRequestedFromTown = false;
                     _selectConfirmed = false;
@@ -661,6 +788,51 @@ namespace Dnf.Client
                     }
                     break;
             }
+        }
+
+        /// <summary>
+        /// 只进城(S-2)的城镇阶段:第一次看到城镇的那一刻起计停留时长(用传进来的 <c>elapsedMs</c>,不读系统时钟,测试可注入),
+        /// 停够就成功收场;带 <see cref="OnlineAutoOptions.TownReselect"/> 则改为经 <see cref="GameFlow.EnterCharacterSelect"/>
+        /// (系统菜单"回选角"的同一个入口)请求回选角一次,然后等外壳回到选角界面(<see cref="StepShell"/>)或等到上限失败(<see cref="ReselectTimedOut"/>)。
+        /// 全程不选图、不进副本。
+        /// </summary>
+        private void StepTownOnly(GameFlow flow, long elapsedMs)
+        {
+            if (_townEnteredMs < 0)
+            {
+                _townEnteredMs = elapsedMs;
+            }
+            if (_reselectRequested || elapsedMs - _townEnteredMs < _options.TownStayMs)
+            {
+                return;
+            }
+            if (!_options.TownReselect)
+            {
+                CompleteSuccess(elapsedMs);
+                return;
+            }
+            _reselectRequested = true;
+            _reselectRequestedMs = elapsedMs;
+            Stage = "reselect";
+            try
+            {
+                flow.EnterCharacterSelect("online auto");
+            }
+            catch (InvalidOperationException)
+            {
+                Fail("reselect", elapsedMs);          // 这个流程没有选角界面:回选角走不通,按失败收场而不是抛出去
+            }
+        }
+
+        /// <summary>请求回选角之后等得太久(<see cref="ReselectWaitMs"/>)按失败收场;StepShell 与 StepGame 每次进来都先查,哪一边还在被宿主调用都能到点。</summary>
+        private bool ReselectTimedOut(long elapsedMs)
+        {
+            if (!_reselectRequested || elapsedMs - _reselectRequestedMs < ReselectWaitMs)
+            {
+                return false;
+            }
+            Fail("reselect", elapsedMs);
+            return true;
         }
 
         private void StepDungeonCombat(HostedRoomRun run, OnlineDungeonFlowController dungeonController, double deltaMs, long elapsedMs)
