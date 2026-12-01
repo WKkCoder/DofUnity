@@ -132,6 +132,58 @@ public sealed class OnlineDungeonLeaveFlowTests
     }
 
     [Fact]
+    public void A_host_log_callback_that_reenters_poll_on_the_entry_failure_line_cannot_make_the_controller_start_a_second_leave()
+    {
+        // 保护(1/45 只发一次,与结算侧 A7 重入防线同一套路):进图失败行写出之后、离开开始之前,宿主日志回调若重入轮询,
+        // 内层看到的阶段还是进图中、进图任务也早已完成,会把同一个失败结果整套处理一遍并开始离开(造只离开的跑器、发 1/45);
+        // 外层随后才调到统一入口——此时只有"这一局已经有离开在途"的标志能把它并进去:只造一个只离开的跑器、只发一条 1/45。
+        // (没有这道标志,外层会再造一个只离开的跑器、再发一条 1/45。)
+        bool reentered = false;
+        Rig rig = null;
+        rig = new Rig(o =>
+        {
+            Action<string> inner = o.Log;
+            o.Log = line =>
+            {
+                inner(line);
+                if (!reentered && line.Contains("event=fail reason=Rejected", StringComparison.Ordinal))
+                {
+                    reentered = true;
+                    rig.Ctrl.Poll(rig.NowMs);   // 宿主日志回调里重入轮询(只在第一次写出"进图被拒"时触发一次)
+                }
+            };
+        });
+        using var owned = rig;
+        rig.Port.SetResponder((cls, id, _) =>
+        {
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId)
+            {
+                return LoadingFrames();
+            }
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.SelectDungeonPacketId)
+            {
+                return new[] { Rejection(OnlineDungeonEntry.SelectDungeonPacketId, 14) };
+            }
+            return cls == PacketClass.Cmd && id == SessionLifecyclePayloads.GiveUpGamePacketId
+                ? ReturnStringFrames()
+                : Array.Empty<CombatKit.ServerFrame>();
+        });
+        rig.Start();
+        rig.ConfirmSelected();
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.True(reentered);
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Equal(2, rig.Port.CreateRunnerCalls);   // 进图的跑器 + 唯一一个只离开的跑器
+        Assert.Equal(1, rig.Logs().Count(l => l.Contains("event=leave reason=Rejected", StringComparison.Ordinal)));
+        Assert.Contains(P + "event=leave reason=Rejected reported=0 dropped=0 rooms=0 confirmed=true belief=in", rig.Logs());
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+        Assert.Equal(DungeonSelectNoticeKind.Rejected, rig.Flow.Select.Notice.Kind);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
+    [Fact]
     public void A_1_15_the_frame_layer_refuses_to_send_keeps_the_belief_at_none_so_no_1_45_is_even_attempted()
     {
         // 保护:1/15 根本没发出去(帧层拒绝发送,没收到 0/27):服务端什么也没收到,与"被明确拒绝"同属 None → 一条 1/45 也不试、不写"离开"行,
