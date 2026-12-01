@@ -9,7 +9,7 @@ using Dnf.Script;
 namespace Dnf.Cli.Analysis;
 
 /// <summary>
-/// gunner-check:神枪手线 G-1(联网枪手与女枪手进副本,按自己的职业档案打"近身击倒"普攻)的本机数据核对与无头战斗检查。两个子命令:
+/// gunner-check:神枪手线 G-1(联网枪手与女枪手进副本,按自己的职业档案打"近身击倒"普攻)的本机数据核对与无头战斗检查。三个子命令:
 /// <list type="bullet">
 /// <item><c>profile</c>:枪手(职业 2)与女枪手(职业 5)各走一遍——档案(<see cref="JobCombatProfile.For"/>)的字段与已有的职业表(<see cref="DnfCharacterTitles"/>、
 /// <see cref="EquipRules"/>、<see cref="JobOutfits"/>)一致;角色脚本读得出,[attack motion] 与 [attack info] 各 2 段;基础外观(<see cref="JobCombatProfile.CreateBaseOutfit"/>)有图层、不缺图、不带武器;
@@ -25,7 +25,9 @@ namespace Dnf.Cli.Analysis;
 /// 因为带了占位的枪手清房很快、常常在被怪打到之前就清完,①③ 里"主角被打到"的那几项检查在没挨打时改成靠近怪但先不出手、挨一下再打(见 <see cref="Fight"/> 的 <c>passiveUntilHit</c>)。</item>
 /// <item><c>look</c>(G-1b):联网枪手进副本穿服务端下发的武器与时装。从物品目录里统计每个部位这个职业能穿的件数:城镇那一关(<see cref="OnlineLook"/>)过不去的(没有外观、缺图)、
 /// 城镇过了但副本里某个动作画不全而整件跳过的(按动作种类分,<see cref="DungeonLookRule"/>)、副本里每个动作都画得全的;再从"画得全"的里面按部位各挑几件(首、中、尾)组成几套,
-/// 经联网主角进度(角色列表紧凑记录的外观起点)造职业会话,自动机打 <c>--seconds</c> 秒:没有异常、攻击动画不卡、受击与死亡语音条数对得上,并与空手基线比命中、击杀与挨打次数。</item>
+/// 经联网主角进度(角色列表紧凑记录的外观起点)造职业会话,自动机打 <c>--seconds</c> 秒:没有异常、攻击动画不卡、受击与死亡语音条数对得上,
+/// 并且战斗结果与空手基线逐项相同(命中、击杀、挨打、挡下、主角倒没倒、清空与否与时刻、普攻最高段;G-1b × G-1c 整合:每套都只靠紧凑记录起步,枪不在装备栏里、时装不进面板,
+/// 面板的装备加成只有占位,与空手一样;不一样就是外观链与占位叠加出了毛病——整合之前枪画在手上、占位让位、面板落到 0,每击 1 点)。</item>
 /// </list>
 /// 只输出个数、毫秒数与通过与否;不输出路径、标签名、编号与数值内容(件数与毫秒数来自本机的数据,只在终端看,不要抄进入库的文件)。
 /// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击、枪手技能与真实成长。
@@ -1362,6 +1364,7 @@ internal static class GunnerCheck
                 name + " 第 " + (set + 1) + " 套的对账不对:" + (r.Report.HasValue ? r.Report.Value.ToString() : "无"));
             tally.Check(r.LongestHoldMs <= StallLimitMs, name + " 第 " + (set + 1) + " 套攻击动画在同一帧上停了 " + Ms(r.LongestHoldMs) + " 毫秒");
             tally.Check(r.Hits >= 1, name + " 第 " + (set + 1) + " 套一次命中也没有");
+            tally.Check(SameFight(r, baseline), name + " 第 " + (set + 1) + " 套的战斗结果与空手基线不同(带装备 / 空手:" + FightDiff(r, baseline) + ";外观链与占位叠加,面板该与空手一样)");
             tally.Check(r.Leaks == 0, name + " 第 " + (set + 1) + " 套的声音提示里出现了鬼剑士专属语音");
             int voices = r.HurtCues + r.DieCues;
             tally.Check(r.DieCues <= 1 && voices >= r.ExpectedVoices && voices <= r.ExpectedVoices + 1,
@@ -1582,6 +1585,22 @@ internal static class GunnerCheck
             result.Failure = e.GetType().Name;
         }
         return result;
+    }
+
+    /// <summary>
+    /// 两场战斗的结果逐项相同:命中、击杀、挨打、挡下、主角倒没倒、有没有清空、清空的时刻(毫秒,模拟是固定步长,不该有差)、普攻最高段。
+    /// 套装的每件都不进攻击面板(枪只靠紧凑记录起步、不在装备栏里,时装按 0),面板与空手基线一样,战斗也该一样。
+    /// </summary>
+    private static bool SameFight(LookFightResult a, LookFightResult b)
+    {
+        return a.Hits == b.Hits && a.Kills == b.Kills && a.HeroHits == b.HeroHits && a.GuardBlocks == b.GuardBlocks && a.HeroDead == b.HeroDead
+            && a.Cleared == b.Cleared && a.MaxStage == b.MaxStage && Math.Abs(a.SimulatedMs - b.SimulatedMs) < 0.5;
+    }
+
+    /// <summary><see cref="SameFight"/> 不通过时给人看的计数(带装备 / 空手):命中、击杀、挨打。</summary>
+    private static string FightDiff(LookFightResult a, LookFightResult b)
+    {
+        return "命中 " + a.Hits + "/" + b.Hits + ",击杀 " + a.Kills + "/" + b.Kills + ",挨打 " + a.HeroHits + "/" + b.HeroHits;
     }
 
     private static string LookFightLine(LookFightResult r)
