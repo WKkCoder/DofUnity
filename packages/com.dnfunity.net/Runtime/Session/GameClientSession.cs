@@ -75,6 +75,8 @@ namespace Dnf.Net.Session
         private ClientFrameBuilder _builder;
         private ushort _sequence;
         private bool _closed;
+        private Action<FrameTraceEntry> _frameTrace;
+        private FrameTraceEntry? _cutTrace;
 
         /// <summary>
         /// 在 <paramref name="stream"/> 上建立会话。<paramref name="cipherFactory"/> 为空时用 14 个真实算法槽
@@ -113,6 +115,17 @@ namespace Dnf.Net.Session
         public FrameError LastFrameError { get; private set; }
 
         /// <summary>
+        /// 逐帧诊断回调(B12;缺省 null = 关闭,关着时不构造任何记录、事件与既有日志一字不变)。
+        /// 每收到并解出(或解不出)一帧、每发出一帧各调一次,只带方向、类号、包号、整帧长度与信封结果(<see cref="FrameTraceEntry"/>),没有载荷;
+        /// 561 信封里拆出的内层帧单独算一帧(排在信封帧之后)。回调出错不影响收发。可能在收、发所在的不同线程上同时被调用。
+        /// </summary>
+        public Action<FrameTraceEntry> FrameTrace
+        {
+            get => Volatile.Read(ref _frameTrace);
+            set => Volatile.Write(ref _frameTrace, value);
+        }
+
+        /// <summary>
         /// 等启动包:读到第一个完整帧并解码;是启动包就解析频道信息、初始化会话密码与发送端。
         /// 超时返回 false(没有收到);收到拒绝帧或流结束也返回 false。
         /// </summary>
@@ -145,12 +158,14 @@ namespace Dnf.Net.Session
             if (status != FrameStatus.Ok)
             {
                 _events.Add(new SessionEvent(true, packetClass, packetId, 0, payload.Length, "编码失败:" + status));
+                Trace(true, (int)packetClass, packetId, 0, FrameEnvelopeToken.From(status));
                 return status;
             }
             _sequence = (ushort)(_sequence + 1);
             await _stream.WriteAsync(frame, 0, frame.Length, cancellationToken).ConfigureAwait(false);
             await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             _events.Add(new SessionEvent(true, packetClass, packetId, frame.Length, payload.Length, string.Empty));
+            Trace(true, (int)packetClass, packetId, frame.Length, FrameEnvelopeToken.Ok);
             return FrameStatus.Ok;
         }
 
@@ -168,6 +183,7 @@ namespace Dnf.Net.Session
             while (true)
             {
                 Decode(result, stopAfterFrames);
+                FlushCutTrace();
                 if (stopAfterFrames > 0 && result.Count >= stopAfterFrames) break;
                 TimeSpan left = window - watch.Elapsed;
                 if (_closed || left <= TimeSpan.Zero || LastFrameError != FrameError.None) break;
@@ -188,9 +204,25 @@ namespace Dnf.Net.Session
                 {
                     LastFrameError = error;
                     _events.Add(new SessionEvent(false, PacketClass.Noti, 0, n, 0, "切帧失败:" + error));
+                    if (Volatile.Read(ref _frameTrace) != null)
+                    {
+                        // 出错帧之前已经切出的帧还在队里等解码:诊断行排在它们之后写,行序与到达顺序一致
+                        _cutTrace = new FrameTraceEntry(false, -1, -1, (int)Math.Min(_assembler.OffendingLength, (uint)int.MaxValue),
+                            FrameEnvelopeToken.From(error));
+                    }
                 }
             }
             return result;
+        }
+
+        private void FlushCutTrace()
+        {
+            if (_cutTrace.HasValue && _queue.Count == 0)
+            {
+                FrameTraceEntry entry = _cutTrace.Value;
+                _cutTrace = null;
+                Trace(entry);
+            }
         }
 
         // 按需解码:收到启动包之前不解后面的帧(会话密码还没有),所以最多解 limit 个(0 = 不限)
@@ -205,16 +237,49 @@ namespace Dnf.Net.Session
                 {
                     LastDecodeStatus = status;
                     _events.Add(new SessionEvent(false, raw.Header.Class, raw.Header.PacketId, total, 0, "解码失败:" + status));
+                    Trace(false, (int)raw.Header.Class, raw.Header.PacketId, total, FrameEnvelopeToken.From(status));
                     continue;
                 }
                 string note = frame.Kind + (frame.WasCompressed ? ",压缩" : string.Empty)
                     + (frame.SecondLayerChecked ? (frame.SecondLayerOk ? ",第二层相符" : ",第二层不符") : string.Empty);
                 _events.Add(new SessionEvent(false, frame.Header.Class, frame.Header.PacketId, total, frame.Payload.Length, note));
                 sink.Add(frame);
+                string envelope = frame.SecondLayerChecked && !frame.SecondLayerOk ? FrameEnvelopeToken.SecondLayerMismatch : FrameEnvelopeToken.Ok;
+                FrameTraceEntry? innerTrace = null;
                 if (frame.Kind == DecodedKind.Plain && frame.Header.Class == PacketClass.Noti && frame.Header.PacketId == AntibotEnvelope.PacketId)
                 {
-                    AppendAntibotInner(frame, total, sink);
+                    string unwrapped = AppendAntibotInner(frame, total, sink, out innerTrace);
+                    if (unwrapped != FrameEnvelopeToken.Ok)
+                    {
+                        envelope = unwrapped;
+                    }
                 }
+                Trace(false, (int)frame.Header.Class, frame.Header.PacketId, total, envelope);
+                if (innerTrace.HasValue)
+                {
+                    Trace(innerTrace.Value);
+                }
+            }
+        }
+
+        // 逐帧诊断(B12):回调为空(缺省)时什么都不做;回调自己出错不得影响收发
+        private void Trace(bool outbound, int packetClass, int packetId, int length, string envelope)
+        {
+            if (Volatile.Read(ref _frameTrace) == null) return;
+            Trace(new FrameTraceEntry(outbound, packetClass, packetId, length, envelope));
+        }
+
+        private void Trace(FrameTraceEntry entry)
+        {
+            Action<FrameTraceEntry> trace = Volatile.Read(ref _frameTrace);
+            if (trace == null) return;
+            try
+            {
+                trace(entry);
+            }
+            catch (Exception)
+            {
+                // 诊断回调出错不得影响收发
             }
         }
 
@@ -224,14 +289,16 @@ namespace Dnf.Net.Session
         // 先认 zlib 头(HasZlibHeader),认得出才用直接帧同一个严格解压(ZlibInflate)与同一个输出上限去解,解开就以明文载荷交付;
         // 认得出头却解不开(流不合法、被截断、Adler-32 不符、超过上限……)就原样交付,不猜、不丢帧,并记一次(NoteInnerInflateFailure);
         // 头不像 zlib 的(明文)、包号不在集合里的内层帧一律不碰,载荷恰好长得像 zlib 也一样。
-        private void AppendAntibotInner(DecodedFrame envelope, int envelopeFrameLength, List<DecodedFrame> sink)
+        // 返回信封帧自己的逐帧诊断结果词(拆开是 ok,拆不开是 ab 开头的词);拆出内层帧时 innerTrace 是它那一帧的记录(排在信封帧之后写),没有内层帧是 null
+        private string AppendAntibotInner(DecodedFrame envelope, int envelopeFrameLength, List<DecodedFrame> sink, out FrameTraceEntry? innerTrace)
         {
+            innerTrace = null;
             // 此刻 _events 的最后一条就是刚记下的信封帧事件(见 Decode),内层解压失败要记在它上面
             int envelopeEventIndex = _events.Count - 1;
             if (!AntibotEnvelope.TryUnwrap(envelope.Payload, out byte[] inner, out AntibotEnvelopeStatus status))
             {
                 _events.Add(new SessionEvent(false, envelope.Header.Class, envelope.Header.PacketId, envelopeFrameLength, 0, "信封拆包失败:" + status));
-                return;
+                return FrameEnvelopeToken.From(status);
             }
 
             FrameLayout layout = FrameLayout.ServerToClient;
@@ -241,6 +308,7 @@ namespace Dnf.Net.Session
                 Buffer.BlockCopy(inner, layout.CipherOffset, body, 0, body.Length);
                 byte[] payload = body;
                 bool inflated = false;
+                string innerEnvelope = FrameEnvelopeToken.Ok;
                 if (ServerFrameDecoder.IsCompressedId(header.PacketId) && HasZlibHeader(body))
                 {
                     if (ZlibInflate.TryInflate(body, _decoder.MaxInflatedLength, out byte[] plain, out bool tooLarge))
@@ -250,17 +318,22 @@ namespace Dnf.Net.Session
                     }
                     else
                     {
-                        NoteInnerInflateFailure(envelopeEventIndex, tooLarge ? FrameStatus.PayloadTooLarge : FrameStatus.InflateFailed);
+                        FrameStatus failure = tooLarge ? FrameStatus.PayloadTooLarge : FrameStatus.InflateFailed;
+                        NoteInnerInflateFailure(envelopeEventIndex, failure);
+                        innerEnvelope = FrameEnvelopeToken.From(failure);
                     }
                 }
                 _events.Add(new SessionEvent(false, header.Class, header.PacketId, inner.Length, payload.Length, "信封内层"));
                 sink.Add(new DecodedFrame(header, DecodedKind.Plain, payload, inflated, false, true));
+                innerTrace = new FrameTraceEntry(false, (int)header.Class, header.PacketId, inner.Length, innerEnvelope);
             }
             else
             {
                 // 内层不足一个 15 字节帧头:展开不了,只把类与包号记在事件里
                 _events.Add(new SessionEvent(false, (PacketClass)inner[0], inner[1] | (inner[2] << 8), inner.Length, 0, "信封内层(帧头不足,未展开)"));
+                innerTrace = new FrameTraceEntry(false, inner[0], inner[1] | (inner[2] << 8), inner.Length, FrameEnvelopeToken.Truncated);
             }
+            return FrameEnvelopeToken.Ok;
         }
 
         // zlib 头(RFC 1950):CMF 低 4 位是压缩方法 8,且 CMF*256+FLG 能被 31 整除。只认这两条,后面的内容不看;

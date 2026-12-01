@@ -200,6 +200,7 @@ namespace Dnf.Net.Session
         internal int SwitchLoginRetryCount { get; set; } = 6;
         internal TimeSpan SwitchLoginRetryDelay { get; set; } = TimeSpan.FromMilliseconds(500);
         internal TimeSpan LogoutSettleWindow { get; set; } = TimeSpan.FromSeconds(5);
+        internal int FrameTraceLineCap { get; set; } = FrameTracer.DefaultLineCap;
     }
 
     /// <summary>一条频道连接及其归属；观察流只记录错误类别，不保留数据或异常消息。</summary>
@@ -342,6 +343,8 @@ namespace Dnf.Net.Session
         private bool _currentLinkAuthenticated;
         private long _lastAuthenticatedCloseTimestamp;
         private ChannelDirectorySnapshot _lastDirectory;
+        private FrameTracer _frameTracer;
+        private Action<FrameTraceEntry> _frameTrace;
 
         /// <summary>创建分阶段会话。事件与进度默认串行投递到后台线程；宿主可给 dispatcher 切回主线程。</summary>
         public OnlineClientSession(OnlineEntrySettings settings, Action<OnlineStage> onStage = null, IOnlineDispatcher dispatcher = null)
@@ -378,6 +381,27 @@ namespace Dnf.Net.Session
         public OnlineClientSessionState State { get; private set; } = OnlineClientSessionState.Created;
         public OnlineHeartbeatState HeartbeatState { get; private set; } = OnlineHeartbeatState.Disabled;
         public GameClientSession GameSession => _link?.Session;
+
+        /// <summary>
+        /// 打开逐帧诊断日志(B12,宿主的 <c>-dnfframelog</c>;缺省关着,关着时一切与以前一字不变):此后这个会话的每条频道连接(含换频道后的新连接)收到、发出的每一帧各写一行
+        /// <c>DNF_FRAME dir=in cls=0 id=24 len=31 env=ok t=1234</c> 交给 <paramref name="sink"/>(方向、类号、包号、整帧长度、信封结果、距此刻的毫秒数;没有任何载荷内容)。
+        /// 收包在哪一段(城镇主循环、副本战斗、结算与结算之后的独占收包)都经过同一处挂钩,所以三段合起来一帧只写一次。
+        /// 每个会话最多写 <see cref="FrameTracer.DefaultLineCap"/> 行,超出的只计数,会话释放(<see cref="Dispose"/>)时写唯一一行汇总。
+        /// 要在登录之前调用;已经有连接时也会立刻挂上;重复调用无效(第一次的去处保留)。
+        /// </summary>
+        public void EnableFrameTrace(Action<string> sink)
+        {
+            if (sink == null) throw new ArgumentNullException(nameof(sink));
+            if (_frameTracer != null) return;
+            var tracer = new FrameTracer(sink, _hooks.FrameTraceLineCap);
+            _frameTracer = tracer;
+            _frameTrace = tracer.Record;
+            OnlineChannelLink link = _link;
+            if (link != null)
+            {
+                link.Session.FrameTrace = _frameTrace;
+            }
+        }
 
         /// <summary>最近一次连频道、换频道或创建/删除角色刷新到的角色列表(没有或尚未收到为 null)。</summary>
         public UserInfoNotice CharacterList => _characterList;
@@ -738,6 +762,7 @@ namespace Dnf.Net.Session
                 _link?.Dispose();
                 _link = null;
                 _characterList = null;
+                _frameTracer?.Complete();
                 if (stop != null)
                 {
                     (heartbeat ?? Task.CompletedTask).ContinueWith(_ => stop.Dispose(),
@@ -845,6 +870,11 @@ namespace Dnf.Net.Session
                     null, -1, 0, null, null, 0));
             }
             _link = link;
+            Action<FrameTraceEntry> frameTrace = _frameTrace;
+            if (frameTrace != null)
+            {
+                link.Session.FrameTrace = frameTrace;
+            }
             ReportStage(OnlineStage.Bootstrap);
             bool boot = await link.Session.ReceiveBootstrapAsync(OnlineTownEntry.BootstrapTimeout, cancellationToken).ConfigureAwait(false);
             if (!boot)
