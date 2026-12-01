@@ -455,6 +455,7 @@ namespace Dnf.Net.Session
             private readonly Stopwatch _watch = Stopwatch.StartNew();
 
             private readonly bool _frameLog;
+            private readonly bool _calibration;
 
             private int _flushed;
             private int _eventLines;
@@ -469,6 +470,8 @@ namespace Dnf.Net.Session
             private int _envelopesUnopened;
             private int _innerCopiesSkipped;
             private int _framesSeen;
+            private int _settlementArrivals;
+            private long _calibSettlementSentAt;
             private InnerCopy _copy;
 
             public Attempt(OnlineDungeonCombatRunner owner, StartMapNotice map, Action<string> log, CancellationToken cancel)
@@ -477,6 +480,7 @@ namespace Dnf.Net.Session
                 _session = owner._session;
                 _options = owner._options;
                 _frameLog = _options.FrameLog;
+                _calibration = _options.CalibrationLog;
                 _log = log;
                 _cancel = cancel;
                 _combat = new OnlineDungeonCombat(map, new SendPort(_session), _options);
@@ -593,6 +597,10 @@ namespace Dnf.Net.Session
                             if (sent.Sent)
                             {
                                 _settlementSentAt = _watch.Elapsed;
+                                if (_calibration)
+                                {
+                                    _calibSettlementSentAt = CalibNowMs();
+                                }
                             }
                         }
                     }
@@ -880,6 +888,11 @@ namespace Dnf.Net.Session
                             _omittedLines++;
                         }
                     }
+                    if (_calibration && e.Kind == OnlineCombatEventKind.SettlementArrived)
+                    {
+                        // C(e):结算两段到达的序号与相对毫秒,从"结算命令发出"(进入结算流程)起算;行数不受事件行上限管(最多两行)
+                        Say(OnlineCombatLog.CalibSettlement(++_settlementArrivals, e.Part, CalibSince(_calibSettlementSentAt)));
+                    }
                     Action<OnlineCombatEvent> callback = _options.OnEvent;
                     if (callback != null)
                     {
@@ -893,6 +906,20 @@ namespace Dnf.Net.Session
                         }
                     }
                 }
+            }
+
+            // 校准日志用的毫秒读数:缺省取这个尝试自己的秒表(只在校准日志打开时才会被调用),测试可以换成自己的时钟
+            private long CalibNowMs()
+            {
+                Func<long> clock = _options.CalibrationClockMs;
+                return clock != null ? clock() : (long)_watch.Elapsed.TotalMilliseconds;
+            }
+
+            // 从 anchor(CalibNowMs 的读数)到现在过了多少毫秒,取整、不为负
+            private long CalibSince(long anchor)
+            {
+                long ms = CalibNowMs() - anchor;
+                return ms < 0 ? 0 : ms;
             }
 
             private void Say(string line)
@@ -1205,6 +1232,20 @@ namespace Dnf.Net.Session
             return sb.ToString();
         }
 
+        // ---- 校准日志(S-3 C;<see cref="OnlineDungeonCombatOptions.CalibrationLog"/> 打开才写):只含布尔、计数、毫秒与枚举名,没有载荷内容 ----
+
+        /// <summary>校准行的统一前缀:<see cref="Prefix"/> 加 <c> calib</c>,后面接是哪一类事实。</summary>
+        public const string CalibPrefix = Prefix + " calib";
+
+        /// <summary>
+        /// C(e) 结算某一段通知到达:<c>calib settlement seq=&lt;第几个到的,从 1 起&gt; part=&lt;Result|Reward&gt; ms=&lt;从结算命令发出算起的毫秒&gt;</c>。
+        /// 两段按服务端顺序(先结果后奖励)到齐时是 <c>seq=1 part=Result</c>、<c>seq=2 part=Reward</c>。
+        /// </summary>
+        internal static string CalibSettlement(int seq, OnlineCombatSettlementPart part, long ms)
+        {
+            return CalibPrefix + " settlement seq=" + Number(seq) + " part=" + part + " ms=" + Number(ms);
+        }
+
         private static void AppendProgress(StringBuilder sb, OnlineCombatEvent e)
         {
             sb.Append(" sent=").Append(Number(e.Sent));
@@ -1247,6 +1288,11 @@ namespace Dnf.Net.Session
         }
 
         private static string Number(uint value)
+        {
+            return value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static string Number(long value)
         {
             return value.ToString(CultureInfo.InvariantCulture);
         }

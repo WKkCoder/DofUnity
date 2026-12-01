@@ -1878,6 +1878,7 @@ namespace Dnf.Client
                 GiveUpTimeout = src.GiveUpTimeout,
                 StopOnServerReturn = src.StopOnServerReturn,
                 OnEvent = src.OnEvent,
+                CalibrationLog = src.CalibrationLog,
             };
         }
 

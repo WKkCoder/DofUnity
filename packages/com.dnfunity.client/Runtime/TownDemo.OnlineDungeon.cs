@@ -46,7 +46,8 @@ namespace Dnf.Client
                 // S-1:本端发了 1/45 却没等到回城判据(服务端很可能仍把玩家放在副本里):关连接、回登录页并提示,不在本地假装已回城
                 OnLeaveUnconfirmed = () => _shell?.Flow?.NotifyDisconnected(ShellDisconnectCause.LeaveUnconfirmed),
                 // S-1:战斗里本端没发 1/45 就看到完整回城串 = 服务端先把人送回了城镇,直接回城镇(不再等放弃超时)
-                CombatOptions = new OnlineDungeonCombatOptions { StopOnServerReturn = true },
+                // S-3:校准日志(结算两段到达的毫秒、回城串到达情况、怪记录步长对账)跟着真服运行一起写,只含布尔与计数
+                CombatOptions = new OnlineDungeonCombatOptions { StopOnServerReturn = true, CalibrationLog = true },
                 CurrentArea = () =>
                 {
                     if (usedAtlas == null || _flow == null || !_flow.Place.HasValue)

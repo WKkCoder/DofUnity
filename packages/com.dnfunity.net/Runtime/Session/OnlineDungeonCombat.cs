@@ -516,6 +516,17 @@ namespace Dnf.Net.Session
 
         /// <summary>跑器每产出一条事件就在它的循环线程上回调一次;null 不回调。抛出的异常被吞掉。</summary>
         public Action<OnlineCombatEvent> OnEvent { get; set; }
+
+        /// <summary>
+        /// 校准日志(S-3 C):缺省 false(关)。打开后跑器在日志里另起几行 <c>calib</c> 行(见 <see cref="OnlineCombatLog"/> 的 <c>Calib…</c> 系列):
+        /// 结算两段到达的序号与相对毫秒(C(e))、放弃回城之后回城串的到达情况(C(f))、各个起始地图通知的怪记录步长对账(C(c))。
+        /// 只含布尔、计数、毫秒与枚举名,<b>绝不写载荷内容</b>;纯观测,不改任何裁决、计数、结局与既有日志行。
+        /// 关着的时候输出与没有这个选项时逐字节一样;宿主(<c>TownDemo</c>)在真服运行时打开它,好让同一次登录多回答几个问题。
+        /// </summary>
+        public bool CalibrationLog { get; set; }
+
+        /// <summary>测试接缝(仅程序集内可见,生产里永远是 null):校准日志的毫秒时钟;null 用跑器自己的秒表。让测试不靠睡眠就能钉死"相对毫秒"的起算点。</summary>
+        internal Func<long> CalibrationClockMs { get; set; }
     }
 
     /// <summary>
