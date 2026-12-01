@@ -510,6 +510,32 @@ public class FrameTraceTests
         Assert.Equal(FrameDigest(offFrames), FrameDigest(onFrames));
     }
 
+    /// <summary>回调抛什么异常都不影响收发(不只是 InvalidOperationException):每种异常各跑一遍标准回放,事件记录与交付的帧与关着时一致。</summary>
+    [Fact]
+    public async Task A_trace_callback_that_throws_any_kind_of_exception_does_not_disturb_the_session()
+    {
+        (GameClientSession off, _, List<DecodedFrame> offFrames) = await RunReplay(null);
+        var kinds = new Func<Exception>[]
+        {
+            () => new ArgumentException("诊断回调坏了"),
+            () => new NotSupportedException("诊断回调坏了"),
+            () => new FormatException("诊断回调坏了"),
+            () => new IOException("诊断回调坏了"),
+        };
+
+        foreach (Func<Exception> kind in kinds)
+        {
+            int calls = 0;
+
+            (GameClientSession on, _, List<DecodedFrame> onFrames) = await RunReplay(
+                s => s.FrameTrace = _ => { calls++; throw kind(); });
+
+            Assert.Equal(7, calls);
+            Assert.Equal(EventLines(off), EventLines(on));
+            Assert.Equal(FrameDigest(offFrames), FrameDigest(onFrames));
+        }
+    }
+
     [Fact]
     public async Task No_payload_byte_ever_reaches_a_line_and_every_line_has_only_the_six_fields()
     {
@@ -655,6 +681,47 @@ public class FrameTraceTests
         (string[] lines, _) = await TraceAfterBootstrap(HeaderWithLength(5));
 
         Assert.Equal(new[] { "DNF_FRAME dir=in cls=-1 id=-1 len=5 env=cutlow t=1" }, lines);
+    }
+
+    /// <summary>
+    /// 调用方一次只取 1 帧(stopAfterFrames=1)、出错帧之前切出了两帧:第一次调用只解码第一帧,第二帧还在队里,切帧失败那一行不能抢在它前面写;
+    /// 第二次调用解码第二帧、队列空了,那一行才写——行序与到达顺序一致,且只写一次。
+    /// </summary>
+    [Fact]
+    public async Task A_cut_failure_waits_for_every_frame_cut_before_it_even_when_the_caller_takes_one_frame_at_a_time()
+    {
+        var lines = new HostTestKit.LogSink();
+        var pipe = new DungeonEntryPipe();
+        var session = new GameClientSession(pipe, s => new SliceXorCipher(s));
+        TraceInto(lines)(session);
+        pipe.Push(DungeonEntryWire.BootstrapFrame());
+        Assert.True(await session.ReceiveBootstrapAsync(TimeSpan.FromSeconds(5)));
+        SecondLayerSender sender = SenderAfterBootstrap();
+        pipe.Push(DungeonEntryWire.Join(WithSecondLayer(sender, Direct24()), WithSecondLayer(sender, Direct24()), HeaderWithLength(5)));
+
+        List<DecodedFrame> first = await GatewayTestSupport.Bounded(session.ReceiveAsync(TimeSpan.FromSeconds(2), 1), 10);
+
+        Assert.Single(first);
+        Assert.Equal(new[]
+        {
+            "DNF_FRAME dir=in cls=0 id=1 len=397 env=ok t=0",
+            "DNF_FRAME dir=in cls=0 id=24 len=31 env=ok t=1",
+        }, lines.Lines);                                                            // 第二帧还没解码:切帧失败那一行还没写
+        Assert.NotEqual(FrameError.None, session.LastFrameError);
+
+        List<DecodedFrame> second = await GatewayTestSupport.Bounded(session.ReceiveAsync(TimeSpan.FromSeconds(2), 1), 10);
+
+        Assert.Single(second);
+        string[] expected =
+        {
+            "DNF_FRAME dir=in cls=0 id=1 len=397 env=ok t=0",
+            "DNF_FRAME dir=in cls=0 id=24 len=31 env=ok t=1",
+            "DNF_FRAME dir=in cls=0 id=24 len=31 env=ok t=2",
+            "DNF_FRAME dir=in cls=-1 id=-1 len=5 env=cutlow t=3",
+        };
+        Assert.Equal(expected, lines.Lines);
+        await GatewayTestSupport.Bounded(session.ReceiveAsync(TimeSpan.FromMilliseconds(100)), 10);       // 再收一次:不重复写
+        Assert.Equal(expected, lines.Lines);
     }
 
     // ---- 561 信封:信封帧一行,拆出的内层帧另算一行(排在后面) ----
@@ -827,6 +894,32 @@ public class FrameTraceTests
         using OnlineClientSession client = rig.CreateSession();
 
         Assert.Throws<ArgumentNullException>(() => client.EnableFrameTrace(null));
+    }
+
+    /// <summary>已经开着的时候再传空去处也一样被拒(不是悄悄当作"保持原样"),并且原来的去处照常收帧。</summary>
+    [Fact]
+    public async Task Enabling_again_with_no_sink_is_rejected_too_and_the_first_sink_keeps_receiving()
+    {
+        var rig = new OnlineFlowRig();
+        var first = new HostTestKit.LogSink();
+        OnlineClientSession client = rig.CreateSession();
+        client.EnableFrameTrace(first.Add);
+
+        Assert.Throws<ArgumentNullException>(() => client.EnableFrameTrace(null));
+
+        Assert.True((await client.LoginAsync(OnlineFlowRig.Account, OnlineFlowRig.Password)).IsSuccess);
+        Assert.True((await GatewayTestSupport.Bounded(client.ConnectAsync(9010), 5)).IsSuccess);
+        Assert.Equal(client.GameSession.Events.Count, first.Lines.Length);
+        Assert.NotEmpty(first.Lines);
+        client.Dispose();
+    }
+
+    /// <summary>会话的逐帧行数上限缺省就是逐帧记录器的缺省(20000),不是别的数。</summary>
+    [Fact]
+    public void The_session_line_cap_defaults_to_the_tracer_default_of_twenty_thousand()
+    {
+        Assert.Equal(20000, FrameTracer.DefaultLineCap);
+        Assert.Equal(20000, new OnlineClientSessionHooks().FrameTraceLineCap);
     }
 
     /// <summary>会话释放时才写汇总:超过上限的帧数与写出的行数加起来恰好是会话事件条数(直接帧一帧一条事件)。</summary>
