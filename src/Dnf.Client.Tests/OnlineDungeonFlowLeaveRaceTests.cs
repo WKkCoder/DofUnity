@@ -176,6 +176,61 @@ public sealed class OnlineDungeonFlowLeaveRaceTests
     }
 
     [Fact]
+    public void A_net_log_line_that_reenters_the_poll_while_the_fallback_run_is_starting_cannot_make_the_controller_start_a_second_fallback_run()
+    {
+        // 保护:兜底补发的"已补发过"标志拦的是同一次放弃里的第二次补发。只离开跑器是在控制器线程上同步起手的:
+        // 它第一条日志(Begin)在 RunLeaveOnlyAsync 返回之前、从控制器线程上就写出去了,此刻控制器还没拿到 _leaveTask——
+        // 宿主的网络日志回调若恰好在这一行里重入轮询(阶段仍是"放弃中"、战斗任务仍是已收场且没发过 1/45),
+        // 内层轮询看到的状态与外层刚才看到的一模一样,只有"已补发过"的标志能挡住它再起第二个只离开跑器。
+        // 标志在位:内层不再补发,只造了进图的跑器与这一个只离开的跑器(共两次);标志不在位:内层再造一个(第三次造跑器)。
+        // 重入只在放弃之后、在控制器线程上写出的第一行网络日志里触发一次(战斗跑器与进图任务的日志在别的线程上,不理)。
+        int controllerThread = Environment.CurrentManagedThreadId;
+        int armed = 0;
+        int reentries = 0;
+        int unconfirmed = 0;
+        Rig rig = null;
+        rig = new Rig(o =>
+        {
+            o.CombatOptions = FightOptions(giveUpTimeoutMs: 200);
+            o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed);
+            o.NetLog = _ =>
+            {
+                if (Volatile.Read(ref armed) == 1
+                    && Environment.CurrentManagedThreadId == controllerThread
+                    && Interlocked.Exchange(ref reentries, 1) == 0)
+                {
+                    rig.Ctrl.Poll(rig.NowMs);
+                }
+            };
+        });
+        using var owned = rig;
+        var stall = new KillStall();
+        ServeRoomDungeon(rig, onGiveUp: SilentGiveUp, onCommand: stall.OnCommand);
+        EnterDungeon(rig);
+        try
+        {
+            Assert.True(rig.LastContext.CombatRunner.PostKill(0, 0));
+            Assert.True(stall.WaitUntilStalled(), "战斗跑器没有卡在击杀命令的发送里");
+            rig.Ctrl.RequestGiveUpDungeon();
+            Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+
+            Volatile.Write(ref armed, 1);
+            stall.Release(fail: true);
+            rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+            Assert.Equal(1, Volatile.Read(ref reentries));
+            Assert.Equal(2, rig.Port.CreateRunnerCalls);   // 进图的跑器 + 唯一一个只离开跑器
+            Assert.True(GiveUpCommands(rig) <= 1, "1/45 发了 " + GiveUpCommands(rig) + " 条");
+            Assert.Equal(1, unconfirmed);
+            Assert.Equal(0, rig.Disconnects);
+        }
+        finally
+        {
+            stall.Release();
+        }
+    }
+
+    [Fact]
     public void An_auto_abort_whose_fight_ended_on_its_own_before_sending_is_resent_once_and_still_lands_as_an_abort_and_not_as_the_fights_timeout()
     {
         // 保护:房间中止触发的离开(来源 AutoAbort),放弃请求排给战斗跑器后,跑器在发出 1/45 之前先因整局超时收了场(结局 Timeout):
