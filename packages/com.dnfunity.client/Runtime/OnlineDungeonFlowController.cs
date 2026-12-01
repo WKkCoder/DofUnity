@@ -146,6 +146,8 @@ namespace Dnf.Client
             {
                 return OnlineDungeonRoomBuildResult.Failure(room.Status, room);
             }
+            // 联网枪手进副本换装的对账结果(G-1b):每次建房(一局)至多一行、只写起始房间,多房间后面各间不再写;没有职业外观链(没开关、鬼剑士、离线)时没有这一行
+            SafeLog(roomLog, run.Room?.JobLookLogLine);
             return OnlineDungeonRoomBuildResult.Success(room, run);
         }
 

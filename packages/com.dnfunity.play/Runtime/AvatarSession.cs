@@ -55,6 +55,7 @@ namespace Dnf.Play
         private readonly int[] _onlineAvatarCode = new int[AvatarWardrobe.PartCount];            // 服务端时装:每个部位已处理到哪件(物品编号,0 是没有;画不出来的也记着,不重复读)
         private readonly AvatarItem[] _onlineAvatarShown = new AvatarItem[AvatarWardrobe.PartCount]; // 服务端时装:每个部位真穿在衣柜上的那件(没穿是 null)
         private OnlineLookReport? _lookReport;
+        private IAvatarLookRule _rule;                                                           // 按职业模式在城镇那一关之外多问的一关(G-1b,副本用);城镇的会话是 null,什么也不多问
 
         /// <summary>用游戏数据里的默认外观(<see cref="DemoHero.CreateOutfit"/>,起手武器)做衣柜底座。</summary>
         public AvatarSession(DnfAssets assets, HeroProgress progress)
@@ -89,6 +90,18 @@ namespace Dnf.Play
                 throw new ArgumentNullException(nameof(assets));
             }
             return new AvatarSession(assets, progress, baseOutfit ?? (() => look.CreateBase(assets)), null, look);
+        }
+
+        /// <summary>
+        /// 同 <see cref="ForJob(DnfAssets, HeroProgress, JobLook, Func{AvatarOutfit})"/>,另给一条规则(<see cref="IAvatarLookRule"/>):服务端的武器与时装在过了城镇那一关
+        /// (脚本读得出、衣柜穿得出)之后还要过它,不过的整件跳过、与"画不出来"同样处理(不抛异常、计入 <see cref="LookReport"/>)。副本里的枪手用它(<see cref="DungeonLookRule"/>)。
+        /// <paramref name="rule"/> 为 null 就与不给规则完全相同。
+        /// </summary>
+        public static AvatarSession ForJob(DnfAssets assets, HeroProgress progress, JobLook look, Func<AvatarOutfit> baseOutfit, IAvatarLookRule rule)
+        {
+            AvatarSession session = ForJob(assets, progress, look, baseOutfit);
+            session._rule = rule;
+            return session;
         }
 
         private AvatarSession(DnfAssets assets, HeroProgress progress, Func<AvatarOutfit> baseOutfit, string starterWeapon, JobLook look)
@@ -336,7 +349,7 @@ namespace Dnf.Play
             {
                 return;
             }
-            if (OnlineLook.TryReadWeapon(_assets, _wardrobe.Base.Class, want, out AvatarItem weapon))
+            if (OnlineLook.TryReadWeapon(_assets, _wardrobe.Base.Class, want, out AvatarItem weapon) && (_rule == null || _rule.AllowsWeapon(weapon)))
             {
                 _rejectedWeapon = null;
                 _wardrobe.SetWeapon(weapon);
@@ -390,7 +403,7 @@ namespace Dnf.Play
                     continue;
                 }
                 _onlineAvatarCode[part] = info.Code;
-                if (OnlineLook.TryReadAvatar(_assets, _wardrobe, info.Path, part, out AvatarItem item) && _wardrobe.Wear(item))
+                if (OnlineLook.TryReadAvatar(_assets, _wardrobe, info.Path, part, out AvatarItem item) && (_rule == null || _rule.AllowsAvatar(item, part)) && _wardrobe.Wear(item))
                 {
                     _onlineAvatarShown[part] = item;
                 }

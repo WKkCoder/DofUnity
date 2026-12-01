@@ -23,6 +23,9 @@ namespace Dnf.Cli.Analysis;
 /// <item>⑤ 占位攻击对照(G-1c,<see cref="JobCombatPanel"/>,只在 <c>combat</c> 里、每个职业最后跑):没武器的枪手面板带一份"与同级鬼剑士起手武器持平"的攻击数值;
 /// 拿同一间房的真怪、同一组固定种子,比鬼剑士与枪手第 1 段普攻的原版公式伤害之比,再各让自动机打 <c>--seconds</c> 秒数"打死一只真怪要几击"。
 /// 因为带了占位的枪手清房很快、常常在被怪打到之前就清完,①③ 里"主角被打到"的那几项检查在没挨打时改成靠近怪但先不出手、挨一下再打(见 <see cref="Fight"/> 的 <c>passiveUntilHit</c>)。</item>
+/// <item><c>look</c>(G-1b):联网枪手进副本穿服务端下发的武器与时装。从物品目录里统计每个部位这个职业能穿的件数:城镇那一关(<see cref="OnlineLook"/>)过不去的(没有外观、缺图)、
+/// 城镇过了但副本里某个动作画不全而整件跳过的(按动作种类分,<see cref="DungeonLookRule"/>)、副本里每个动作都画得全的;再从"画得全"的里面按部位各挑几件(首、中、尾)组成几套,
+/// 经联网主角进度(角色列表紧凑记录的外观起点)造职业会话,自动机打 <c>--seconds</c> 秒:没有异常、攻击动画不卡、受击与死亡语音条数对得上,并与空手基线比命中、击杀与挨打次数。</item>
 /// </list>
 /// 只输出个数、毫秒数与通过与否;不输出路径、标签名、编号与数值内容(件数与毫秒数来自本机的数据,只在终端看,不要抄进入库的文件)。
 /// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击、枪手技能与真实成长。
@@ -79,9 +82,9 @@ internal static class GunnerCheck
     public static int Run(DnfLocation loc, Options opts, IReadOnlyList<string> positional)
     {
         string sub = positional.Count == 1 ? positional[0] : string.Empty;
-        if (sub != "profile" && sub != "combat")
+        if (sub != "profile" && sub != "combat" && sub != "look")
         {
-            throw new UserError("gunner-check 需要一个子命令: profile|combat");
+            throw new UserError("gunner-check 需要一个子命令: profile|combat|look");
         }
         if (opts.JobFilter >= 0 && !JobCombatProfile.IsGunner(opts.JobFilter))
         {
@@ -94,6 +97,10 @@ internal static class GunnerCheck
         if (sub == "profile")
         {
             RunProfile(loc, assets, opts, tally);
+        }
+        else if (sub == "look")
+        {
+            RunLook(assets, opts, tally);
         }
         else
         {
@@ -1150,5 +1157,438 @@ internal static class GunnerCheck
         tally.Check(!killSword.Killed || killGunner.Killed, name + " 同级鬼剑士 " + secondsText + " 秒里杀得死这只怪,枪手却杀不死");
         tally.Check(!killSword.Killed || !killGunner.Killed || killGunner.Hits <= PlaceholderRatioLimit * killSword.Hits,
             name + " 枪手打死这只怪用了 " + killGunner.Hits + " 击,超过同级鬼剑士(" + killSword.Hits + " 击)的 " + PlaceholderRatioLimit.ToString("F0", CultureInfo.InvariantCulture) + " 倍");
+    }
+
+    // ------------------------------------------------------------------ look(G-1b)
+
+    /// <summary>look 里每套装备的挑法:每个部位从"副本画得全"的件里取几件(首、中、尾),一套里每个部位取同一档的那一件。</summary>
+    private const int LookSetCount = 3;
+
+    private static readonly string[] LookPartNames = { "帽子", "头发", "脸", "上衣", "裤子", "鞋", "胸", "腰带", "皮肤", "灵气", "武器" };
+
+    /// <summary>look 里一个部位(0 到 9 时装、10 武器)的统计:全是个数,物品只按件数计,不留名字与路径。</summary>
+    private sealed class LookBucket
+    {
+        /// <summary>物品目录里这个职业能穿的件数。</summary>
+        public int Usable;
+
+        /// <summary>没有这个职业的外观:脚本读不出、部位对不上、没有本职业的块或没有图层(灵气是这一类)。</summary>
+        public int NoLook;
+
+        /// <summary>有外观,但城镇那一关就画不出(图片缺)。</summary>
+        public int ImageMissing;
+
+        /// <summary>过了城镇那一关。</summary>
+        public int TownOk;
+
+        /// <summary>其中副本里每个动作都画得全(会真穿上)。</summary>
+        public int Drawable;
+
+        /// <summary>画得全的件里,帧数比"副本动作用到的最大帧号 + 1"多出来的最小余量(帧);没有画得全的件时是 <see cref="int.MaxValue"/>。0 就是刚好够用。</summary>
+        public int MinSlack = int.MaxValue;
+
+        /// <summary>画得全的件里余量为 0(刚好够用)的件数:规则的边界上有多少件。</summary>
+        public int TightCount;
+
+        /// <summary>其中副本里某个动作画不全(整件跳过)。</summary>
+        public int SkippedMotion;
+
+        /// <summary>画不全的件里,各动作种类缺的件数(一件可以缺好几个种类)。</summary>
+        public readonly int[] ByKind = new int[DungeonMotionSet.KindCount];
+
+        /// <summary>画得全的件(按物品目录里的顺序)。</summary>
+        public readonly List<ItemInfo> Items = new();
+    }
+
+    private static void RunLook(DnfAssets assets, Options opts, Tally tally)
+    {
+        double seconds = opts.SecondsGiven ? opts.Seconds : DefaultCombatSeconds;
+        var data = new GameData(new PvfScriptSource(assets.Pvf));
+        var catalog = new ItemCatalog(data);
+        var gear = new List<ItemInfo>();
+        foreach (int code in catalog.EquipmentCodes())
+        {
+            ItemInfo? item = catalog.Get(code);
+            if (item != null && item.IsEquipment)
+            {
+                gear.Add(item);
+            }
+        }
+        Console.WriteLine("装备总数 " + gear.Count);
+        string? mapPath = PickRoom(assets, opts.Dungeon, out int monsters);
+        tally.Check(mapPath != null, "副本的房间池里挑不出带怪的普通房间");
+        if (mapPath == null)
+        {
+            return;
+        }
+        Console.WriteLine("房间:怪物 " + monsters + " 只;每套装备自动机最多打 " + seconds.ToString("F0", CultureInfo.InvariantCulture) + " 秒,种子 " + opts.Seed
+            + ",怪物" + (opts.NoDamage ? "不还手" : "还手"));
+        foreach (int job in Jobs)
+        {
+            if (Wanted(opts, job))
+            {
+                LookJob(assets, data, gear, mapPath, job, seconds, opts, tally);
+            }
+        }
+    }
+
+    private static void LookJob(DnfAssets assets, GameData data, List<ItemInfo> gear, string mapPath, int job, double seconds, Options opts, Tally tally)
+    {
+        string name = "职业 " + job;
+        Console.WriteLine(name + ":");
+        JobCombatProfile? profile = JobCombatProfile.For(job);
+        AvatarOutfit? baseOutfit = profile?.CreateBaseOutfit(assets);
+        tally.Check(profile != null && baseOutfit != null, name + " 没有档案或基础外观读不出");
+        if (profile == null || baseOutfit == null)
+        {
+            return;
+        }
+        AvatarClass cls = baseOutfit.Class;
+
+        // 副本里用到的动作:各种类有几个动画
+        DungeonMotionSet motions = DungeonMotionSet.Read(assets, profile.ChrPath);
+        var perKind = new int[DungeonMotionSet.KindCount];
+        foreach (DungeonMotion motion in motions.Motions)
+        {
+            perKind[(int)motion.Kind]++;
+        }
+        Console.WriteLine("  副本动作(种类=动画数):" + string.Join(",", Enumerable.Range(0, perKind.Length).Select(k => DungeonMotionSet.KindName((DungeonMotionKind)k) + "=" + perKind[k])));
+        tally.Check(perKind[(int)DungeonMotionKind.Waiting] > 0 && perKind[(int)DungeonMotionKind.Move] > 0 && perKind[(int)DungeonMotionKind.Attack] > 0
+            && perKind[(int)DungeonMotionKind.Damage] > 0 && perKind[(int)DungeonMotionKind.Down] > 0, name + " 的副本动作缺基本的几类(战斗站立、行走、普攻、受击、倒地)");
+
+        // 物品目录里这个职业能穿的武器与时装:城镇那一关、副本这一关各过了多少
+        var wardrobe = new AvatarWardrobe(assets, baseOutfit);
+        var rule = new DungeonLookRule(assets, cls, motions);
+        var buckets = new LookBucket[EquipmentParts.Weapon + 1];
+        for (int i = 0; i < buckets.Length; i++)
+        {
+            buckets[i] = new LookBucket();
+        }
+        foreach (ItemInfo item in gear)
+        {
+            int part = item.Part;
+            bool weapon = part == EquipmentParts.Weapon;
+            if (!weapon && !(EquipmentParts.IsAvatar(part) && part < AvatarWardrobe.PartCount))
+            {
+                continue;
+            }
+            if (!EquipRules.UsableBy(item, job))
+            {
+                continue;
+            }
+            LookBucket bucket = buckets[part];
+            bucket.Usable++;
+            AvatarItem? look;
+            bool town = weapon ? OnlineLook.TryReadWeapon(assets, cls, item.Path, out look) : OnlineLook.TryReadAvatar(assets, wardrobe, item.Path, part, out look);
+            if (!town || look == null)
+            {
+                // 画不出来的原因只分两类:这个职业根本没有这件的外观,或有外观但城镇那一关就缺图
+                AvatarItem? read = ReadLookItem(assets, cls, item.Path);
+                bool hasLook = read != null && (weapon || AvatarWardrobe.PartOf(read) == part) && read.HasVariation && (read.IsSkin || read.Layers.Count > 0);
+                if (hasLook)
+                {
+                    bucket.ImageMissing++;
+                }
+                else
+                {
+                    bucket.NoLook++;
+                }
+                continue;
+            }
+            bucket.TownOk++;
+            int missing = rule.MissingMotions(look);
+            if (missing == 0)
+            {
+                bucket.Drawable++;
+                bucket.Items.Add(item);
+                int slack = LookSlack(assets, cls, look, motions);
+                bucket.MinSlack = Math.Min(bucket.MinSlack, slack);
+                bucket.TightCount += slack == 0 ? 1 : 0;
+                continue;
+            }
+            bucket.SkippedMotion++;
+            for (int kind = 0; kind < DungeonMotionSet.KindCount; kind++)
+            {
+                if ((missing & (1 << kind)) != 0)
+                {
+                    bucket.ByKind[kind]++;
+                }
+            }
+        }
+        var total = new LookBucket();
+        for (int part = 0; part < buckets.Length; part++)
+        {
+            LookBucket b = buckets[part];
+            if (b.Usable == 0)
+            {
+                continue;
+            }
+            total.Usable += b.Usable;
+            total.NoLook += b.NoLook;
+            total.ImageMissing += b.ImageMissing;
+            total.TownOk += b.TownOk;
+            total.Drawable += b.Drawable;
+            total.MinSlack = Math.Min(total.MinSlack, b.MinSlack);
+            total.TightCount += b.TightCount;
+            total.SkippedMotion += b.SkippedMotion;
+            for (int kind = 0; kind < DungeonMotionSet.KindCount; kind++)
+            {
+                total.ByKind[kind] += b.ByKind[kind];
+            }
+            Console.WriteLine("  " + LookPartNames[part] + ":" + LookBucketLine(b));
+        }
+        Console.WriteLine("  合计:" + LookBucketLine(total));
+        tally.Check(total.TownOk == total.Drawable + total.SkippedMotion, name + " 的统计对不上(城镇可显示 " + total.TownOk + " ≠ 画得全 " + total.Drawable + " + 缺动作 " + total.SkippedMotion + ")");
+        tally.Check(total.Usable == total.NoLook + total.ImageMissing + total.TownOk, name + " 的统计对不上(能穿 " + total.Usable + " ≠ 无外观 + 缺图 + 城镇可显示)");
+        tally.Check(buckets[EquipmentParts.Weapon].Drawable > 0, name + " 没有一把副本里每个动作都画得全的武器(没有可穿的武器去打)");
+
+        LookWeaponLayers(assets, data, job, baseOutfit, motions, buckets[EquipmentParts.Weapon].Items);
+
+        // 挑几套画得全的装备,经联网主角进度造职业会话打一场,与空手基线比
+        LookFightResult baseline = LookFight(assets, data, mapPath, job, Array.Empty<ItemInfo>(), seconds, opts);
+        Console.WriteLine("  空手基线:" + LookFightLine(baseline));
+        tally.Check(baseline.Failure == null && baseline.Active, name + " 空手基线没有跑起来:" + baseline.Failure);
+        for (int set = 0; set < LookSetCount; set++)
+        {
+            List<ItemInfo> picked = PickLookSet(buckets, set);
+            int avatars = picked.Count(i => i.Part != EquipmentParts.Weapon);
+            bool hasWeapon = picked.Any(i => i.Part == EquipmentParts.Weapon);
+            LookFightResult r = LookFight(assets, data, mapPath, job, picked, seconds, opts);
+            Console.WriteLine("  第 " + (set + 1) + " 套(武器 " + (hasWeapon ? 1 : 0) + " 把,时装 " + avatars + " 件):" + LookFightLine(r));
+            tally.Check(r.Failure == null, name + " 第 " + (set + 1) + " 套打斗中出错:" + r.Failure);
+            tally.Check(r.Active, name + " 第 " + (set + 1) + " 套没有穿上服务端外观(外观链没起作用)");
+            tally.Check(r.Report.HasValue && r.Report.Value.Weapon == (hasWeapon ? OnlineWeaponLook.Shown : OnlineWeaponLook.None)
+                && r.Report.Value.AvatarsWanted == avatars && r.Report.Value.AvatarsShown == avatars,
+                name + " 第 " + (set + 1) + " 套的对账不对:" + (r.Report.HasValue ? r.Report.Value.ToString() : "无"));
+            tally.Check(r.LongestHoldMs <= StallLimitMs, name + " 第 " + (set + 1) + " 套攻击动画在同一帧上停了 " + Ms(r.LongestHoldMs) + " 毫秒");
+            tally.Check(r.Hits >= 1, name + " 第 " + (set + 1) + " 套一次命中也没有");
+            tally.Check(r.Leaks == 0, name + " 第 " + (set + 1) + " 套的声音提示里出现了鬼剑士专属语音");
+            int voices = r.HurtCues + r.DieCues;
+            tally.Check(r.DieCues <= 1 && voices >= r.ExpectedVoices && voices <= r.ExpectedVoices + 1,
+                name + " 第 " + (set + 1) + " 套受击与死亡语音的条数(" + voices + ")与没被挡下的受击次数(" + r.ExpectedVoices + ")对不上");
+            tally.Check(r.DieCues == (r.HeroDead ? 1 : 0), name + " 第 " + (set + 1) + " 套死亡语音的条数与主角倒没倒下对不上");
+        }
+    }
+
+    private static string LookBucketLine(LookBucket b)
+    {
+        string kinds = string.Join(",", Enumerable.Range(0, b.ByKind.Length).Where(k => b.ByKind[k] > 0)
+            .Select(k => DungeonMotionSet.KindName((DungeonMotionKind)k) + "=" + b.ByKind[k]));
+        return "能穿 " + b.Usable + ";城镇画不出 " + (b.NoLook + b.ImageMissing) + "(无外观 " + b.NoLook + ",缺图 " + b.ImageMissing + ");城镇可显示 " + b.TownOk
+            + ":副本画得全 " + b.Drawable + (b.Drawable > 0 ? "(最小余量 " + b.MinSlack + " 帧,刚好够用的 " + b.TightCount + " 件)" : string.Empty)
+            + ",因缺动作跳过 " + b.SkippedMotion + (kinds.Length > 0 ? "(缺的动作:" + kinds + ")" : string.Empty);
+    }
+
+    /// <summary>
+    /// 一件副本里画得全的装备的"帧数余量":它所有图片里最少的帧数,减去副本各动作用到的最大帧号再加 1。0 是刚好够用,负数是不够(规则不会放行)。
+    /// 皮肤类时装看它换上的那张身体图。用来看规则的边界上有没有件、余量是不是大到规则形同虚设。
+    /// </summary>
+    private static int LookSlack(DnfAssets assets, AvatarClass cls, AvatarItem item, DungeonMotionSet motions)
+    {
+        int need = 0;
+        foreach (DungeonMotion motion in motions.Motions)
+        {
+            need = Math.Max(need, motion.MaxFrame + 1);
+        }
+        int fewest = int.MaxValue;
+        if (item.IsSkin)
+        {
+            fewest = assets.FrameCountOf(cls.BodyImage(item.AvatarNumber));
+        }
+        else
+        {
+            foreach (AvatarLayer layer in item.Layers)
+            {
+                fewest = Math.Min(fewest, assets.FrameCountOf(layer.ImagePath));
+            }
+        }
+        return fewest == int.MaxValue ? 0 : fewest - need;
+    }
+
+    private static AvatarItem? ReadLookItem(DnfAssets assets, AvatarClass cls, string path)
+    {
+        try
+        {
+            return AvatarItem.Read(assets, cls, path.Replace('\\', '/'));
+        }
+        catch (DnfFormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 画得全的武器里,每把武器的图层动画(装备脚本目录下 &lt;层名&gt;/&lt;动作&gt;.ani,枪手的攻击框写在角色自己的动画里,图层动画有没有、带不带攻击框决定
+    /// <see cref="HeroStrikeBoxes"/> 会不会因为穿上这把武器多出攻击框),以及跟武器走的常量(角色脚本的 [weapon hit info] 与 [weapon wav] 按武器的 [sub type] 读得到几把):只打印件数。
+    /// </summary>
+    private static void LookWeaponLayers(DnfAssets assets, GameData data, int job, AvatarOutfit baseOutfit, DungeonMotionSet motions, List<ItemInfo> weapons)
+    {
+        CharacterDef? chr = data.GetCharacter(job);
+        int hitReadable = 0;
+        int stunPositive = 0;
+        int rateSet = 0;
+        int soundReadable = 0;
+        var files = new List<string>();
+        foreach (DungeonMotion motion in motions.Motions)
+        {
+            if (motion.Kind == DungeonMotionKind.Attack || motion.Kind == DungeonMotionKind.DashAttack || motion.Kind == DungeonMotionKind.JumpAttack)
+            {
+                files.Add(motion.Path.Substring(motion.Path.LastIndexOf('/') + 1));
+            }
+        }
+        int withLayerAni = 0;
+        int withBoxes = 0;
+        int checkedCount = 0;
+        foreach (ItemInfo weapon in weapons)
+        {
+            AvatarItem? item = ReadLookItem(assets, baseOutfit.Class, weapon.Path);
+            if (item == null)
+            {
+                continue;
+            }
+            checkedCount++;
+            if (chr != null && chr.TryGetWeaponHitInfo(item.SubType, out WeaponHitInfo hit))
+            {
+                hitReadable++;
+                stunPositive += hit.StunMs > 0 ? 1 : 0;
+                rateSet += hit.DelayRate >= 0f ? 1 : 0;
+            }
+            if (chr != null && chr.TryGetWeaponSound(item.SubType, out _))
+            {
+                soundReadable++;
+            }
+            AvatarOutfit armed = baseOutfit.WithWeapon(item);
+            bool any = false;
+            bool boxes = false;
+            foreach (string file in files)
+            {
+                foreach (string path in armed.WeaponAnimationPaths(file))
+                {
+                    AniFile? ani = assets.LoadAni(path);
+                    if (ani == null)
+                    {
+                        continue;
+                    }
+                    any = true;
+                    foreach (AniFrame frame in ani.Frames)
+                    {
+                        foreach (AniBox box in frame.Boxes)
+                        {
+                            boxes |= box.Type == AniBoxType.Attack;
+                        }
+                    }
+                }
+            }
+            withLayerAni += any ? 1 : 0;
+            withBoxes += boxes ? 1 : 0;
+        }
+        Console.WriteLine("  画得全的武器 " + checkedCount + " 把:图层动画(攻击、冲刺攻击、空中攻击三类)读得到的 " + withLayerAni + " 把,其中带攻击框(类型 15)的 " + withBoxes + " 把;"
+            + "跟武器走的常量:[weapon hit info] 读得到 " + hitReadable + " 把(命中停顿大于 0 的 " + stunPositive + " 把,延迟倍率有值的 " + rateSet + " 把),[weapon wav] 读得到 " + soundReadable + " 把");
+    }
+
+    /// <summary>第 <paramref name="set"/> 套:每个部位(时装 0 到 8 与武器)从画得全的件里按"首、中、尾"取第 set 档;没有画得全的件的部位跳过。</summary>
+    private static List<ItemInfo> PickLookSet(LookBucket[] buckets, int set)
+    {
+        var picked = new List<ItemInfo>();
+        for (int part = 0; part < buckets.Length; part++)
+        {
+            if (part == EquipmentParts.AuroraAvatar)
+            {
+                continue;   // 灵气没有换装图层
+            }
+            List<ItemInfo> items = buckets[part].Items;
+            if (items.Count == 0)
+            {
+                continue;
+            }
+            int index = LookSetCount <= 1 ? 0 : set * (items.Count - 1) / (LookSetCount - 1);
+            picked.Add(items[index]);
+        }
+        return picked;
+    }
+
+    private sealed class LookFightResult
+    {
+        public string? Failure;
+        public bool Active;
+        public OnlineLookReport? Report;
+        public double SimulatedMs;
+        public bool Cleared;
+        public int Hits;
+        public int Kills;
+        public int HeroHits;
+        public int GuardBlocks;
+        public bool HeroDead;
+        public double LongestHoldMs;
+        public int MaxStage;
+        public int HurtCues;
+        public int DieCues;
+        public int Leaks;
+        public bool WeaponStunPositive;
+        public bool WeaponDelayRateSet;
+        public bool WeaponSoundSet;
+        public int ExpectedVoices => HeroHits - GuardBlocks;
+    }
+
+    /// <summary>
+    /// 用联网主角进度(角色列表紧凑记录的外观起点:每件装备一条槽位记录,槽号就是部位号)造职业会话,自动机打 <paramref name="seconds"/> 秒。
+    /// <paramref name="items"/> 为空就是空手基线。造会话与打斗中的异常记在 <see cref="LookFightResult.Failure"/>(只记异常类型名)。
+    /// </summary>
+    private static LookFightResult LookFight(DnfAssets assets, GameData data, string mapPath, int job, IReadOnlyList<ItemInfo> items, double seconds, Options opts)
+    {
+        var result = new LookFightResult();
+        try
+        {
+            var entries = new List<OnlineItemSlotEntry>();
+            foreach (ItemInfo item in items)
+            {
+                entries.Add(new OnlineItemSlotEntry((ushort)item.Part, (uint)item.Code));
+            }
+            var hero = new OnlineHeroProfile(0, 9201, 9202, job, 0, 0, 0, Math.Max(1, opts.HeroLevel), "look", "look", entries.Count, null, default, null, true, entries);
+            HeroProgress? progress = HeroProgress.CreateOnline(data, null, hero);
+            if (progress == null)
+            {
+                result.Failure = "造不出联网主角进度";
+                return result;
+            }
+            RoomCombatSession? session = DemoCombat.CreateJobSession(assets, mapPath, job, opts.Seed, !opts.NoDamage, progress, null);
+            if (session == null)
+            {
+                result.Failure = "造不出会话";
+                return result;
+            }
+            result.Active = session.JobLookActive;
+            result.Report = session.JobLookReport;
+            result.WeaponStunPositive = session.WeaponStunMs > 0;
+            result.WeaponDelayRateSet = session.WeaponDelayRate >= 0f;
+            result.WeaponSoundSet = !session.HeroWeaponSound.IsEmpty;
+            CombatRun run = Fight(session, seconds, false);
+            result.Failure = run.Exception;
+            result.SimulatedMs = run.SimulatedMs;
+            result.Cleared = run.Cleared;
+            result.Hits = session.Hits;
+            result.Kills = session.Kills;
+            result.HeroHits = session.HeroHits;
+            result.GuardBlocks = session.GuardBlocks;
+            result.HeroDead = session.HeroDead;
+            result.LongestHoldMs = run.LongestHoldMs;
+            result.MaxStage = run.MaxStage;
+            result.HurtCues = run.Cues.HurtCues;
+            result.DieCues = run.Cues.DieCues;
+            result.Leaks = run.Cues.Leaks;
+        }
+        catch (Exception e)
+        {
+            result.Failure = e.GetType().Name;
+        }
+        return result;
+    }
+
+    private static string LookFightLine(LookFightResult r)
+    {
+        return "外观链 " + Yn(r.Active) + (r.Report.HasValue ? "(" + r.Report.Value + ")" : string.Empty) + ";武器常量:命中停顿 " + (r.WeaponStunPositive ? "有" : "无") + ",延迟倍率 "
+            + (r.WeaponDelayRateSet ? "有" : "无") + ",挥击与命中音 " + (r.WeaponSoundSet ? "有" : "无") + ";打 " + (r.SimulatedMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture)
+            + " 秒" + (r.Cleared ? "(清空后停)" : string.Empty) + ":命中 " + r.Hits + ",击杀 " + r.Kills + ",挨打 " + r.HeroHits + "(挡下 " + r.GuardBlocks + ")," + (r.HeroDead ? "主角倒下" : "主角活着")
+            + ",普攻最高第 " + (r.MaxStage + 1) + " 段,攻击动画单帧最长停留 " + Ms(r.LongestHoldMs) + " 毫秒,受击语音 " + r.HurtCues + " 条、死亡语音 " + r.DieCues + " 条" + (r.Failure != null ? ";异常 " + r.Failure : string.Empty);
     }
 }
