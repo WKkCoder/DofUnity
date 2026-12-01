@@ -465,6 +465,31 @@ append_s2_player_args() {
   fi
 }
 
+# 组装播放器的全部参数到 PLAYER_ARGS：固定部分、可选的副本与免伤，最后追加 S-2 的选项（顺序固定，没给的选项一个参数也不加）。
+# 主流程与 --selftest 共用这一个函数，自测据此逐项核对组装结果（不启动播放器）。
+build_player_args() {
+  PLAYER_ARGS=(
+    -batchmode
+    -nographics
+    -logFile "$E2E_LOG"
+    -dnfdir "$DNF_DIR"
+    -dnfonline
+    -dnfserverui
+    -dnfonlineauto
+    -dnfonlineauto-char "$CHAR_SLOT"
+    -dnfonlineauto-settle "$SETTLE_SPEC"
+    -dnfonlineauto-mincleartime "$MIN_CLEAR_SECONDS"
+    -dnfquitafter "$MAX_SECONDS"
+  )
+  if [ -n "$DUNGEON_ID" ]; then
+    PLAYER_ARGS+=(-dnfonlineauto-dungeon "$DUNGEON_ID" "$DUNGEON_MODE")
+  fi
+  if [ "$EXTRA_NO_DAMAGE" = "1" ]; then
+    PLAYER_ARGS+=(-dnfnodamage)
+  fi
+  append_s2_player_args
+}
+
 # 播放器以"角色门拒绝"的专用码退出：既不算通过也不算失败。日志必须是 gate-reject 形态（validate_log 认得，并打印 DNF_E2E_GATE 行、
 # 以专用退出码结束）；日志对不上（播放器说拒绝、日志的结局却不是）一律按失败处理，不悄悄放过。
 finish_gate_reject() {
@@ -510,6 +535,32 @@ PY
 check_run_log() {
   validate_log "$@" || return $?
   report_caught_exceptions "$1"
+}
+
+# 播放器退出之后的收尾（主流程的最后一步，脚本的退出码就出在这里）：先打印播放器退出码与墙钟，再打印日志里的 DNF_ONLINE / DNF_ONLINE_AUTO 行，
+# 然后按播放器退出码分流——198（Unity 授权过期）原样返回；播放器的门拒绝专用码走 finish_gate_reject（返回 64 或 1）；
+# 其它非 0 原样返回；0 才做整局校验（check_run_log）。主流程与 --selftest 共用，自测用合成日志与合成的退出码逐支核对（不启动播放器）。
+#   finish_player_run <播放器退出码> <墙钟毫秒> <日志文件> <最大秒数> <期望重试数> <校验形态>
+finish_player_run() {
+  local player_rc="$1" wall_ms="$2" log_file="$3" max_seconds="$4" expect_retries="$5" shape="$6" gate_rc=0
+  echo "online-e2e (${MODE}) 播放器退出码=${player_rc} 墙钟=${wall_ms}ms"
+  grep -E '^DNF_ONLINE(_AUTO)? ' "$log_file" || true
+
+  if [ "$player_rc" -eq 198 ]; then
+    echo "Unity 授权过期（退出码 198），停止执行并报告集成者" >&2
+    return 198
+  fi
+  if [ "$player_rc" -eq "$PLAYER_EXIT_GATE_REJECT" ]; then
+    # 角色门拒绝（S-2）：既不算通过也不算失败，以专用退出码结束并打印 DNF_E2E_GATE 行
+    finish_gate_reject "$log_file" "$((max_seconds * 1000))" "$shape" || gate_rc=$?
+    return "$gate_rc"
+  fi
+  if [ "$player_rc" -ne 0 ]; then
+    echo "播放器返回非 0 退出码 (${player_rc})，详见日志: ${log_file}" >&2
+    return "$player_rc"
+  fi
+
+  check_run_log "$log_file" "$((max_seconds * 1000))" "$expect_retries" 1 "$shape"
 }
 
 # ===========================================================================
@@ -779,6 +830,68 @@ st_tail_case() {
     check_run_log)      check_run_log "$log" 60000 1 1 normal >"$out" 2>"$err" || got_rc=$? ;;
     *) st_fail "[收尾 $name] 用例表里的函数名未知: ${fn}" ;;
   esac
+  _ST_GUARD_CASES=$((_ST_GUARD_CASES + 1))
+  echo "[selftest] 收尾 $name"
+  if [ "$got_rc" -ne "$want_rc" ]; then
+    st_fail "[收尾 $name] 退出码应为 ${want_rc}，实际 ${got_rc}" "stdout: [$(cat "$out")]" "stderr: [$(cat "$err")]"
+  fi
+  st_check_file "[收尾 $name] stdout" "$out" "$want_out"
+  st_check_file "[收尾 $name] stderr" "$err" "$want_err"
+}
+
+# 主流程组装的播放器参数（build_player_args）：子 shell 里先给全合成的固定值（不碰真实的本地配置、路径与账号），
+# S-2 的变量复位成缺省，再按给定的 变量=值 覆盖，组装后用空格连成一行与期望逐字比较
+#   st_build_case <名称> <期望，整行> <变量=值…>（一个都不给就是全缺省：没有副本、没有免伤、没有 S-2 选项）
+st_build_case() {
+  local name="$1" want="$2" got="" kv
+  shift 2
+  got="$(
+    E2E_LOG="/syn/e2e.log" DNF_DIR="/syn/dnf" CHAR_SLOT="2" SETTLE_SPEC="a,b" MIN_CLEAR_SECONDS="60" MAX_SECONDS="300"
+    DUNGEON_ID="" DUNGEON_MODE="" EXTRA_NO_DAMAGE="0"
+    MAX_LEVEL="" REQUIRE_SLAYER="0" TOWN_ONLY="0" TOWN_RESELECT="0" TOWN_SECONDS="" KILL_LIMIT="" START_ROOM_ONLY="0" RUN_CAP=""
+    for kv in "$@"; do
+      printf -v "${kv%%=*}" '%s' "${kv#*=}"
+    done
+    build_player_args
+    printf '%s' "${PLAYER_ARGS[*]}"
+  )"
+  _ST_GUARD_CASES=$((_ST_GUARD_CASES + 1))
+  echo "[selftest] 护栏 $name"
+  if [ "$got" != "$want" ]; then
+    st_fail "[护栏 $name] 组装出的播放器参数与期望不一致" "期望: [$want]" "实际: [$got]"
+  fi
+}
+
+# 播放器退出之后的收尾（finish_player_run）：合成日志 + 合成的播放器退出码，逐支核对退出码、stdout 与 stderr
+#   st_finish_case <名称> <播放器退出码> <校验形态> <最大秒数> <期望重试数> <期望退出码>
+#                  <期望 stdout 末尾追加的整行（多行写成 $'a\nb'），无为空串> <期望 stderr 整行（@LOG@ 代表日志路径），无为空串> <基准日志> <对基准日志的变换…>
+# 期望的 stdout 恒为：头一行（模式、播放器退出码、墙钟 1234 毫秒）+ 日志里以 "DNF_ONLINE " 或 "DNF_ONLINE_AUTO " 开头的行（逐行原样，由 python 另行取出，
+# 不借被测函数里的 grep）+ 末尾追加的整行
+st_finish_case() {
+  local name="$1" player_rc="$2" shape="$3" max_seconds="$4" retries="$5" want_rc="$6" want_tail="$7" want_err="$8" base="$9" got_rc=0
+  shift 9
+  local log="$_SELFTEST_TMP/finish.log" out="$_SELFTEST_TMP/finish.out" err="$_SELFTEST_TMP/finish.err" want_out="" body=""
+  rm -f "$log"
+  python3 "$_SELFTEST_TMP/editlog.py" "$base" "$log" "$@" \
+    || st_fail "[收尾 $name] 用例构造失败（变换与基准日志对不上）"
+  body="$(python3 - "$log" <<'PY'
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    for line in handle:
+        if line.startswith(("DNF_ONLINE ", "DNF_ONLINE_AUTO ")):
+            print(line.rstrip("\r\n"))
+PY
+)"
+  want_out="online-e2e (dry) 播放器退出码=${player_rc} 墙钟=1234ms"
+  if [ -n "$body" ]; then
+    want_out="${want_out}"$'\n'"${body}"
+  fi
+  if [ -n "$want_tail" ]; then
+    want_out="${want_out}"$'\n'"${want_tail}"
+  fi
+  want_err="${want_err//@LOG@/$log}"
+  ( MODE="dry"; finish_player_run "$player_rc" 1234 "$log" "$max_seconds" "$retries" "$shape" ) >"$out" 2>"$err" || got_rc=$?
   _ST_GUARD_CASES=$((_ST_GUARD_CASES + 1))
   echo "[selftest] 收尾 $name"
   if [ "$got_rc" -ne "$want_rc" ]; then
@@ -1534,6 +1647,10 @@ EOF
   st_with "$_ST_BOUND" capped st_ok "BD20 有界收场日志用 CRLF 行尾、每行缩进并夹空行也放行（行先 strip 再认 bound 行）" "DNF_E2E_CHECK ok stages=8 retries=0 elapsedMs=12450 bound=start-room-done" 60000 1 1 crlf indent 4 blank
   st_with "$_ST_BOUND" capped st_bad "BD21 有界收场里夹着异常行仍判失败" "日志包含未处理异常或失败标记" 60000 1 1 append "System.InvalidOperationException: boom"
   st_with "$_ST_BOUND" bogus st_bad "SH01 未知的校验形态一律拒绝（不悄悄当 normal）" "校验形态未知: bogus" 60000 1 1 none
+  st_with "$_ST_BOUND" capped st_bad "BD22 leave 行的原因只是 bound 行短码的前缀（start-room-done2）不算对上" "有界收场缺少对应的离开行: reason=start-room-done" 60000 1 1 \
+    replace "reason=start-room-done" "reason=start-room-done2"
+  st_with "$_ST_BOUND" capped st_bad "BD23 leave 文字不在行首（前面多了字符）不算离开行" "有界收场缺少对应的离开行: reason=start-room-done" 60000 1 1 \
+    replace "DNF_ONLINE stage=dungeon event=leave" "x DNF_ONLINE stage=dungeon event=leave"
 
   # ---- 校验器：第三种结局——角色门拒绝（任何形态都认；退出码 64，不是失败也不是通过）----
   st_with "$_ST_GATE" normal st_log_case "GR01 等级超限的门拒绝：打印 DNF_E2E_GATE 行，退出专用码 64" 64 "DNF_E2E_GATE reject reason=level" "" 60000 0 1 none
@@ -1579,6 +1696,10 @@ EOF
   st_with "$_ST_GATE" town-reselect st_log_case "GR26 town-reselect 形态下门拒绝同样放行" 64 "DNF_E2E_GATE reject reason=level" "" 60000 0 1 none
   st_with "$_ST_GATE" normal st_log_case "GR27 门拒绝日志用 CRLF 行尾、每行缩进并夹空行也认" 64 "DNF_E2E_GATE reject reason=level" "" 60000 0 1 crlf indent 4 blank
   st_with "$_ST_GATE" normal st_log_case "GR28 门拒绝日志里夹着无关噪声行也认" 64 "DNF_E2E_GATE reject reason=level" "" 60000 0 1 after "stage=login event=enter" "[Unity] noise line"
+  st_with "$_ST_GATE" normal st_log_case "GR29 gate 行的 job 数字为空不认" 1 "" "门拒绝行数量异常: 期望恰 1 条 DNF_ONLINE_AUTO gate=reject ..., 实际 0 条" 60000 0 1 \
+    replace " job=0 level=11" " job= level=11"
+  st_with "$_ST_GATE" normal st_log_case "GR30 gate 行的 level 数字为空不认" 1 "" "门拒绝行数量异常: 期望恰 1 条 DNF_ONLINE_AUTO gate=reject ..., 实际 0 条" 60000 0 1 \
+    replace "level=11" "level="
 
   # ---- 播放器以门拒绝专用码退出时的收尾（finish_gate_reject）----
   st_tail_case "FG01 门拒绝日志：打印 DNF_E2E_GATE 行并返回 64" finish_gate_reject 64 "DNF_E2E_GATE reject reason=level" "" "$_ST_GATE" none
@@ -1615,6 +1736,43 @@ EOF
     append "DNF_AUDIO disabled NullReferenceException at Foo.Bar" append "DNF_SAVE problem IOException at Baz.Qux"
   st_tail_case "NT16 门拒绝日志交给 check_run_log：原样返回 64、只打印门拒绝行，不走降级异常提示" check_run_log 64 "DNF_E2E_GATE reject reason=level" "" "$_ST_GATE" \
     append "NullReferenceException at Foo.Bar"
+
+  # ---- 播放器退出之后的收尾（finish_player_run = 头行 + 日志里的 DNF_ONLINE / DNF_ONLINE_AUTO 行 + 按播放器退出码分流）----
+  # 参数：名称 播放器退出码 形态 最大秒数 期望重试数 期望退出码 期望 stdout 末尾 期望 stderr 基准日志 [变换…]
+  st_finish_case "PF01 退出码 0、整局校验通过：头行、DNF_ONLINE 与 DNF_ONLINE_AUTO 行，最后是校验通过行" \
+    0 capped 60 1 0 "DNF_E2E_CHECK ok stages=8 retries=0 elapsedMs=12450 bound=start-room-done" "" "$_ST_BOUND" none
+  st_finish_case "PF02 退出码 0、日志里有降级异常行：校验通过行之后再打印 DNF_E2E_NOTE（走 check_run_log）" \
+    0 capped 60 1 0 "DNF_E2E_CHECK ok stages=8 retries=0 elapsedMs=12450 bound=start-room-done"$'\n'"DNF_E2E_NOTE caught=1" "" "$_ST_BOUND" \
+    append "NullReferenceException at Foo.Bar"
+  st_finish_case "PF03 事后打印只含行首是 DNF_ONLINE 或 DNF_ONLINE_AUTO 加空格的行：噪声行与 DNF_ONLINEX 行不打印" \
+    0 capped 60 1 0 "DNF_E2E_CHECK ok stages=8 retries=0 elapsedMs=12450 bound=start-room-done" "" "$_ST_BOUND" \
+    after "stage=login event=enter" "[Unity] noise line" after "stage=login event=enter" "DNF_ONLINEX not a result line"
+  st_finish_case "PF04 最大秒数乘 1000 再比：12 秒（12000 毫秒）小于耗时 12450 毫秒，整局校验失败" \
+    0 capped 12 1 1 "" "总耗时超出上限: elapsedMs=12450 > 12000" "$_ST_BOUND" none
+  st_finish_case "PF05 最大秒数 13（13000 毫秒）不小于耗时 12450 毫秒，放行" \
+    0 capped 13 1 0 "DNF_E2E_CHECK ok stages=8 retries=0 elapsedMs=12450 bound=start-room-done" "" "$_ST_BOUND" none
+  st_finish_case "PF06 期望重试数原样交给校验器：自然收场要求 2 次、日志只有 1 次" \
+    0 normal 60 2 1 "" "重试循环次数不足: 期望至少 2, 实际 1" "$_ST_GOOD" none
+  st_finish_case "PF07 整局校验不过（缺 settle 阶段）：返回 1，只报校验失败" \
+    0 normal 60 1 1 "" "缺少必需阶段: settle" "$_ST_GOOD" drop "stage=settle "
+  st_finish_case "PF08 播放器退出码 198（Unity 授权过期）：先打印头行与日志行，再报授权过期并原样返回 198" \
+    198 normal 60 1 198 "" "Unity 授权过期（退出码 198），停止执行并报告集成者" "$_ST_GATE" none
+  st_finish_case "PF09 播放器退出码 3（门拒绝）：打印 DNF_E2E_GATE 行并返回 64" \
+    3 normal 60 1 64 "DNF_E2E_GATE reject reason=level" "" "$_ST_GATE" none
+  st_finish_case "PF10 播放器退出码 3、职业不符的门拒绝：原因照日志打印" \
+    3 normal 60 1 64 "DNF_E2E_GATE reject reason=job" "" "$_ST_GATE" replace "reason=level job=0 level=11" "reason=job job=1 level=7"
+  st_finish_case "PF11 播放器退出码 3、日志的结局却是普通通过：按失败处理，不打印校验通过行" \
+    3 normal 60 1 1 "" "播放器以门拒绝专用码退出，日志的结局却不是 gate-reject" "$_ST_GOOD" none
+  st_finish_case "PF12 播放器退出码 3、校验形态原样交给校验器（未知形态一律拒绝）" \
+    3 bogus 60 1 1 "" "校验形态未知: bogus" "$_ST_GATE" none
+  st_finish_case "PF13 播放器退出码 3、最大秒数 3（3000 毫秒）小于耗时 3120 毫秒：门拒绝的收尾也按失败" \
+    3 normal 3 1 1 "" "总耗时超出上限: elapsedMs=3120 > 3000" "$_ST_GATE" none
+  st_finish_case "PF14 播放器退出码 1：原样返回 1，报非 0 退出码与日志路径，不做整局校验" \
+    1 normal 60 1 1 "" "播放器返回非 0 退出码 (1)，详见日志: @LOG@" "$_ST_BOUND" none
+  st_finish_case "PF15 播放器退出码 4：原样返回 4" \
+    4 normal 60 1 4 "" "播放器返回非 0 退出码 (4)，详见日志: @LOG@" "$_ST_BOUND" none
+  st_finish_case "PF16 播放器退出码 64（脚本自己的门拒绝码，不是播放器的）：按普通非 0 退出码处理" \
+    64 normal 60 1 64 "" "播放器返回非 0 退出码 (64)，详见日志: @LOG@" "$_ST_GATE" none
 
   # ---- --check-guards / 用法错误：缺值 ----
   st_guard_case "K01 --maxlevel 缺值" noarg_maxlevel "${q[@]}" --maxlevel
@@ -1679,6 +1837,8 @@ EOF
   st_guard_case "K65 --kill-limit 空串拒绝" live_killlimit "${q[@]}" --kill-limit ""
   st_guard_case "K66 --kill-limit 030（前导零，按十进制 30）放行" ok "${q[@]}" --kill-limit 030
   st_guard_case "K67 --kill-limit 031 拒绝" live_killlimit "${q[@]}" --kill-limit 031
+  st_guard_case "K68 --maxlevel 000000005（恰好九位、前导零，按十进制 5）放行" ok "${q[@]}" --maxlevel 000000005
+  st_guard_case "K69 --maxlevel 0000000005（十位、前导零，数值本来在范围里）拒绝：位数上限是 9" live_maxlevel "${q[@]}" --maxlevel 0000000005
 
   # ---- --live：几项都不合格时，按"预注册 → 秒数 → maxlevel → run-cap → kill-limit"的顺序只报先判的那一项 ----
   st_guard_case "K70 maxlevel、run-cap、kill-limit 都不合格：只报 maxlevel" live_maxlevel "${q[@]}" --kill-limit 99 --run-cap 200 --maxlevel 11
@@ -1777,6 +1937,9 @@ EOF
     "MAX_LEVEL=99 REQUIRE_SLAYER=0 TOWN_ONLY=0 TOWN_RESELECT=0 TOWN_SECONDS= KILL_LIMIT= START_ROOM_ONLY=0 RUN_CAP= VALIDATE_SHAPE=normal" --dry --maxlevel 99
   st_vars2_case "W20 --dry --townonly --town-seconds 300 放行（上界）" \
     "MAX_LEVEL= REQUIRE_SLAYER=0 TOWN_ONLY=1 TOWN_RESELECT=0 TOWN_SECONDS=300 KILL_LIMIT= START_ROOM_ONLY=0 RUN_CAP= VALIDATE_SHAPE=town" --dry --townonly --town-seconds 300
+  st_vars2_case "W21 --live --run-cap 090（前导零）：规范化成 90" \
+    "MAX_LEVEL=10 REQUIRE_SLAYER=1 TOWN_ONLY=0 TOWN_RESELECT=0 TOWN_SECONDS= KILL_LIMIT=8 START_ROOM_ONLY=1 RUN_CAP=90 VALIDATE_SHAPE=capped" \
+    --live --prereg "$pre_ok" --mincleartime 60 --run-cap 090
 
   # ---- 选项到宿主参数的映射（append_s2_player_args）----
   st_args_case "X01 没给任何 S-2 选项：一个宿主参数也不加" "seed"
@@ -1796,6 +1959,16 @@ EOF
     MAX_LEVEL=10 REQUIRE_SLAYER=1 KILL_LIMIT=8 START_ROOM_ONLY=1 RUN_CAP=100
   st_args_case "X12 town-seconds 为 0 也要传（0 是合法值）" "seed -dnfonlineauto-townonly -dnfonlineauto-townsec 0" TOWN_ONLY=1 TOWN_SECONDS=0
   st_args_case "X13 开关为 0 不传" "seed" REQUIRE_SLAYER=0 TOWN_ONLY=0 TOWN_RESELECT=0 START_ROOM_ONLY=0
+
+  # ---- 主流程组装的播放器参数（build_player_args）：固定部分 → 副本 → 免伤 → S-2 选项，顺序固定 ----
+  local pb_fixed="-batchmode -nographics -logFile /syn/e2e.log -dnfdir /syn/dnf -dnfonline -dnfserverui -dnfonlineauto -dnfonlineauto-char 2 -dnfonlineauto-settle a,b -dnfonlineauto-mincleartime 60 -dnfquitafter 300"
+  st_build_case "PB01 只有固定部分：没有副本、没有免伤、没有 S-2 选项" "$pb_fixed"
+  st_build_case "PB02 指定副本：编号与模式紧跟在固定部分之后" "$pb_fixed -dnfonlineauto-dungeon 77 1" DUNGEON_ID=77 DUNGEON_MODE=1
+  st_build_case "PB03 免伤" "$pb_fixed -dnfnodamage" EXTRA_NO_DAMAGE=1
+  st_build_case "PB04 副本、免伤与 --live 缺省的 S-2 选项一起：S-2 选项在最后" \
+    "$pb_fixed -dnfonlineauto-dungeon 77 1 -dnfnodamage -dnfonlineauto-maxlevel 10 -dnfonlineauto-requireslayer -dnfonlineauto-killlimit 8 -dnfonlineauto-startroomonly -dnfonlinemaxdungeonseconds 100" \
+    DUNGEON_ID=77 DUNGEON_MODE=1 EXTRA_NO_DAMAGE=1 MAX_LEVEL=10 REQUIRE_SLAYER=1 KILL_LIMIT=8 START_ROOM_ONLY=1 RUN_CAP=100
+  st_build_case "PB05 只进城加回选角与停留秒数" "$pb_fixed -dnfonlineauto-townonly -dnfonlineauto-townsec 5 -dnfonlineauto-townreselect" TOWN_ONLY=1 TOWN_SECONDS=5 TOWN_RESELECT=1
 
   # ---- usage() 文字：新选项、各自的 --live 规则与新退出码都要写进去 ----
   st_usage_has "U01 --maxlevel" "--maxlevel <1..99>"
@@ -1916,26 +2089,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-PLAYER_ARGS=(
-  -batchmode
-  -nographics
-  -logFile "$E2E_LOG"
-  -dnfdir "$DNF_DIR"
-  -dnfonline
-  -dnfserverui
-  -dnfonlineauto
-  -dnfonlineauto-char "$CHAR_SLOT"
-  -dnfonlineauto-settle "$SETTLE_SPEC"
-  -dnfonlineauto-mincleartime "$MIN_CLEAR_SECONDS"
-  -dnfquitafter "$MAX_SECONDS"
-)
-if [ -n "$DUNGEON_ID" ]; then
-  PLAYER_ARGS+=(-dnfonlineauto-dungeon "$DUNGEON_ID" "$DUNGEON_MODE")
-fi
-if [ "$EXTRA_NO_DAMAGE" = "1" ]; then
-  PLAYER_ARGS+=(-dnfnodamage)
-fi
-append_s2_player_args
+build_player_args
 
 if [ "$MODE" = "dry" ]; then
   dotnet build "$REPO_ROOT/src/Dnf.NetFake/Dnf.NetFake.csproj" -c Release -nologo -v q -p:NuGetAudit=false >/dev/null
@@ -1991,23 +2145,4 @@ set -e
 END_TS="$(python3 -c 'import time; print(int(time.monotonic()*1000))')"
 WALL_MS=$((END_TS - START_TS))
 
-echo "online-e2e (${MODE}) 播放器退出码=$PLAYER_RC 墙钟=${WALL_MS}ms"
-grep -E '^DNF_ONLINE(_AUTO)? ' "$E2E_LOG" || true
-
-if [ "$PLAYER_RC" -eq 198 ]; then
-  echo "Unity 授权过期（退出码 198），停止执行并报告集成者" >&2
-  exit 198
-fi
-if [ "$PLAYER_RC" -eq "$PLAYER_EXIT_GATE_REJECT" ]; then
-  # 角色门拒绝（S-2）：既不算通过也不算失败，以专用退出码结束并打印 DNF_E2E_GATE 行
-  gate_rc=0
-  finish_gate_reject "$E2E_LOG" "$((MAX_SECONDS * 1000))" "$VALIDATE_SHAPE" || gate_rc=$?
-  exit "$gate_rc"
-fi
-if [ "$PLAYER_RC" -ne 0 ]; then
-  echo "播放器返回非 0 退出码 ($PLAYER_RC)，详见日志: $E2E_LOG" >&2
-  exit "$PLAYER_RC"
-fi
-
-MAX_MS=$((MAX_SECONDS * 1000))
-check_run_log "$E2E_LOG" "$MAX_MS" "$EXPECT_RETRIES" 1 "$VALIDATE_SHAPE"
+finish_player_run "$PLAYER_RC" "$WALL_MS" "$E2E_LOG" "$MAX_SECONDS" "$EXPECT_RETRIES" "$VALIDATE_SHAPE"
