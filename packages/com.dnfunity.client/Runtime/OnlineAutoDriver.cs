@@ -17,6 +17,12 @@ namespace Dnf.Client
         /// <summary>最大副本模式值(0..4)。</summary>
         public const int MaxDungeonMode = 4;
 
+        /// <summary>角色门的等级上限可设的最小值(S-2)。</summary>
+        public const int MinLevelLimit = 1;
+
+        /// <summary>角色门的等级上限可设的最大值(S-2)。</summary>
+        public const int MaxLevelLimit = 99;
+
         private readonly SettlementChoice[] _settlementChoices;
 
         public OnlineAutoOptions(
@@ -24,7 +30,9 @@ namespace Dnf.Client
             int? dungeonId = null,
             int dungeonMode = 0,
             IReadOnlyList<SettlementChoice> settlementChoices = null,
-            int minClearTimeSeconds = 0)
+            int minClearTimeSeconds = 0,
+            int? maxLevel = null,
+            bool requireSlayer = false)
         {
             if (characterSlot < 0)
             {
@@ -42,10 +50,16 @@ namespace Dnf.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(minClearTimeSeconds), minClearTimeSeconds, "最短清图时间必须在 0..3600 秒");
             }
+            if (maxLevel.HasValue && (maxLevel.Value < MinLevelLimit || maxLevel.Value > MaxLevelLimit))
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxLevel), maxLevel, "等级上限必须在 1..99");
+            }
             CharacterSlot = characterSlot;
             DungeonId = dungeonId;
             DungeonMode = dungeonMode;
             MinClearTimeSeconds = minClearTimeSeconds;
+            MaxLevel = maxLevel;
+            RequireSlayer = requireSlayer;
             if (settlementChoices == null || settlementChoices.Count == 0)
             {
                 _settlementChoices = new[] { SettlementChoice.ReturnToTown };
@@ -71,13 +85,31 @@ namespace Dnf.Client
         public int MinClearTimeSeconds { get; }
         public IReadOnlyList<SettlementChoice> SettlementChoices => _settlementChoices;
 
+        /// <summary>角色门的等级上限(1..99);null = 不限。选角时角色等级大于它就不进游戏(S-2)。</summary>
+        public int? MaxLevel { get; }
+
+        /// <summary>角色门:只许鬼剑士(职业为 <see cref="OnlineHeroProfile.SwordmanJobId"/>)进游戏(S-2)。</summary>
+        public bool RequireSlayer { get; }
+
+        /// <summary>角色门是否启用(设了等级上限或要求鬼剑士)。</summary>
+        public bool GateEnabled => MaxLevel.HasValue || RequireSlayer;
+
         public override string ToString()
         {
-            return "OnlineAutoOptions(char=" + CharacterSlot
+            string text = "OnlineAutoOptions(char=" + CharacterSlot
                 + ",dungeon=" + (DungeonId.HasValue ? DungeonId.Value.ToString(CultureInfo.InvariantCulture) : "auto")
                 + ",mode=" + DungeonMode
                 + ",settleCount=" + _settlementChoices.Length
-                + ",minClearSec=" + MinClearTimeSeconds + ")";
+                + ",minClearSec=" + MinClearTimeSeconds;
+            if (MaxLevel.HasValue)
+            {
+                text += ",maxLevel=" + MaxLevel.Value.ToString(CultureInfo.InvariantCulture);
+            }
+            if (RequireSlayer)
+            {
+                text += ",requireSlayer=true";
+            }
+            return text + ")";
         }
 
         /// <summary>
@@ -107,6 +139,8 @@ namespace Dnf.Client
             int dungeonMode = 0;
             int minClearSec = 0;
             List<SettlementChoice> settleChoices = null;
+            int? maxLevel = null;
+            bool requireSlayer = false;
 
             for (int i = 0; i < args.Count; i++)
             {
@@ -159,6 +193,18 @@ namespace Dnf.Client
                         }
                         i++;
                         break;
+                    case "-dnfonlineauto-maxlevel":
+                        if (next == null || !TryParseNonNegativeInt(next, out int gateLevel) || gateLevel < MinLevelLimit || gateLevel > MaxLevelLimit)
+                        {
+                            error = "BadMaxLevel";
+                            return false;
+                        }
+                        maxLevel = gateLevel;
+                        i++;
+                        break;
+                    case "-dnfonlineauto-requireslayer":
+                        requireSlayer = true;
+                        break;
                 }
             }
 
@@ -172,7 +218,7 @@ namespace Dnf.Client
                 return true;
             }
 
-            options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec);
+            options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec, maxLevel, requireSlayer);
             return true;
         }
 
