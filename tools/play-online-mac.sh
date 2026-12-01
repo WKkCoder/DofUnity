@@ -16,6 +16,7 @@
 #   tools/play-online-mac.sh --no-serverui   选服务器与选频道改用占位自动通过
 #   tools/play-online-mac.sh --hud           打开游戏内左上角的调试文字(主角坐标、战斗与音频计数、键位提示;联网下默认关闭,窗口里按 F1 随时开关)
 #   tools/play-online-mac.sh --no-jobcombat  关掉『联网神枪手/女枪手进副本按自己的职业档案打近战普攻』(默认开,给播放器传 -dnfjobcombat;其它职业不受影响;没有射击,手感是占位;关掉就回到按鬼剑士打)
+#   tools/play-online-mac.sh --frame-log     打开逐帧诊断日志(给播放器传 -dnfframelog,默认关):日志里多出 DNF_FRAME 行,每个收发的帧一行,只含方向、类号、包号、整帧长度、信封结果、毫秒数,没有载荷内容(每个会话最多 20000 行,超出只留一条 summary 行);--follow 不滚动它们,事后看日志文件
 #   tools/play-online-mac.sh --app <路径>    用另一份 .app(例如拷出来的快照,重新构建时不会覆盖它)
 #   tools/play-online-mac.sh --log <文件>    日志文件(默认 out/playtest/ 下按时间命名)
 #   tools/play-online-mac.sh --netroot <目录> --netport <端口> --dirport <端口>
@@ -40,6 +41,7 @@ serverui=1
 charwrite=0
 hud=0
 jobcombat=1
+framelog=0
 follow=0
 dry=0
 force=0
@@ -61,6 +63,7 @@ while [ $# -gt 0 ]; do
     --charwrite) charwrite=1; shift ;;
     --hud) hud=1; shift ;;
     --no-jobcombat) jobcombat=0; shift ;;
+    --frame-log) framelog=1; shift ;;
     --shots) [ "$shots" -ge 1 ] || shots=1; shift ;;
     --shots-auto) shots=2; shift ;;
     --shots-every) [ $# -ge 2 ] || { echo "--shots-every 缺少参数" >&2; exit 2; }; shots_every="$2"; shots=2; shift 2 ;;
@@ -68,7 +71,7 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1; shift ;;
     --force) force=1; shift ;;
     --) shift; passthru=("$@"); break ;;
-    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) echo "不认识的参数: $1(--help 看用法)" >&2; exit 2 ;;
   esac
 done
@@ -173,6 +176,9 @@ fi
 if [ "$jobcombat" -eq 1 ]; then
   args+=(-dnfjobcombat)
 fi
+if [ "$framelog" -eq 1 ]; then
+  args+=(-dnfframelog)
+fi
 if [ "$fullscreen" -ne 1 ]; then
   args+=(-screen-fullscreen 0 -screen-width "$win_w" -screen-height "$win_h")
 fi
@@ -196,14 +202,14 @@ else
 fi
 echo "== 联网手动试玩 =="
 echo "  目标: ${target}"
-echo "  窗口: $([ "$fullscreen" -eq 1 ] && echo 工程默认 || echo "${win_w}x${win_h}") | 选服务器与选频道: $([ "$serverui" -eq 1 ] && echo 真界面 || echo 占位自动通过) | 创建/删除角色: $([ "$charwrite" -eq 1 ] && echo 开放 || echo 关闭) | 神枪手副本按自己的职业档案: $([ "$jobcombat" -eq 1 ] && echo 开 || echo 关)"
+echo "  窗口: $([ "$fullscreen" -eq 1 ] && echo 工程默认 || echo "${win_w}x${win_h}") | 选服务器与选频道: $([ "$serverui" -eq 1 ] && echo 真界面 || echo 占位自动通过) | 创建/删除角色: $([ "$charwrite" -eq 1 ] && echo 开放 || echo 关闭) | 神枪手副本按自己的职业档案: $([ "$jobcombat" -eq 1 ] && echo 开 || echo 关)$([ "$framelog" -eq 1 ] && echo ' | 逐帧诊断日志: 开(日志里的 DNF_FRAME 行)')"
 echo "  日志: ${log}"
 if [ "$shots" -ge 1 ]; then
   echo "  截图: ${shotdir}/(游戏里按 F10 或 Ctrl+Shift+O 截图$([ "$shots" -ge 2 ] && echo ';新阶段出现约 0.5 秒后自动截一张')$([ -n "$shots_every" ] && echo ";另每 ${shots_every} 秒定时截一张"))"
 fi
 
 if [ "$dry" -eq 1 ]; then
-  echo "  命令形状: <播放器> -logFile <日志> -dnfdir <数据目录> -dnfonline$([ "$serverui" -eq 1 ] && echo ' -dnfserverui') -dnfnetroot <配置根>$([ -n "$netport" ] && echo ' -dnfnetport <端口>')$([ -n "$dirport" ] && echo ' -dnfdirport <端口>')$([ "$charwrite" -eq 1 ] && echo ' -dnfallowcharwrite')$([ "$hud" -eq 1 ] && echo ' -dnfhud')$([ "$jobcombat" -eq 1 ] && echo ' -dnfjobcombat')$([ "$fullscreen" -ne 1 ] && echo " -screen-fullscreen 0 -screen-width ${win_w} -screen-height ${win_h}")$([ "$shots" -ge 1 ] && echo ' -dnfshotdir <截图目录>')$([ "$shots" -ge 2 ] && echo ' -dnfshotauto')$([ -n "$shots_every" ] && echo ' -dnfshotevery <秒>')$([ "${#passthru[@]}" -gt 0 ] && echo ' <透传参数>')"
+  echo "  命令形状: <播放器> -logFile <日志> -dnfdir <数据目录> -dnfonline$([ "$serverui" -eq 1 ] && echo ' -dnfserverui') -dnfnetroot <配置根>$([ -n "$netport" ] && echo ' -dnfnetport <端口>')$([ -n "$dirport" ] && echo ' -dnfdirport <端口>')$([ "$charwrite" -eq 1 ] && echo ' -dnfallowcharwrite')$([ "$hud" -eq 1 ] && echo ' -dnfhud')$([ "$jobcombat" -eq 1 ] && echo ' -dnfjobcombat')$([ "$framelog" -eq 1 ] && echo ' -dnfframelog')$([ "$fullscreen" -ne 1 ] && echo " -screen-fullscreen 0 -screen-width ${win_w} -screen-height ${win_h}")$([ "$shots" -ge 1 ] && echo ' -dnfshotdir <截图目录>')$([ "$shots" -ge 2 ] && echo ' -dnfshotauto')$([ -n "$shots_every" ] && echo ' -dnfshotevery <秒>')$([ "${#passthru[@]}" -gt 0 ] && echo ' <透传参数>')"
   echo "  (--dry-run:检查通过,没有启动)"
   exit 0
 fi
@@ -267,6 +273,11 @@ echo "== 播放器已退出,退出码 ${rc} =="
 if [ -f "$log_abs" ]; then
   echo "最后几条 DNF_ONLINE 行(脱敏):"
   grep -E '^DNF_ONLINE ' "$log_abs" | tail -n 12 || true
+fi
+if [ "$framelog" -eq 1 ] && [ -f "$log_abs" ]; then
+  frame_lines="$(grep -c '^DNF_FRAME ' "$log_abs" || true)"
+  echo "逐帧诊断日志:日志里共 ${frame_lines} 行 DNF_FRAME(只含方向、类号、包号、整帧长度、信封结果、毫秒数;每个会话最多 20000 行,超出只留一条 summary 行);最后几条:"
+  grep -E '^DNF_FRAME ' "$log_abs" | tail -n 4 || true
 fi
 if [ "$shots" -ge 1 ] && [ -f "$log_abs" ]; then
   shots_saved="$(grep -c '^DNF_SHOT saved=' "$log_abs" || true)"

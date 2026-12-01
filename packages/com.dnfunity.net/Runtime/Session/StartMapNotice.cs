@@ -21,7 +21,7 @@ namespace Dnf.Net.Session
     {
         internal StartMapNotice(byte cellX, byte cellY, byte flagA, int seed, byte global1, byte global2, byte mapType,
             ushort? mapId, StartMapMonsterRecord[] monsters, StartMapItemRecord[] items, byte? global3,
-            StartMapQuadRecord[] quads, byte playerIndex, int trailingByteCount)
+            StartMapQuadRecord[] quads, byte playerIndex, int trailingByteCount, int payloadLength = -1)
         {
             CellX = cellX;
             CellY = cellY;
@@ -37,6 +37,7 @@ namespace Dnf.Net.Session
             Quads = Array.AsReadOnly(quads);
             PlayerIndex = playerIndex;
             TrailingByteCount = trailingByteCount;
+            PayloadLength = payloadLength;
         }
 
         /// <summary>起点格 X(u8)。客户端存成当前格 X,并连同 Y 交给装载模块(clire_NOTES §2.6【观】)。</summary>
@@ -102,6 +103,12 @@ namespace Dnf.Net.Session
         /// 所以这个数只供对账(例如核对下面怪记录步长的未决点),不参与解析成败。
         /// </summary>
         public int TrailingByteCount { get; }
+
+        /// <summary>
+        /// 解析时看到的载荷总字节数(只是个长度,不含内容);不是从载荷解出来的(合成的空地图等)为 -1。
+        /// 只供校准日志做怪记录步长对账(<see cref="StartMapStride"/>),不参与解析成败。
+        /// </summary>
+        public int PayloadLength { get; }
     }
 
     /// <summary>

@@ -5,7 +5,7 @@ namespace Dnf.NetFake.Tests;
 
 /// <summary>
 /// 严格模式的保真补充:副本通知 0/27、0/28、0/29(含换房之后的 0/29)读完所有字段之后各剩 4 字节——
-/// T-L 离线核对 4.(c)(d) 对 11 份真服抓帧的观察(直连帧的包尾校验),宿主日志 <c>RoomEntered … trailing=</c> 的健康值是 4 而不是 0。
+/// T-L 离线核对 4.(c)(d) 对 11 份真服抓帧的观察(直连帧的包尾校验),宿主日志 <c>RoomEntered … tail=</c>(剩余字节数减去健康基线 4)的健康值是 0 而不是 -4。
 /// 假服在严格模式下补 4 个全零字节(内容真服没记下,是猜测);默认模式的字节一个都不变(仍是 0,另有基线摘要测试钉着)。
 /// </summary>
 public sealed class StrictNoticeTailTests

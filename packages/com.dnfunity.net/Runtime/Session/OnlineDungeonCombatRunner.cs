@@ -217,6 +217,9 @@ namespace Dnf.Net.Session
         /// </summary>
         public const int MaxFrameLogFrames = 400;
 
+        /// <summary>校准日志里起始地图步长对账行(<c>calib startmap</c>)最多写多少条(一间房一条,远超真实副本的房间数;只是防刷屏的保险)。</summary>
+        public const int MaxCalibStartMapLines = 64;
+
         private readonly IOnlineDungeonSession _session;
         private readonly Func<byte[], byte[]> _unwrap;
         private readonly OnlineDungeonCombatOptions _options;
@@ -455,6 +458,7 @@ namespace Dnf.Net.Session
             private readonly Stopwatch _watch = Stopwatch.StartNew();
 
             private readonly bool _frameLog;
+            private readonly bool _calibration;
 
             private int _flushed;
             private int _eventLines;
@@ -469,6 +473,14 @@ namespace Dnf.Net.Session
             private int _envelopesUnopened;
             private int _innerCopiesSkipped;
             private int _framesSeen;
+            private int _settlementArrivals;
+            private long _calibSettlementSentAt;
+            private long _calibGiveUpSentAt;
+            private bool _calibGiveUpSent;
+            private readonly ReturnStringTrace _returnTrace = new ReturnStringTrace();
+            private readonly StartMapNotice _map;
+            private int _startMapLines;
+            private List<string> _calibPending;
             private InnerCopy _copy;
 
             public Attempt(OnlineDungeonCombatRunner owner, StartMapNotice map, Action<string> log, CancellationToken cancel)
@@ -477,6 +489,8 @@ namespace Dnf.Net.Session
                 _session = owner._session;
                 _options = owner._options;
                 _frameLog = _options.FrameLog;
+                _calibration = _options.CalibrationLog;
+                _map = map;
                 _log = log;
                 _cancel = cancel;
                 _combat = new OnlineDungeonCombat(map, new SendPort(_session), _options);
@@ -487,6 +501,15 @@ namespace Dnf.Net.Session
             {
                 Say(OnlineCombatLog.Begin(_combat));
                 Flush();
+                if (_calibration && StartMapStride.TryFrom(_map, out StartMapStride entryStride))
+                {
+                    // C(c):进副本拿到的起始房间(第 1 条);合成的空地图没有载荷长度,不写
+                    string entryLine = NextStartMapLine(entryStride);
+                    if (entryLine != null)
+                    {
+                        Say(entryLine);
+                    }
+                }
 
                 OnlineDungeonCombatOutcome outcome;
                 string fault = null;
@@ -514,6 +537,10 @@ namespace Dnf.Net.Session
                 {
                     Say(OnlineCombatLog.FramesOmitted(_frameLogOmitted));
                 }
+                if (_calibGiveUpSent)
+                {
+                    Say(OnlineCombatLog.CalibReturn(_returnTrace));
+                }
                 var result = new OnlineDungeonCombatResult(outcome, _combat, _heartbeats, _envelopesOpened, _envelopesUnopened,
                     _innerCopiesSkipped, _framesSeen, fault);
                 Say(OnlineCombatLog.End(result));
@@ -540,6 +567,11 @@ namespace Dnf.Net.Session
                         if (giveUp.Sent)
                         {
                             _giveUpSentAt = _watch.Elapsed;
+                            if (_calibration)
+                            {
+                                _calibGiveUpSentAt = CalibNowMs();
+                                _calibGiveUpSent = true;
+                            }
                         }
                     }
 
@@ -593,6 +625,10 @@ namespace Dnf.Net.Session
                             if (sent.Sent)
                             {
                                 _settlementSentAt = _watch.Elapsed;
+                                if (_calibration)
+                                {
+                                    _calibSettlementSentAt = CalibNowMs();
+                                }
                             }
                         }
                     }
@@ -759,7 +795,40 @@ namespace Dnf.Net.Session
                     _heartbeats++;
                 }
                 _combat.OnFrame(cls, id, payload);
+                if (_calibration && cls == PacketClass.Noti)
+                {
+                    CalibObserve(id, payload);
+                }
                 return null;
+            }
+
+            // 校准日志对类 0 逻辑帧的观察(每个逻辑帧只会走到这里一次:信封的内层副本在上游就跳过了),纯观测,不碰状态机
+            private void CalibObserve(int id, byte[] payload)
+            {
+                // C(f):本端发出 1/45 之后,回城串(0/9、0/24、0/3、0/36、0/2)各自第一次到达的相对毫秒
+                if (_calibGiveUpSent)
+                {
+                    _returnTrace.Observe(id, CalibSince(_calibGiveUpSentAt));
+                }
+                // C(c):每个起始地图通知(换房换来的)做一次怪记录步长对账;日志行排到这一帧的事件行之后(Flush 末尾)再写
+                if (id == StartMapParser.PacketId && StartMapStride.TryFrom(payload, out StartMapStride stride))
+                {
+                    string line = NextStartMapLine(stride);
+                    if (line != null)
+                    {
+                        (_calibPending ?? (_calibPending = new List<string>())).Add(line);
+                    }
+                }
+            }
+
+            // 下一条起始地图对账行(序号从 1 起,第 1 条是进副本拿到的起始房间);超过 MaxCalibStartMapLines 条之后不再写(返回 null)
+            private string NextStartMapLine(StartMapStride stride)
+            {
+                if (_startMapLines >= MaxCalibStartMapLines)
+                {
+                    return null;
+                }
+                return OnlineCombatLog.CalibStartMap(++_startMapLines, stride);
             }
 
             // 561 信封:交给委托取内层帧;取不到就只计数,取到了就把内层帧走同一条处理路径(同 OnlineDungeonEntry 的口径:不递归、压缩帧不解)
@@ -880,6 +949,11 @@ namespace Dnf.Net.Session
                             _omittedLines++;
                         }
                     }
+                    if (_calibration && e.Kind == OnlineCombatEventKind.SettlementArrived)
+                    {
+                        // C(e):结算两段到达的序号与相对毫秒,从"结算命令发出"(进入结算流程)起算;行数不受事件行上限管(最多两行)
+                        Say(OnlineCombatLog.CalibSettlement(++_settlementArrivals, e.Part, CalibSince(_calibSettlementSentAt)));
+                    }
                     Action<OnlineCombatEvent> callback = _options.OnEvent;
                     if (callback != null)
                     {
@@ -893,6 +967,29 @@ namespace Dnf.Net.Session
                         }
                     }
                 }
+                if (_calibPending != null && _calibPending.Count > 0)
+                {
+                    // C(c):这一帧引出的事件行都写完之后,再写它的起始地图对账行
+                    foreach (string pending in _calibPending)
+                    {
+                        Say(pending);
+                    }
+                    _calibPending.Clear();
+                }
+            }
+
+            // 校准日志用的毫秒读数:缺省取这个尝试自己的秒表(只在校准日志打开时才会被调用),测试可以换成自己的时钟
+            private long CalibNowMs()
+            {
+                Func<long> clock = _options.CalibrationClockMs;
+                return clock != null ? clock() : (long)_watch.Elapsed.TotalMilliseconds;
+            }
+
+            // 从 anchor(CalibNowMs 的读数)到现在过了多少毫秒,取整、不为负
+            private long CalibSince(long anchor)
+            {
+                long ms = CalibNowMs() - anchor;
+                return ms < 0 ? 0 : ms;
             }
 
             private void Say(string line)
@@ -1024,12 +1121,19 @@ namespace Dnf.Net.Session
     /// 联网战斗日志行的拼法(纯函数,调用方只管打)。每一行都以 <see cref="Prefix"/> 开头,只含阶段名、枚举名、本地序号、包类与包号和各种计数,
     /// <b>不含任何载荷内容</b>(包括服务端怪编号),也不含异常消息;数字一律按固定文化输出;没有值的字段写 <c>-</c>。
     /// 一个有意的例外:换房失败那一行带服务端回的错误码(<c>code=</c>,一个小整数的协议枚举值,没有它就没法在真服上对账是哪一道检查拒的);
-    /// 换房成功那一行带新起始地图读完之后载荷里剩的字节数(<c>trailing=</c>,一个计数,用来对账怪记录的步长)。
+    /// 换房成功那一行带新起始地图读完之后载荷里剩的字节数与健康基线的差(<c>tail=</c>,一个有符号计数,用来对账怪记录的步长,见 <see cref="HealthyTrailingBytes"/>)。
     /// </summary>
     public static class OnlineCombatLog
     {
         /// <summary>联网战斗各行的统一前缀。</summary>
         public const string Prefix = "DNF_NET stage=combat";
+
+        /// <summary>
+        /// 真服的新房间起始地图通知(0/29)读完所有字段之后恒剩下的字节数:4 字节包尾校验(T-L 离线核对 4.(c)(d) 对 11 份真服抓帧的观察)。
+        /// <c>RoomEntered</c> 行的 <c>tail=</c> 打的是"实际剩余字节数减去它":<c>tail=0</c> 是健康,正数是多出来的字节,负数是比健康值少
+        /// (<c>tail=-4</c> 就是一个尾巴字节都没剩)。以前直接打剩余字节数(<c>trailing=</c>),健康值 4 需要读的人心里记着,这里把基线收进代码。
+        /// </summary>
+        public const int HealthyTrailingBytes = 4;
 
         /// <summary>汇总行里最多列出多少个不同的透传包号(再多的只记一个"+N")。</summary>
         public const int MaxPassthroughIds = 32;
@@ -1083,7 +1187,7 @@ namespace Dnf.Net.Session
                 case OnlineCombatEventKind.RoomEntered:
                     sb.Append(" room=").Append(Number(e.Room));
                     sb.Append(" roomMonsters=").Append(Number(e.RoomMonsters));
-                    sb.Append(" trailing=").Append(Number(e.TrailingBytes));
+                    sb.Append(" tail=").Append(Number(e.TrailingBytes - HealthyTrailingBytes));
                     sb.Append(" total=").Append(Number(e.Total));
                     break;
                 case OnlineCombatEventKind.FrameIgnored:
@@ -1198,6 +1302,92 @@ namespace Dnf.Net.Session
             return sb.ToString();
         }
 
+        // ---- 校准日志(S-3 C;<see cref="OnlineDungeonCombatOptions.CalibrationLog"/> 打开才写):只含布尔、计数、毫秒与枚举名,没有载荷内容 ----
+
+        /// <summary>校准行的统一前缀:<see cref="Prefix"/> 加 <c> calib</c>,后面接是哪一类事实。</summary>
+        public const string CalibPrefix = Prefix + " calib";
+
+        /// <summary>
+        /// C(e) 结算某一段通知到达:<c>calib settlement seq=&lt;第几个到的,从 1 起&gt; part=&lt;Result|Reward&gt; ms=&lt;从结算命令发出算起的毫秒&gt;</c>。
+        /// 两段按服务端顺序(先结果后奖励)到齐时是 <c>seq=1 part=Result</c>、<c>seq=2 part=Reward</c>。
+        /// </summary>
+        internal static string CalibSettlement(int seq, OnlineCombatSettlementPart part, long ms)
+        {
+            return CalibPrefix + " settlement seq=" + Number(seq) + " part=" + part + " ms=" + Number(ms);
+        }
+
+        /// <summary>
+        /// C(f) 本端发出放弃回城 1/45 之后,回城串(0/9、0/24、0/3、0/36、0/2)的到达情况,一次战斗最多一行,写在 <c>end</c> 行之前:
+        /// <c>calib return seen=&lt;见到几个&gt; complete=&lt;五个都见到&gt; inorder=&lt;见到的是否按串的次序首次到达&gt; order=&lt;按到达先后的包号,用 &gt; 连接,没有是 -&gt;
+        /// ms9=&lt;毫秒|-&gt; ms24=… ms3=… ms36=… ms2=…</c>;毫秒从 1/45 发出那一刻起算,没见到的写 <c>-</c>。只含包号、布尔、计数与毫秒。
+        /// </summary>
+        internal static string CalibReturn(ReturnStringTrace trace)
+        {
+            var sb = new StringBuilder(CalibPrefix);
+            sb.Append(" return seen=").Append(Number(trace.Seen));
+            sb.Append(" complete=").Append(Flag(trace.Complete));
+            sb.Append(" inorder=").Append(Flag(trace.InOrder));
+            sb.Append(" order=");
+            if (trace.Seen == 0)
+            {
+                sb.Append('-');
+            }
+            for (int n = 0; n < trace.Seen; n++)
+            {
+                if (n > 0)
+                {
+                    sb.Append('>');
+                }
+                sb.Append(Number(trace.ArrivedIdAt(n)));
+            }
+            for (int i = 0; i < ReturnStringTrace.Length; i++)
+            {
+                sb.Append(" ms").Append(Number(ReturnStringTrace.IdAt(i))).Append('=');
+                long ms = trace.MsAt(i);
+                if (ms < 0)
+                {
+                    sb.Append('-');
+                }
+                else
+                {
+                    sb.Append(Number(ms));
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// C(c) 起始地图通知(0/29)的怪记录步长对账:
+        /// <c>calib startmap seq=&lt;第几个起始地图,第 1 个是进副本拿到的起始房间&gt; div16=&lt;记录区是否 16 的整数倍&gt; rest=&lt;按 16 切完剩几字节|-&gt;
+        /// body=&lt;记录区字节数&gt; monsters=&lt;N|-&gt; items=&lt;M|-&gt; quads=&lt;K|-&gt;</c>。
+        /// 记录区 = 载荷总长 − 固定字段(mapType 为 1/2 时 17,否则 12)− 4 字节包尾(见 <see cref="StartMapStride"/>);
+        /// 16 字节步长成立时 <c>div16=true rest=0</c> 且 <c>body = 16 × (monsters + items + quads)</c>(例:4 只怪的真服帧 <c>body=64</c>);
+        /// 个数是 <c>-</c> 表示这份载荷没能完整解析(长度与记录区照样算)。只含长度、个数与布尔,没有载荷内容。
+        /// </summary>
+        internal static string CalibStartMap(int seq, StartMapStride stride)
+        {
+            var sb = new StringBuilder(CalibPrefix);
+            sb.Append(" startmap seq=").Append(Number(seq));
+            sb.Append(" div16=").Append(Flag(stride.Divisible));
+            sb.Append(" rest=").Append(CountOrDash(stride.Rest));
+            sb.Append(" body=").Append(Number(stride.Body));
+            sb.Append(" monsters=").Append(CountOrDash(stride.Monsters));
+            sb.Append(" items=").Append(CountOrDash(stride.Items));
+            sb.Append(" quads=").Append(CountOrDash(stride.Quads));
+            return sb.ToString();
+        }
+
+        // 负数表示"没有这个值":写 -
+        private static string CountOrDash(int value)
+        {
+            return value < 0 ? "-" : Number(value);
+        }
+
+        private static string Flag(bool value)
+        {
+            return value ? "true" : "false";
+        }
+
         private static void AppendProgress(StringBuilder sb, OnlineCombatEvent e)
         {
             sb.Append(" sent=").Append(Number(e.Sent));
@@ -1240,6 +1430,11 @@ namespace Dnf.Net.Session
         }
 
         private static string Number(uint value)
+        {
+            return value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static string Number(long value)
         {
             return value.ToString(CultureInfo.InvariantCulture);
         }

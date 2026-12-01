@@ -94,7 +94,7 @@ namespace Dnf.Net.Session
             }
 
             notice = new StartMapNotice(cellX, cellY, flagA, seed, global1, global2, mapType,
-                mapId, monsters, items, global3, quads, playerIndex, reader.Remaining);
+                mapId, monsters, items, global3, quads, playerIndex, reader.Remaining, payload.Length);
             return true;
         }
 

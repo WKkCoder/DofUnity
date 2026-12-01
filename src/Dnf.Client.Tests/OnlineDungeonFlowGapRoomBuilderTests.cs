@@ -183,4 +183,162 @@ public sealed class OnlineDungeonFlowGapRoomBuilderTests
             await background;
         }
     }
+
+    // ---- S-3 校准日志 C(a)(b):起始格在不在候选迷宫里、起始地图号在不在地图池里 ----
+
+    /// <summary>
+    /// 与上一个用例同一套合成环境(地图池只有一张编号 1 的 <c>glue/a.map</c>,默认迷宫 2 × 1、起点 (0,0)),起始地图通知报 (<paramref name="cellX"/>, <paramref name="cellY"/>) 与 <paramref name="mapId"/>;
+    /// <paramref name="calibration"/> 为 null 时不传校准参数(走缺省),否则按给的值传。返回建房日志与结局。
+    /// <paramref name="noMapId"/> 为真时起始地图通知换成地图类型 0 的(没有地图号,也没有怪),<paramref name="mapId"/> 此时不用。
+    /// </summary>
+    private static async Task<(List<string> Lines, OnlineDungeonRoomBuildResult Result)> BuildWithStart(
+        GlueAssets glue, string dungeonPath, int cellX, int cellY, int mapId, bool? calibration, bool noMapId = false)
+    {
+        var plans = new[]
+        {
+            new FakeMultiRoomServer.RoomPlan(cellX, cellY, CombatKit.Sequential(1)),
+            new FakeMultiRoomServer.RoomPlan(1, 0, CombatKit.Sequential(1, RoomKit.SecondBaseId)),
+        };
+        var server = new FakeMultiRoomServer(plans) { MazeWidth = 2 };
+        var session = new CombatFakeSession { Respond = (cls, id, payload) => server.Handle(cls, id, payload) };
+        var runner = new OnlineDungeonCombatRunner(session, null, CombatKit.Options(overallSeconds: 60));
+        StartMapNotice map = noMapId ? MapWithoutMapId(cellX, cellY) : RoomKit.Map(plans[0].Ids, plans[0].CellX, plans[0].CellY, mapId);
+        using var cancel = new CancellationTokenSource();
+        Task<OnlineDungeonCombatResult> background = Task.Run(() => runner.RunAsync(map, _ => { }, cancel.Token));
+        try
+        {
+            await CombatKit.WaitUntil(() => runner.Machine != null, "战斗状态机建好");
+            var context = new OnlineDungeonRoomBuildContext(7, dungeonPath, 0, map, runner);
+            var lines = new List<string>();
+            OnlineDungeonRoomBuildResult result = calibration.HasValue
+                ? OnlineDungeonRoomBuilder.Build(context, glue.Assets, null, 1, false, 0.0, lines.Add, JobCombatGate.None, calibration.Value)
+                : OnlineDungeonRoomBuilder.Build(context, glue.Assets, null, 1, false, 0.0, lines.Add);
+            return (lines, result);
+        }
+        finally
+        {
+            cancel.Cancel();
+            await background;
+        }
+    }
+
+    // 地图类型 0 的起始地图通知:没有地图体,所以没有地图号(MapId 为 null),也没有怪、物品;载荷 16 字节(固定 12 + 包尾 4)
+    private static StartMapNotice MapWithoutMapId(int cellX, int cellY)
+    {
+        byte[] payload = new NoticePayloadBuilder().U8(cellX).U8(cellY).U8(0).I32(90001).U8(1).U8(2).U8(0).U8(0).U8(0).Raw(new byte[4]).ToArray();
+        Assert.True(StartMapParser.TryParse(payload, out StartMapNotice notice));
+        Assert.Null(notice.MapId);
+        return notice;
+    }
+
+    [Fact]
+    public async Task Calibration_start_line_writes_a_dash_for_the_pool_fact_when_the_start_notice_has_no_map_id()
+    {
+        // 钉住建房接线(不只是格式化函数):起始地图通知没有地图号 → mapInPool 写 "-",不是 false("没有号可查"与"号不在池里"是两回事)。
+        // 地图类型 0 的通知没有怪:造房在"没有怪"(NoMonsters)处就收场,根本没做对位,所以格这一项也是 "-";
+        // 候选迷宫(默认迷宫 1 个)与地图池(1 张)照常数。整个建房日志只有这一行。
+        using var glue = new GlueAssets();
+        (List<string> lines, OnlineDungeonRoomBuildResult result) = await BuildWithStart(glue, GlueDungeonPath, 0, 0, 0, true, noMapId: true);
+
+        Assert.Equal(new[] { Host + "calib start cellInMaze=- mapInPool=- mazes=1 rooms=1" }, lines);
+        Assert.Equal(OnlineRoomStatus.NoMonsters, result.Status);
+    }
+
+    [Fact]
+    public async Task Calibration_start_line_says_the_cell_is_in_the_maze_even_when_the_map_is_not_in_the_pool()
+    {
+        // 钉住:起始格 (0,0) 是默认迷宫的起点格(对位 Aligned)→ cellInMaze=true;地图号 905 不在地图池(池里只有编号 1)→ mapInPool=false:
+        // 两项互相独立,不是一个蕴含另一个;候选迷宫只数默认迷宫(1 个)。这一行写在原有三行之后、原有三行一字不变。
+        using var glue = new GlueAssets();
+        (List<string> lines, OnlineDungeonRoomBuildResult result) = await BuildWithStart(glue, GlueDungeonPath, 0, 0, 905, true);
+
+        Assert.Equal(new[]
+        {
+            Host + "align status=Aligned mazes=1 plan=Step exit=Right",
+            Host + "align status=NoRoom fallback=single",
+            Host + "status=NoRoomMap rooms=1 fallback=select",
+            Host + "calib start cellInMaze=true mapInPool=false mazes=1 rooms=1",
+        }, lines);
+        Assert.Equal(OnlineRoomStatus.NoRoom, result.Status);
+    }
+
+    [Fact]
+    public async Task Calibration_start_line_counts_a_map_mismatch_as_the_cell_being_in_the_maze()
+    {
+        // 钉住:地图号 1 登记在地图池里(mapInPool=true),但池里这张图的出口码与迷宫格要求的对不上 → 对位 MapMismatch;
+        // MapMismatch 是"格对上了、地图没对上",所以 cellInMaze 仍是 true(不是 false)。
+        using var glue = new GlueAssets();
+        (List<string> lines, _) = await BuildWithStart(glue, GlueDungeonPath, 0, 0, 1, true);
+
+        Assert.Equal(new[]
+        {
+            Host + "align status=MapMismatch mazes=0 fallback=single",
+            Host + "status=NoRoomMap rooms=1 fallback=select",
+            Host + "calib start cellInMaze=true mapInPool=true mazes=1 rooms=1",
+        }, lines);
+    }
+
+    [Fact]
+    public async Task Calibration_start_line_says_the_cell_is_not_in_the_maze_when_it_is_not_a_start_cell()
+    {
+        // 钉住:起始格 (1,0) 在 2 × 1 的迷宫里、但不是 [start map] 里的起点格 → 对位 CellMismatch → cellInMaze=false;
+        // 地图号 1 在池里 → mapInPool=true(这一项不受格影响)。
+        using var glue = new GlueAssets();
+        (List<string> lines, _) = await BuildWithStart(glue, GlueDungeonPath, 1, 0, 1, true);
+
+        Assert.Equal(new[]
+        {
+            Host + "align status=CellMismatch mazes=0 fallback=single",
+            Host + "status=NoRoomMap rooms=1 fallback=select",
+            Host + "calib start cellInMaze=false mapInPool=true mazes=1 rooms=1",
+        }, lines);
+    }
+
+    [Fact]
+    public async Task Calibration_start_line_writes_a_dash_for_the_cell_when_there_is_no_candidate_maze()
+    {
+        // 钉住:副本定义读不到 → 没有候选迷宫、没做对位 → cellInMaze 写 "-"(不是 false:"不在迷宫里"和"没有迷宫可比"是两回事);
+        // 地图池也是空的(0 张),地图号不在里面 → mapInPool=false。
+        using var glue = new GlueAssets();
+        (List<string> lines, _) = await BuildWithStart(glue, "dungeon/test/absent.dgn", 0, 0, 905, true);
+
+        Assert.Equal(Host + "calib start cellInMaze=- mapInPool=false mazes=0 rooms=0", lines[^1]);
+        Assert.DoesNotContain(lines, l => l.Contains("align status=Aligned", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Calibration_start_line_is_absent_unless_asked_for()
+    {
+        // 钉住:缺省(不传)与显式 false 的建房日志相同,都没有 calib 行:原有日志一字不变。
+        using var glue = new GlueAssets();
+        (List<string> omitted, _) = await BuildWithStart(glue, GlueDungeonPath, 0, 0, 905, null);
+        (List<string> off, _) = await BuildWithStart(glue, GlueDungeonPath, 0, 0, 905, false);
+
+        Assert.Equal(new[]
+        {
+            Host + "align status=Aligned mazes=1 plan=Step exit=Right",
+            Host + "align status=NoRoom fallback=single",
+            Host + "status=NoRoomMap rooms=1 fallback=select",
+        }, omitted);
+        Assert.Equal(omitted, off);
+    }
+
+    [Theory]
+    [InlineData(HostedMazeStatus.Aligned, true, 1, 16, "cellInMaze=true mapInPool=true mazes=1 rooms=16")]
+    [InlineData(HostedMazeStatus.MapMismatch, true, 2, 16, "cellInMaze=true mapInPool=true mazes=2 rooms=16")]
+    [InlineData(HostedMazeStatus.CellMismatch, false, 1, 16, "cellInMaze=false mapInPool=false mazes=1 rooms=16")]
+    [InlineData(HostedMazeStatus.CellMismatch, true, 3, 0, "cellInMaze=false mapInPool=true mazes=3 rooms=0")]
+    [InlineData(HostedMazeStatus.NoMaze, false, 0, 0, "cellInMaze=- mapInPool=false mazes=0 rooms=0")]
+    public void Calibration_start_line_formats_the_two_facts_and_the_counts(HostedMazeStatus alignment, bool mapInPool, int mazes, int rooms, string expectedTail)
+    {
+        Assert.Equal(Host + "calib start " + expectedTail, OnlineDungeonRoom.StartCalibrationLine(alignment, mapInPool, mazes, rooms));
+    }
+
+    [Fact]
+    public void Calibration_start_line_writes_a_dash_when_the_notice_has_no_map_id()
+    {
+        // 通知没有地图号(mapType 0)→ mapInPool 写 "-";没有迷宫时格也是 "-"。
+        Assert.Equal(Host + "calib start cellInMaze=true mapInPool=- mazes=1 rooms=16", OnlineDungeonRoom.StartCalibrationLine(HostedMazeStatus.Aligned, null, 1, 16));
+        Assert.Equal(Host + "calib start cellInMaze=- mapInPool=- mazes=0 rooms=0", OnlineDungeonRoom.StartCalibrationLine(HostedMazeStatus.NoMaze, null, 0, 0));
+    }
 }

@@ -126,6 +126,10 @@ namespace Dnf.Client
         /// 给了职业号(宿主开着 <c>-dnfjobcombat</c> 且联网主角是枪手系)就用这个职业的角色脚本、基础形象与近战普攻造每一间房;
         /// 读不出这个职业的基础外观(或造的时候出了意外)就写一行 <c>profile=off</c> 日志并退回以前的路径,不会让进副本失败。
         /// </param>
+        /// <param name="calibrationLog">
+        /// 校准日志(S-3 C(a)(b)),缺省 false(关,日志与以前逐字节一样):为 true 时,在 <paramref name="roomLog"/> 里多写一行
+        /// <see cref="OnlineDungeonRoom.StartCalibrationLine"/>(起始格在不在候选迷宫里、起始地图号在不在本副本的地图池里)。纯观测,不改任何判定。
+        /// </param>
         public static OnlineDungeonRoomBuildResult Build(
             OnlineDungeonRoomBuildContext context,
             DnfAssets assets,
@@ -134,7 +138,8 @@ namespace Dnf.Client
             bool damageOn,
             double returnDelayMs = DungeonSession.SettlementDelayMs,
             Action<string> roomLog = null,
-            int combatJob = JobCombatGate.None)
+            int combatJob = JobCombatGate.None,
+            bool calibrationLog = false)
         {
             if (context == null)
             {
@@ -154,6 +159,13 @@ namespace Dnf.Client
                 plan => CreateSingleRoomFallback(assets, pool, context.StartMap.MapId, weaponPath, seed, damageOn, progress, plan, roomLog, combatJob),
                 returnDelayMs,
                 multi);
+
+            if (calibrationLog)
+            {
+                ushort? startMapId = context.StartMap.MapId;
+                bool? mapInPool = startMapId.HasValue ? (bool?)(pool.ById(startMapId.Value) != null) : null;
+                SafeLog(roomLog, OnlineDungeonRoom.StartCalibrationLine(room.Alignment, mapInPool, multi != null ? multi.Mazes.Count : 0, pool.Rooms.Count));
+            }
 
             if (run == null || room.Status != OnlineRoomStatus.Ready)
             {
@@ -1304,7 +1316,7 @@ namespace Dnf.Client
                     WriteLog(OnlineDungeonLog.Leave(reason, reported, dropped, rooms, null, null, LeaveConfirmedField, LeaveBeliefField));
                     if (ending != DungeonLeaveEnding.Unconfirmed)
                     {
-                        WriteLog(OnlineDungeonLog.ReturnArea(ClassifyReturnArea(combat?.UserArea)));
+                        WriteLog(OnlineDungeonLog.ReturnArea(ClassifyReturnArea(combat?.UserArea, combat?.AreaUsers)));
                     }
                     bool timedOut = combat != null && combat.Outcome == OnlineDungeonCombatOutcome.Timeout;
 
@@ -1623,26 +1635,56 @@ namespace Dnf.Client
             }
         }
 
-        private string ClassifyReturnArea(UserAreaNotice userArea)
+        private string ClassifyReturnArea(UserAreaNotice userArea, AreaUsersNotice areaUsers)
         {
-            if (userArea == null || !_options.ReturnPlace.HasValue)
+            return ClassifyReturnArea(userArea, areaUsers, _options.ReturnPlace, _options.Atlas);
+        }
+
+        /// <summary>
+        /// 放弃回城之后核对"服务端把玩家放回的区域"是不是期望的返回位置(S-3 D3;纯函数,日志只写 <c>match</c>、<c>mismatch</c>、<c>unknown</c> 三种)。
+        /// "实际所在"取法:先看 0/23(用户自己的区域快照,<paramref name="userArea"/>);真服放弃之后不推 0/23(R-4、R-5 的观察:回城串是 0/9、0/24、0/3、0/36、0/2),
+        /// 没有它时改用 0/24(区内用户通知,<paramref name="areaUsers"/>)头部的村/区——这样真服上这一行也能当 B7"本地城镇/区域号 = 服务端村/区号"恒等映射的免费核对。
+        /// 两种信号同时在时以 0/23 为准(与此前一致,0/24 不参与)。
+        /// <c>unknown</c> 只在没有可比的信息时出现:两种信号都没有(没见到、或载荷读不下来)、没有配置返回位置、返回位置映射不成服务端编号;
+        /// 有信息而对不上是 <c>mismatch</c>,两者分得开。期望的服务端编号取法不变:有图册时走 <see cref="OnlineTownAreaRules.TryMapToServerArea"/>(恒等映射,要求该区域在图册里登记过),
+        /// 没有图册时要求城镇号与区域号各自在 0 到 255 之间(越界不截断成 byte 去碰巧对上,一律 unknown)。
+        /// </summary>
+        internal static string ClassifyReturnArea(UserAreaNotice userArea, AreaUsersNotice areaUsers, TownPlace? returnPlace, TownAtlas atlas)
+        {
+            byte actualVillage;
+            byte actualArea;
+            if (userArea != null)
+            {
+                actualVillage = userArea.Village;
+                actualArea = userArea.Area;
+            }
+            else if (areaUsers != null)
+            {
+                actualVillage = areaUsers.Village;
+                actualArea = areaUsers.Area;
+            }
+            else
             {
                 return "unknown";
             }
-            TownPlace expected = _options.ReturnPlace.Value;
-            if (_options.Atlas != null)
+            if (!returnPlace.HasValue)
             {
-                if (!OnlineTownAreaRules.TryMapToServerArea(_options.Atlas, expected, out byte village, out byte area))
+                return "unknown";
+            }
+            TownPlace expected = returnPlace.Value;
+            if (atlas != null)
+            {
+                if (!OnlineTownAreaRules.TryMapToServerArea(atlas, expected, out byte village, out byte area))
                 {
                     return "unknown";
                 }
-                return userArea.Village == village && userArea.Area == area ? "match" : "mismatch";
+                return actualVillage == village && actualArea == area ? "match" : "mismatch";
             }
             if (expected.Town < 0 || expected.Town > byte.MaxValue || expected.Area < 0 || expected.Area > byte.MaxValue)
             {
                 return "unknown";
             }
-            return userArea.Village == (byte)expected.Town && userArea.Area == (byte)expected.Area ? "match" : "mismatch";
+            return actualVillage == (byte)expected.Town && actualArea == (byte)expected.Area ? "match" : "mismatch";
         }
 
         private void SetTransientTownNotice(DungeonSelectNoticeKind kind, long nowMs)
@@ -1850,6 +1892,7 @@ namespace Dnf.Client
                 GiveUpTimeout = src.GiveUpTimeout,
                 StopOnServerReturn = src.StopOnServerReturn,
                 OnEvent = src.OnEvent,
+                CalibrationLog = src.CalibrationLog,
             };
         }
 

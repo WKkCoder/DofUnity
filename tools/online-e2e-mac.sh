@@ -31,6 +31,7 @@ NET_ROOT_LIVE=""
 FAKE_ROOMS="1"
 FAKE_MONSTERS="2"
 EXTRA_NO_DAMAGE="1"
+FRAME_LOG="0"
 
 usage() {
   cat <<'EOF'
@@ -56,6 +57,8 @@ usage() {
   --rooms <1..8>                --dry 假服务端房间数（默认 1）。
   --monsters <1..16>            --dry 假服务端每房怪数（默认 2）。
   --damage                      关闭 -dnfnodamage（--dry 默认开启 -dnfnodamage）。
+  --frame-log                   打开逐帧诊断日志：给播放器多带 -dnfframelog（默认关；--dry 与 --live 都可用，不强开）。
+                                日志里多出 DNF_FRAME 行（只含方向、类号、包号、整帧长度、信封结果、毫秒数，没有载荷内容）；日志校验器忽略它们。
   -h, --help                    显示本帮助。
 
 环境变量:
@@ -81,6 +84,7 @@ while [ $# -gt 0 ]; do
     --rooms) [ $# -ge 2 ] || { echo "缺少 --rooms 参数" >&2; exit 2; }; FAKE_ROOMS="$2"; shift 2 ;;
     --monsters) [ $# -ge 2 ] || { echo "缺少 --monsters 参数" >&2; exit 2; }; FAKE_MONSTERS="$2"; shift 2 ;;
     --damage) EXTRA_NO_DAMAGE="0"; shift ;;
+    --frame-log) FRAME_LOG="1"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -107,6 +111,8 @@ except OSError as exc:
     sys.exit(1)
 
 lines = [line.strip() for line in text.splitlines() if line.strip()]
+# 逐帧诊断日志（B12，-dnfframelog）：DNF_FRAME 行只含方向/类号/包号/长度/信封结果/毫秒数，既不是阶段日志也不是失败标记，整行忽略
+lines = [line for line in lines if not line.startswith("DNF_FRAME ")]
 if check_exc:
     for line in lines:
         if "DNF_TOWN_DEMO failed" in line or re.search(r'\b[A-Za-z0-9_.]+Exception:', line):
@@ -188,6 +194,13 @@ validate_live_guards() {
     return 1
   fi
   return 0
+}
+
+# 逐帧诊断日志（B12）：--frame-log 给播放器多带一个 -dnfframelog；--dry 与 --live 共用同一处调用，不强开
+append_frame_log_arg() {
+  if [ "$FRAME_LOG" = "1" ]; then
+    PLAYER_ARGS+=(-dnfframelog)
+  fi
 }
 
 # ===========================================================================
@@ -273,6 +286,7 @@ st_make_box() {
     cat >"$_ST_BOX/tools/$step" <<EOF
 printf 'MODE=%s MIN_CLEAR_SECONDS=%s\n' "\${MODE:-}" "\${MIN_CLEAR_SECONDS:-}" >"$_ST_BOX/trip/$step"
 printf 'SETTLE_SPEC=%s CHAR_SLOT=%s DUNGEON_ID=%s DUNGEON_MODE=%s MAX_SECONDS=%s NET_ROOT_LIVE=%s FAKE_ROOMS=%s FAKE_MONSTERS=%s EXTRA_NO_DAMAGE=%s\n' "\${SETTLE_SPEC:-}" "\${CHAR_SLOT:-}" "\${DUNGEON_ID:-}" "\${DUNGEON_MODE:-}" "\${MAX_SECONDS:-}" "\${NET_ROOT_LIVE:-}" "\${FAKE_ROOMS:-}" "\${FAKE_MONSTERS:-}" "\${EXTRA_NO_DAMAGE:-}" >"$_ST_BOX/trip/$step.vars"
+printf 'FRAME_LOG=%s\n' "\${FRAME_LOG:-}" >"$_ST_BOX/trip/$step.frame"
 exit 97
 EOF
   done
@@ -366,6 +380,35 @@ st_parse_case() {
   st_check_file "[护栏 $name] stderr" "$_ST_ERR" ""
   [ -f "$_ST_BOX/trip/env.sh.vars" ] || st_fail "[护栏 $name] 假 env.sh 没有留下解析结果记账"
   st_check_file "[护栏 $name] 解析结果" "$_ST_BOX/trip/env.sh.vars" "$want_vars"
+}
+
+# 逐帧日志开关对照（B12）：同 st_parse_case，但看假 env.sh 另记的 FRAME_LOG（不动 .vars 那一行，既有 V01..V12 的期望一字不变）
+#   st_frame_case <名称> <期望记账，整行> <参数…>（退出恰为 97、stdout 与 stderr 都空、记账逐字相等）
+st_frame_case() {
+  local name="$1" want_frame="$2"
+  shift 2
+  st_box_run "$@"
+  _ST_GUARD_CASES=$((_ST_GUARD_CASES + 1))
+  echo "[selftest] 护栏 $name"
+  if [ "$_ST_RC" != "97" ]; then
+    st_fail "[护栏 $name] 退出码应为 97（走到假 env.sh），实际 ${_ST_RC}" "stdout: [$(cat "$_ST_OUT")]" "stderr: [$(cat "$_ST_ERR")]"
+  fi
+  st_check_file "[护栏 $name] stdout" "$_ST_OUT" ""
+  st_check_file "[护栏 $name] stderr" "$_ST_ERR" ""
+  [ -f "$_ST_BOX/trip/env.sh.frame" ] || st_fail "[护栏 $name] 假 env.sh 没有留下 FRAME_LOG 记账"
+  st_check_file "[护栏 $name] FRAME_LOG 记账" "$_ST_BOX/trip/env.sh.frame" "$want_frame"
+}
+
+# 播放器参数对照（B12）：append_frame_log_arg 只在 FRAME_LOG=1 时往 PLAYER_ARGS 末尾追加 -dnfframelog，否则一个字都不加
+#   st_frame_arg_case <名称> <FRAME_LOG 的值> <期望的 PLAYER_ARGS，空格连接>（在子 shell 里跑，不污染本进程；起始参数固定为 x y）
+st_frame_arg_case() {
+  local name="$1" flag="$2" want_args="$3" got
+  got="$( PLAYER_ARGS=(x y); FRAME_LOG="$flag"; append_frame_log_arg; printf '%s' "${PLAYER_ARGS[*]}" )"
+  _ST_GUARD_CASES=$((_ST_GUARD_CASES + 1))
+  echo "[selftest] 护栏 $name"
+  if [ "$got" != "$want_args" ]; then
+    st_fail "[护栏 $name] PLAYER_ARGS 与期望不一致" "期望: [$want_args]" "实际: [$got]"
+  fi
 }
 
 # ---- 失败路径负对照 ----
@@ -697,6 +740,22 @@ PY
     append "..Exception: dotted"
   st_ok "P18 DNF_ONLINEX 开头（前缀后没有空格）的 event=fail 行不算 DNF_ONLINE 行，放行" "DNF_E2E_CHECK ok stages=9 retries=1 elapsedMs=8420" 60000 1 1 \
     append "DNF_ONLINEX stage=login event=fail reason=stray"
+  st_ok "P19 日志里夹带逐帧日志行（DNF_FRAME，B12）放行：既不是失败也不是阶段日志" "DNF_E2E_CHECK ok stages=9 retries=1 elapsedMs=8420" 60000 1 1 \
+    after "stage=login event=enter" "DNF_FRAME dir=in cls=0 id=1 len=385 env=ok t=37" \
+    after "stage=town event=enter" "DNF_FRAME dir=out cls=1 id=15 len=13 env=ok t=3116" \
+    append "DNF_FRAME dir=in cls=0 id=24 len=31 env=ok t=3655"
+  st_ok "P20 逐帧日志的上限摘要行（DNF_FRAME summary）放行" "DNF_E2E_CHECK ok stages=9 retries=1 elapsedMs=8420" 60000 1 1 \
+    append "DNF_FRAME summary written=20000 suppressed=3"
+  st_ok "P21 DNF_FRAME 行整行忽略：即使带着失败字样（event=fail、result=fail）也不算失败" "DNF_E2E_CHECK ok stages=9 retries=1 elapsedMs=8420" 60000 1 1 \
+    append "DNF_FRAME dir=in cls=0 id=1 len=15 env=ok t=1 event=fail" \
+    append "DNF_FRAME dir=in cls=0 id=1 len=15 env=ok t=1 result=fail x"
+  st_ok "P22 DNF_FRAME 行整行忽略：即使带着异常字样（Foo.BarException:）也不算未处理异常" "DNF_E2E_CHECK ok stages=9 retries=1 elapsedMs=8420" 60000 1 1 \
+    append "DNF_FRAME dir=in cls=0 id=1 len=15 env=ok t=1 Foo.BarException: x"
+  st_bad "P23 对照：DNF_FRAME 之外的失败行照样判失败（DNF_FRAME 夹在中间不影响）" "日志出现失败事件 (1 条): DNF_ONLINE stage=channel event=fail reason=network" 60000 1 1 \
+    after "stage=channel event=ok reason=connected" "DNF_ONLINE stage=channel event=fail reason=network" \
+    append "DNF_FRAME dir=in cls=0 id=1 len=15 env=ok t=1"
+  st_bad "P24 对照：DNF_FRAMEX 开头（前缀后没有空格）的行不算 DNF_FRAME 行，带异常字样照样判失败" "日志包含未处理异常或失败标记" 60000 1 1 \
+    append "DNF_FRAMEX dir=in cls=0 id=1 len=15 env=ok t=1 Foo.BarException: x"
 
   # ---- 负对照：异常与失败标记（原因行恒为同一句）----
   local m_exc="日志包含未处理异常或失败标记"
@@ -832,6 +891,11 @@ PY
     st_fail "[用法文本] --help 应退出 0、stderr 为空、stdout 标题行逐字不变且不止一行" \
       "退出码: ${_ST_RC}" "stdout 首行: [$(head -n 1 "$_ST_OUT")]" "stderr: [$(cat "$_ST_ERR")]"
   fi
+  # 用法文本里要有逐帧日志开关（B12）：--frame-log 一行，且写明给播放器带 -dnfframelog、校验器忽略 DNF_FRAME 行
+  case "$_ST_USAGE" in
+    *"  --frame-log "*"-dnfframelog"*"DNF_FRAME"*"日志校验器忽略它们。"*) ;;
+    *) st_fail "[用法文本] --help 里没有 --frame-log 一行（要写明 -dnfframelog、DNF_FRAME 与校验器忽略它们）" ;;
+  esac
 
   # ---- --mincleartime 的每个边界各自一条（预注册文件合格）----
   st_guard_case "G01 秒数 59 拒绝" mincl --live --check-guards --prereg "$pre_ok" --mincleartime 59
@@ -915,6 +979,11 @@ PY
   st_guard_case "Q31 --help 打印用法并退出 0" help --help
   st_guard_case "Q32 --help 写在合格参数之后：照样是帮助，不走护栏" help "${q[@]}" --help
 
+  # 逐帧日志开关（B12）：--frame-log 不带值，放在哪里都不是未知参数，也不吞前后的词
+  st_guard_case "Q40 --frame-log 写在合格 --live 参数之后：放行（不是未知参数）" ok "${q[@]}" --frame-log
+  st_guard_case "Q41 --frame-log 写两遍：放行" ok "${q[@]}" --frame-log --frame-log
+  st_guard_case "Q42 --frame-log 夹在带值选项之间、--damage 之后：放行（不吞词）" ok "${q[@]}" --rooms 2 --frame-log --monsters 3 --damage --frame-log
+
   # 解析结果落到正确的变量：--dry 走到假 env.sh，它把各变量原样记下来；每个选项用互不相同的合成值，串错变量就对不上
   st_parse_case "V01 不带任何选项：全是缺省值" \
     "SETTLE_SPEC=retry,town CHAR_SLOT=0 DUNGEON_ID= DUNGEON_MODE=0 MAX_SECONDS=120 NET_ROOT_LIVE= FAKE_ROOMS=1 FAKE_MONSTERS=2 EXTRA_NO_DAMAGE=1" --dry
@@ -943,6 +1012,35 @@ PY
   st_parse_case "V12 值里的空格与汉字原样保留（不拆词、不裁边）" \
     "SETTLE_SPEC=retry, town CHAR_SLOT=0 DUNGEON_ID= DUNGEON_MODE=0 MAX_SECONDS=120 NET_ROOT_LIVE=/synthetic/带 空格 目录 FAKE_ROOMS=1 FAKE_MONSTERS=2 EXTRA_NO_DAMAGE=1" \
     --dry --settle "retry, town" --netroot "/synthetic/带 空格 目录"
+
+  # ---- 逐帧日志开关（B12）：FRAME_LOG 缺省 0；--frame-log 把它置 1，别的变量一个不动 ----
+  st_frame_case "V13 不带 --frame-log：FRAME_LOG 缺省为 0（默认关）" "FRAME_LOG=0" --dry
+  st_frame_case "V14 --frame-log 把 FRAME_LOG 置 1" "FRAME_LOG=1" --dry --frame-log
+  st_frame_case "V15 --frame-log 写在别的选项之间也是 1" "FRAME_LOG=1" --dry --rooms 3 --frame-log --monsters 4
+  st_parse_case "V16 --frame-log 夹在带值选项之间：前后的值各归各的变量、不吞词" \
+    "SETTLE_SPEC=retry,town CHAR_SLOT=0 DUNGEON_ID= DUNGEON_MODE=0 MAX_SECONDS=120 NET_ROOT_LIVE= FAKE_ROOMS=3 FAKE_MONSTERS=4 EXTRA_NO_DAMAGE=1" \
+    --dry --rooms 3 --frame-log --monsters 4
+  st_frame_case "V17 --live 合格时 --frame-log 同样解析为 1（--dry 与 --live 都可用）" "FRAME_LOG=1" --live --prereg "$pre_ok" --mincleartime 60 --frame-log
+
+  # ---- 播放器参数（B12）：只在 FRAME_LOG=1 时追加 -dnfframelog，追加在已有参数之后，且恰一个 ----
+  st_frame_arg_case "A01 FRAME_LOG=0：不追加" "0" "x y"
+  st_frame_arg_case "A02 FRAME_LOG=1：追加 -dnfframelog" "1" "x y -dnfframelog"
+  st_frame_arg_case "A03 FRAME_LOG 为空串：不追加" "" "x y"
+  st_frame_arg_case "A04 FRAME_LOG=2（只认 1）：不追加" "2" "x y"
+  # 调用点：脚本里恰有一处，在 PLAYER_ARGS 初始化之后、--dry/--live 分支之前（两种模式共用，不强开）
+  local fl_call fl_init fl_mode
+  fl_call="$(grep -n '^append_frame_log_arg$' "$SELF_PATH" | cut -d: -f1 | tr '\n' ' ')"
+  fl_init="$(grep -n '^PLAYER_ARGS=($' "$SELF_PATH" | cut -d: -f1 | tr '\n' ' ')"
+  fl_mode="$(grep -n '^if \[ "\$MODE" = "dry" \]; then$' "$SELF_PATH" | cut -d: -f1 | tr '\n' ' ')"
+  _ST_GUARD_CASES=$((_ST_GUARD_CASES + 1))
+  echo "[selftest] 护栏 A05 append_frame_log_arg 恰有一处调用，在 PLAYER_ARGS 初始化之后、--dry/--live 分支之前"
+  if [ -z "$fl_call" ] || [ -z "$fl_init" ] || [ -z "$fl_mode" ] \
+    || [ "$(printf '%s' "$fl_call" | wc -w | tr -d ' ')" != "1" ] \
+    || [ "$(printf '%s' "$fl_init" | wc -w | tr -d ' ')" != "1" ] \
+    || [ "$(printf '%s' "$fl_mode" | wc -w | tr -d ' ')" != "1" ] \
+    || [ "${fl_init// /}" -ge "${fl_call// /}" ] || [ "${fl_call// /}" -ge "${fl_mode// /}" ]; then
+    st_fail "[护栏 A05] append_frame_log_arg 的调用点不对" "调用行: [$fl_call] PLAYER_ARGS 初始化行: [$fl_init] dry 分支行: [$fl_mode]"
+  fi
 
   # ---- 沙箱放行对照：不带 --check-guards 时，护栏照样挡；放行后确实进入下一步（沙箱里的假 env.sh，退出 97）----
   st_box_case "H01 --live 合格（不带 --check-guards）放行后进入下一步，MODE 与秒数原样带过去" 97 "" "MODE=live MIN_CLEAR_SECONDS=60" \
@@ -1072,6 +1170,7 @@ fi
 if [ "$EXTRA_NO_DAMAGE" = "1" ]; then
   PLAYER_ARGS+=(-dnfnodamage)
 fi
+append_frame_log_arg
 
 if [ "$MODE" = "dry" ]; then
   dotnet build "$REPO_ROOT/src/Dnf.NetFake/Dnf.NetFake.csproj" -c Release -nologo -v q -p:NuGetAudit=false >/dev/null

@@ -10,8 +10,8 @@ namespace Dnf.Client.Tests;
 
 /// <summary>
 /// r22-giveup-signal 的宿主层核对:真服放弃之后推来的是 0/9、0/24、0/3、0/36、0/2(没有 0/23),战斗层现在把它判成"放弃回城成功"
-/// (<c>GaveUp</c>,但没见过 0/23,所以用户区快照为 null)。宿主这一侧要做的事本来就合理:返回区域的判定拿不到 0/23 就是 unknown,
-/// 照样按"放弃回城"走完(计一次放弃、不是失败、离场原因 GaveUp),并且没有超时提示;这里只加测试,不动宿主。
+/// (<c>GaveUp</c>,但没见过 0/23,所以用户区快照为 null)。宿主这一侧要做的事本来就合理:照样按"放弃回城"走完(计一次放弃、不是失败、离场原因 GaveUp),
+/// 并且没有超时提示;返回区域的判定原先拿不到 0/23 就是 unknown,S-3 D3 之后改用 0/24 头部的村/区核对(0/24 也读不下来才是 unknown)。
 /// 凑不成判据的窗口(缺 0/24 或缺 0/2)仍然是老样子:等满放弃超时、离场原因 Timeout;
 /// 但 S-1 之后不再本地假装回城(原先是回城镇并亮超时提示),改为未确认收场:关连接、回登录页(日志 confirmed=false belief=in)。
 /// 既有的超时用例改写后放在 <see cref="OnlineDungeonFlowGapCombatTests"/> 里。
@@ -95,19 +95,21 @@ public sealed class OnlineDungeonFlowGapGiveUpSignalTests
     }
 
     [Theory]
-    // 图册版:返回位置 (1,1) 映射成线上 village/area = 1/1,没有 0/23 就没有可比的区域:unknown
-    [InlineData(true, 1, 1, false)]
-    [InlineData(true, 1, 1, true)]
-    // 无图册版:直接比城镇号/区域号;同样没有 0/23 就是 unknown
-    [InlineData(false, 1, 1, false)]
-    [InlineData(false, 0, 0, true)]
-    [InlineData(false, 255, 255, false)]
-    public void Giving_up_on_the_real_server_window_without_0_23_returns_to_town_with_an_unknown_area_and_no_timeout_notice(
-        bool useAtlas, int town, int area, bool unparseable24)
+    // S-3 D3 之前:没有 0/23 就没有可比的区域,一律 unknown;现在没有 0/23 时改用 0/24 头部的村/区(这里恒为 3/7)核对,读不下来才是 unknown
+    // 图册版:返回位置 (1,1) 映射成线上 village/area = 1/1;3/7 对不上:mismatch
+    [InlineData(true, 1, 1, false, "mismatch")]
+    // 0/24 读不下来:两种信号都没有,仍是 unknown
+    [InlineData(true, 1, 1, true, "unknown")]
+    // 无图册版:直接比城镇号/区域号;(1,1)、(255,255) 都与 3/7 对不上:mismatch
+    [InlineData(false, 1, 1, false, "mismatch")]
+    [InlineData(false, 0, 0, true, "unknown")]
+    [InlineData(false, 255, 255, false, "mismatch")]
+    public void Giving_up_on_the_real_server_window_without_0_23_returns_to_town_classifying_the_area_by_the_0_24_header_and_no_timeout_notice(
+        bool useAtlas, int town, int area, bool unparseable24, string expectedAreaTag)
     {
         // 保护:战斗层判回城成功(GaveUp,UserArea 为 null)时,宿主按"放弃回城"收尾:
-        // 离场原因 GaveUp、返回区域 unknown(没有 0/23 可比,不论返回位置配成什么)、计一次放弃(不是失败)、不亮超时提示、只放权一次。
-        // 0/24 读不读得下来不影响:判据只看"见到过"。
+        // 离场原因 GaveUp、返回区域按 0/24 头部的村/区核对(S-3 D3;读不下来才是 unknown)、计一次放弃(不是失败)、不亮超时提示、只放权一次。
+        // 0/24 读不读得下来不影响回城判据:判据只看"见到过"。
         byte[] payload24 = unparseable24 ? UnparseableAreaUsers() : ParseableAreaUsers();
         using var rig = new Rig(o =>
         {
@@ -127,7 +129,7 @@ public sealed class OnlineDungeonFlowGapGiveUpSignalTests
         string[] expected = EnteredLogs().Concat(new[]
         {
             P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1 confirmed=true belief=in",
-            P + "event=return area=unknown",
+            P + "event=return area=" + expectedAreaTag,
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
         Assert.Equal(GameStage.Town, rig.Flow.Stage);

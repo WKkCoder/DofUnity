@@ -159,7 +159,8 @@ namespace Dnf.Client
     /// <item>最后一间没有出口:清图与结算沿用单房间的老路;清图通知一到(阶段离开 <see cref="OnlineCombatPhase.Fighting"/>)出口就不再用。</item>
     /// <item>走不下去时放弃这一局(<see cref="HostedRoomRun.Abort"/>,流程回城镇,与进副本失败同一条路),每种都有明确的原因(<see cref="HostedAbort"/>)与一行日志:
     /// 换房被拒到额度、等不到新房间或装载握手(联网层 10 秒超时,或这里的 <see cref="OnlineMultiRoomSetup.MoveWaitLimitMs"/> 兜底)、联网战斗中途收场(断线、整段超时)、新房间的格子或迷宫对不上、
-    /// 造不出新房间或没有出口物件、新房间的怪造不全。绝不在对不上的时候发"不安全"的换房命令:目标格只来自候选迷宫一致的规划,不一致就不进多房间。</item>
+    /// 后面的房间规划不出出口又不是最后一间(<see cref="HostedAbort.NoExit"/>)、造不出新房间或没有出口物件、新房间的怪造不全。
+    /// 绝不在对不上的时候发"不安全"的换房命令:目标格只来自候选迷宫一致的规划,不一致就不进多房间。</item>
     /// </list>
     /// 起始房间对不上、规划不出下一步、或这个副本本来就只有一间(规划结论是"最后一间")时不进多房间,走与以前一字不变的单房间路径。
     /// </para>
@@ -533,7 +534,76 @@ namespace Dnf.Client
             return false;
         }
 
-        /// <summary>起始房间对本地迷宫、规划出口;对得上而且规划出了一步才返回 true(<paramref name="step"/> 是那一步),其余情形写一行 <c>fallback=single</c> 的日志、返回 false。</summary>
+        /// <summary>"这个副本按设计只有一间房"的那一行日志的正文(不含前缀;S-3 D5):不带 <c>fallback</c> 字样,免得被当成故障。</summary>
+        internal const string SingleRoomText = "align status=SingleRoom";
+
+        /// <summary>
+        /// 起始房间两项校准事实的一行日志(S-3 C(a)(b);纯函数):
+        /// <c>DNF_NET stage=room calib start cellInMaze=&lt;true|false|-&gt; mapInPool=&lt;true|false|-&gt; mazes=&lt;n&gt; rooms=&lt;n&gt;</c>。
+        /// <c>cellInMaze</c>:服务端报的起始格落在候选迷宫内(对位结局 <see cref="HostedMazeStatus.Aligned"/> 或 <see cref="HostedMazeStatus.MapMismatch"/> → true,
+        /// <see cref="HostedMazeStatus.CellMismatch"/> → false;<see cref="HostedMazeStatus.NoMaze"/>——没有候选迷宫、或没有做对位——写 <c>-</c>);
+        /// <c>mapInPool</c>:起始地图通知里的地图号登记在本副本的地图池里(<see cref="DungeonRoomPool.ById"/> 找得到;通知没有地图号写 <c>-</c>);
+        /// <c>mazes</c>:候选迷宫个数;<c>rooms</c>:地图池里的房间个数。只含布尔与计数,没有地图号、格坐标或任何载荷内容。
+        /// </summary>
+        internal static string StartCalibrationLine(HostedMazeStatus alignment, bool? mapInPool, int mazes, int rooms)
+        {
+            string cell = alignment == HostedMazeStatus.NoMaze ? "-" : alignment == HostedMazeStatus.CellMismatch ? "false" : "true";
+            string pool = mapInPool.HasValue ? (mapInPool.Value ? "true" : "false") : "-";
+            return LogPrefix + " calib start cellInMaze=" + cell + " mapInPool=" + pool + " mazes=" + N(mazes) + " rooms=" + N(rooms);
+        }
+
+        /// <summary>
+        /// 起始房间对位的结局算不算"这个副本按设计只有一间房"(S-3 D5;纯函数)。判据:<paramref name="candidates"/> 里所有非空的候选迷宫(至少一个)都是 1×1 的单格迷宫,
+        /// 服务端报的起始格就是那一格 (0, 0),并且结局是下面两种之一——
+        /// <list type="bullet">
+        /// <item>这一格被迷宫判成空格(<paramref name="status"/> 为 <see cref="HostedMazeStatus.CellMismatch"/>;出口码是"空格"的活动本、村庄袭击);</item>
+        /// <item>对上了(<see cref="HostedMazeStatus.Aligned"/>)而规划是"最后一间"(<see cref="HostedMazeNext.Last"/>,塔类)或"走不通"(<see cref="HostedMazeNext.Unreachable"/>,没有首领格的进阶祭坛)。</item>
+        /// </list>
+        /// 离线数据核对(T-L §2.3)里这 195 个单格副本每次都会写 <c>fallback=single</c>,容易被误读成故障;它们改写 <see cref="SingleRoomText"/>。
+        /// 其余退回仍写 <c>fallback=single</c>:起始房不在起点、没有候选迷宫、地图出口码对不上(<see cref="HostedMazeStatus.MapMismatch"/>)、
+        /// 多格迷宫对不上或规划不出下一步、服务端的起始格不在单格迷宫里、候选意见不一(<see cref="HostedMazeNext.Ambiguous"/>),
+        /// 以及起始房造不出、造房抛异常、没有出口物件(后三种发生在对位之后,不经过这里)。
+        /// </summary>
+        /// <param name="candidates">候选迷宫(宿主给的原始清单,不是对位筛过的;null 与其中的 null 项当作没有)。</param>
+        /// <param name="plan">对上之后的规划结论;没有对上(没有规划)传 null。</param>
+        internal static bool IsSingleRoomByDesign(IReadOnlyList<DungeonMaze> candidates, int cellX, int cellY, HostedMazeStatus status, HostedMazeNext? plan)
+        {
+            if (candidates == null || cellX != 0 || cellY != 0)
+            {
+                return false;
+            }
+            int count = 0;
+            foreach (DungeonMaze maze in candidates)
+            {
+                if (maze == null)
+                {
+                    continue;
+                }
+                if (maze.Cols != 1 || maze.Rows != 1)
+                {
+                    return false;
+                }
+                count++;
+            }
+            if (count == 0)
+            {
+                return false;
+            }
+            switch (status)
+            {
+                case HostedMazeStatus.CellMismatch:
+                    return true;
+                case HostedMazeStatus.Aligned:
+                    return plan == HostedMazeNext.Last || plan == HostedMazeNext.Unreachable;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// 起始房间对本地迷宫、规划出口;对得上而且规划出了一步才返回 true(<paramref name="step"/> 是那一步),其余情形返回 false:
+        /// 单格迷宫的副本(<see cref="IsSingleRoomByDesign"/>)写 <see cref="SingleRoomText"/> 一行,别的退回写一行 <c>fallback=single</c> 的日志。
+        /// </summary>
         private bool TryAlign(OnlineDungeonCombat machine, OnlineMultiRoomSetup multi, out HostedMazeStep step)
         {
             step = default;
@@ -550,14 +620,18 @@ namespace Dnf.Client
             Alignment = status;
             if (status != HostedMazeStatus.Aligned)
             {
-                Write(multi, "align status=" + status + " mazes=" + N(aligned.Count) + " fallback=single");
+                Write(multi, IsSingleRoomByDesign(multi.Mazes, cellX, cellY, status, null)
+                    ? SingleRoomText
+                    : "align status=" + status + " mazes=" + N(aligned.Count) + " fallback=single");
                 return false;
             }
             var visited = new HashSet<(int X, int Y)> { (cellX, cellY) };
             step = HostedRoomMazePlan.Plan(aligned, cellX, cellY, visited, BossMap(multi, mapId));
             if (!step.IsStep)
             {
-                Write(multi, "align status=Aligned mazes=" + N(aligned.Count) + " plan=" + step.Kind + " fallback=single");
+                Write(multi, IsSingleRoomByDesign(multi.Mazes, cellX, cellY, status, step.Kind)
+                    ? SingleRoomText
+                    : "align status=Aligned mazes=" + N(aligned.Count) + " plan=" + step.Kind + " fallback=single");
                 return false;
             }
             _mazes = aligned;
@@ -716,8 +790,25 @@ namespace Dnf.Client
         }
 
         /// <summary>
-        /// 状态机进了新房间:核对格坐标(必须就是请求的目标格)、迷宫(仍有候选解释得了这一格)、新房间(能造、有出口物件、怪与新表一一对上),都过了才
-        /// <see cref="HostedRoomRun.EnterRoom"/>;任何一项过不了就放弃这一局(原因与日志都明写)。
+        /// 后面的房间"没有出口、又不是最后一间"(S-3 D4;纯函数):规划既不是往下走一步,也不是"最后一间"(<see cref="HostedMazeNext.Last"/>),
+        /// 而且这间房的地图不是首领图(<paramref name="bossMap"/>)——也就是规划结论是走不通(<see cref="HostedMazeNext.Unreachable"/>)
+        /// 或候选迷宫各说各的(<see cref="HostedMazeNext.Ambiguous"/>)。这样的房间以前照"没有出口"建下去、不放弃,主角杀光之后无处可去,整局悄悄卡到总超时;
+        /// 现在由 <see cref="Enter"/> 明确放弃(<see cref="HostedAbort.NoExit"/>)。首领房间、往下走一步与"最后一间"都不算。
+        /// </summary>
+        internal static bool IsDeadEnd(HostedMazeStep next, bool bossMap)
+        {
+            return !bossMap && !next.IsStep && next.Kind != HostedMazeNext.Last;
+        }
+
+        /// <summary>"后面的房间没有出口"那一行日志的正文(<c>enter status=NoExit plan=&lt;Unreachable|Ambiguous&gt; room=&lt;n&gt;</c>,不含前缀;S-3 D4):只有规划结论的名字与房间序号。</summary>
+        internal static string NoExitText(HostedMazeNext plan, int room)
+        {
+            return "enter status=NoExit plan=" + plan + " room=" + N(room);
+        }
+
+        /// <summary>
+        /// 状态机进了新房间:核对格坐标(必须就是请求的目标格)、迷宫(仍有候选解释得了这一格)、规划(往下有出口,或这间就是最后一间)、
+        /// 新房间(能造、有出口物件、怪与新表一一对上),都过了才 <see cref="HostedRoomRun.EnterRoom"/>;任何一项过不了就放弃这一局(原因与日志都明写)。
         /// </summary>
         private void Enter(HostedRoomRun run, OnlineDungeonCombat machine, int room)
         {
@@ -742,7 +833,14 @@ namespace Dnf.Client
                 return;
             }
             _visited.Add((cellX, cellY));
-            HostedMazeStep next = HostedRoomMazePlan.Plan(aligned, cellX, cellY, _visited, BossMap(_multi, mapId));
+            bool bossMap = BossMap(_multi, mapId);
+            HostedMazeStep next = HostedRoomMazePlan.Plan(aligned, cellX, cellY, _visited, bossMap);
+            if (IsDeadEnd(next, bossMap))
+            {
+                Write(NoExitText(next.Kind, room));
+                Abort(run, HostedAbort.NoExit);
+                return;
+            }
             GateSide entryGate = ExitBits.Opposite(_step.Side);
             GateSide? exit = next.IsStep ? next.Side : (GateSide?)null;
             int expected = table.Count;
