@@ -455,6 +455,36 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(1, GiveUpCommands(rig));
     }
 
+    [Fact]
+    public void A_fight_that_ends_by_itself_leaves_as_an_auto_abort_and_waits_only_the_short_window()
+    {
+        // 保护:战斗在房间还在跑的时候自己收了场(这里是整局超时到点,结局 Timeout),本端决定离开,来源是自动中止(不是玩家放弃):
+        // 战斗跑器已经收场,1/45 由补起的只离开跑器发,等回城串的窗口取短窗口,不取玩家放弃的放弃上限。
+        // 窗口只有等到点才看得出来,所以读控制器此刻算出的离开计划(LeavePlan 观察口):放弃上限 7 秒、短窗口 3 秒,来源或窗口取错都会红
+        // (与上面那条同一个观察法,那条覆盖的是房间中止的触发点,这条覆盖战斗自己收场的触发点)。
+        using var rig = new Rig(o =>
+        {
+            o.CombatOptions = FightOptions(giveUpTimeoutMs: 7000);
+            o.CombatOptions.OverallTimeout = TimeSpan.FromMilliseconds(150);
+            o.LeaveShortWindow = TimeSpan.FromMilliseconds(3000);
+        });
+        ServeRoomDungeon(rig);
+        EnterDungeon(rig);
+
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.GivingUp);
+        DungeonLeavePlan plan = rig.Ctrl.LeavePlan;
+        Assert.Equal(DungeonLeaveOrigin.AutoAbort, plan.Origin);
+        Assert.Equal(DungeonLeaveAction.SendAndAwait, plan.Action);
+        Assert.Equal(TimeSpan.FromMilliseconds(3000), plan.Window);
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1 confirmed=true belief=in", rig.Logs());
+        Assert.Contains(P + "event=fail reason=Timeout step=Combat", rig.Logs());
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
     // ---------- 合并与只发一次 ----------
 
     [Fact]
