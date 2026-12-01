@@ -50,6 +50,8 @@ public sealed class OnlineReturnAreaClassifyTests
     [InlineData(-1, -1, 1, 2, 1, 1, true, "mismatch")]
     [InlineData(-1, -1, 2, 2, 1, 1, true, "mismatch")]
     [InlineData(-1, -1, 3, 7, 1, 1, false, "mismatch")]
+    [InlineData(-1, -1, 2, 1, 1, 1, false, "mismatch")]    // 无图册:村不同、区相同——要村与区都对上才算对上(不是"区对上就行")
+    [InlineData(-1, -1, 1, 2, 1, 1, false, "mismatch")]    // 无图册:村相同、区不同(不是"村对上就行")
     // ④ 两种信号都没有:unknown
     [InlineData(-1, -1, -1, -1, 1, 1, true, "unknown")]
     [InlineData(-1, -1, -1, -1, 1, 1, false, "unknown")]
@@ -186,6 +188,54 @@ public sealed class OnlineReturnAreaClassifyTests
         string line = GiveUpAndReadReturnLine(GiveUpString(unreadable));
 
         Assert.Equal(ReturnPrefix + "unknown", line);
+    }
+
+    /// <summary>
+    /// 控制器造战斗跑器时把战斗选项克隆一份,校准开关(S-3 C)跟着克隆过去:开着,放弃回城的网络日志里有回城串校准行(五个包都见到、按次序);
+    /// 关着(缺省)一行 calib 也没有。毫秒是真秒表读数,不断言具体值,只断言行的形状。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_flow_hands_the_calibration_switch_to_the_combat_it_runs(bool calibration)
+    {
+        var net = new List<string>();
+        using var rig = new Rig(o =>
+        {
+            o.ReturnPlace = new TownPlace(1, 1);
+            o.Atlas = AtlasWith(1, 1, 2);
+            o.CombatOptions = GiveUpOptions();
+            o.CombatOptions.CalibrationLog = calibration;
+            o.NetLog = line =>
+            {
+                lock (net)
+                {
+                    net.Add(line);
+                }
+            };
+        });
+        ServeRoomDungeon(rig, 2, _ => GiveUpString(AreaUsersBytes(1, 1)));
+        rig.Start();
+        rig.ConfirmSelected();
+        rig.PumpUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.InDungeon);
+
+        rig.Ctrl.RequestGiveUpDungeon();
+        rig.PumpUntil(() => rig.Flow.Stage == GameStage.Town && rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        string[] calib;
+        lock (net)
+        {
+            calib = net.Where(l => l.StartsWith("DNF_NET stage=combat calib ", StringComparison.Ordinal)).ToArray();
+        }
+        if (calibration)
+        {
+            string line = Assert.Single(calib, l => l.StartsWith("DNF_NET stage=combat calib return ", StringComparison.Ordinal));
+            Assert.Matches(@"^DNF_NET stage=combat calib return seen=5 complete=true inorder=true order=9>24>3>36>2 ms9=[0-9]+ ms24=[0-9]+ ms3=[0-9]+ ms36=[0-9]+ ms2=[0-9]+$", line);
+        }
+        else
+        {
+            Assert.Empty(calib);
+        }
     }
 
     [Theory]

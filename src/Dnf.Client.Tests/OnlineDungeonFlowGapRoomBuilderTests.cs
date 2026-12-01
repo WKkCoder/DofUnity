@@ -189,9 +189,10 @@ public sealed class OnlineDungeonFlowGapRoomBuilderTests
     /// <summary>
     /// 与上一个用例同一套合成环境(地图池只有一张编号 1 的 <c>glue/a.map</c>,默认迷宫 2 × 1、起点 (0,0)),起始地图通知报 (<paramref name="cellX"/>, <paramref name="cellY"/>) 与 <paramref name="mapId"/>;
     /// <paramref name="calibration"/> 为 null 时不传校准参数(走缺省),否则按给的值传。返回建房日志与结局。
+    /// <paramref name="noMapId"/> 为真时起始地图通知换成地图类型 0 的(没有地图号,也没有怪),<paramref name="mapId"/> 此时不用。
     /// </summary>
     private static async Task<(List<string> Lines, OnlineDungeonRoomBuildResult Result)> BuildWithStart(
-        GlueAssets glue, string dungeonPath, int cellX, int cellY, int mapId, bool? calibration)
+        GlueAssets glue, string dungeonPath, int cellX, int cellY, int mapId, bool? calibration, bool noMapId = false)
     {
         var plans = new[]
         {
@@ -201,7 +202,7 @@ public sealed class OnlineDungeonFlowGapRoomBuilderTests
         var server = new FakeMultiRoomServer(plans) { MazeWidth = 2 };
         var session = new CombatFakeSession { Respond = (cls, id, payload) => server.Handle(cls, id, payload) };
         var runner = new OnlineDungeonCombatRunner(session, null, CombatKit.Options(overallSeconds: 60));
-        StartMapNotice map = RoomKit.Map(plans[0].Ids, plans[0].CellX, plans[0].CellY, mapId);
+        StartMapNotice map = noMapId ? MapWithoutMapId(cellX, cellY) : RoomKit.Map(plans[0].Ids, plans[0].CellX, plans[0].CellY, mapId);
         using var cancel = new CancellationTokenSource();
         Task<OnlineDungeonCombatResult> background = Task.Run(() => runner.RunAsync(map, _ => { }, cancel.Token));
         try
@@ -219,6 +220,28 @@ public sealed class OnlineDungeonFlowGapRoomBuilderTests
             cancel.Cancel();
             await background;
         }
+    }
+
+    // 地图类型 0 的起始地图通知:没有地图体,所以没有地图号(MapId 为 null),也没有怪、物品;载荷 16 字节(固定 12 + 包尾 4)
+    private static StartMapNotice MapWithoutMapId(int cellX, int cellY)
+    {
+        byte[] payload = new NoticePayloadBuilder().U8(cellX).U8(cellY).U8(0).I32(90001).U8(1).U8(2).U8(0).U8(0).U8(0).Raw(new byte[4]).ToArray();
+        Assert.True(StartMapParser.TryParse(payload, out StartMapNotice notice));
+        Assert.Null(notice.MapId);
+        return notice;
+    }
+
+    [Fact]
+    public async Task Calibration_start_line_writes_a_dash_for_the_pool_fact_when_the_start_notice_has_no_map_id()
+    {
+        // 钉住建房接线(不只是格式化函数):起始地图通知没有地图号 → mapInPool 写 "-",不是 false("没有号可查"与"号不在池里"是两回事)。
+        // 地图类型 0 的通知没有怪:造房在"没有怪"(NoMonsters)处就收场,根本没做对位,所以格这一项也是 "-";
+        // 候选迷宫(默认迷宫 1 个)与地图池(1 张)照常数。整个建房日志只有这一行。
+        using var glue = new GlueAssets();
+        (List<string> lines, OnlineDungeonRoomBuildResult result) = await BuildWithStart(glue, GlueDungeonPath, 0, 0, 0, true, noMapId: true);
+
+        Assert.Equal(new[] { Host + "calib start cellInMaze=- mapInPool=- mazes=1 rooms=1" }, lines);
+        Assert.Equal(OnlineRoomStatus.NoMonsters, result.Status);
     }
 
     [Fact]

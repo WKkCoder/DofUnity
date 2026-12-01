@@ -207,6 +207,24 @@ public class HostedRoomMazePlanTests
         Assert.Equal(HostedMazeNext.Step, HostedRoomMazePlan.Plan(mazes, 0, 0, Seen((0, 0)), false).Kind);
     }
 
+    /// <summary>
+    /// 地图已知是首领房间时根本不看迷宫:候选各说各话(平时是 Ambiguous)、没有首领格(平时是 Unreachable)也一律是 Last。
+    /// 所以"后面的房间没有出口又不是最后一间"的放弃判据(S-3 D4 的 <c>IsDeadEnd</c>)对首领图本来就不会成立,它再带不带"是首领图"这一项结论都一样。
+    /// </summary>
+    [Fact]
+    public void Plan_is_Last_on_a_boss_map_even_when_the_candidate_mazes_disagree_or_have_no_boss_cell()
+    {
+        DungeonMaze rightFirst = Grid32();
+        DungeonMaze downward = Maze(3, 2, new[] { R | D, R | L, L | D, U | R, R | L, U | L }, new[] { (0, 0) }, new[] { (0, 1) });
+        DungeonMaze noBoss = Maze(3, 1, new[] { R, R | L, L }, new[] { (0, 0) }, new (int, int)[0]);
+
+        Assert.Equal(HostedMazeNext.Ambiguous, HostedRoomMazePlan.Plan(new[] { rightFirst, downward }, 0, 0, Seen((0, 0)), false).Kind);
+        Assert.Equal(HostedMazeNext.Last, HostedRoomMazePlan.Plan(new[] { rightFirst, downward }, 0, 0, Seen((0, 0)), true).Kind);
+        Assert.Equal(HostedMazeNext.Unreachable, HostedRoomMazePlan.Plan(One(noBoss), 0, 0, Seen((0, 0)), false).Kind);
+        Assert.Equal(HostedMazeNext.Last, HostedRoomMazePlan.Plan(One(noBoss), 0, 0, Seen((0, 0)), true).Kind);
+        Assert.Equal(HostedMazeNext.Last, HostedRoomMazePlan.Plan(new[] { noBoss, rightFirst }, 0, 0, Seen((0, 0)), true).Kind);
+    }
+
     [Fact]
     public void Plan_keeps_going_to_another_boss_candidate_until_none_is_left()
     {

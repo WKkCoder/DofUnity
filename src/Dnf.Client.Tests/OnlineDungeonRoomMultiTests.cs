@@ -1237,4 +1237,16 @@ public class OnlineDungeonRoomMultiTests
 
         AssertSingleRoom(rig, "Aligned", "align status=Aligned mazes=2 plan=Ambiguous fallback=single", 0);
     }
+
+    [Fact]
+    public async Task Two_one_cell_candidates_that_disagree_on_the_plan_are_not_single_room_by_design()
+    {
+        // 候选全是 1×1、起始格就是 (0,0)、对位 Aligned,但一个说"最后一间"(首领格就是这一格)、一个说"走不通"(没有首领格):
+        // 规划结论各说各的(Ambiguous)——不能因为"都是单格"就说"设计上只有一间房",这一行照旧写 fallback=single
+        DungeonMaze bossHere = Maze(1, 1, new[] { R }, new[] { (0, 0) }, new[] { (0, 0) });
+        DungeonMaze noBoss = Maze(1, 1, new[] { R }, new[] { (0, 0) }, Array.Empty<(int, int)>());
+        using Rig rig = await Rig.Start(OneRoom(), new[] { bossHere, noBoss });
+
+        AssertSingleRoom(rig, "Aligned", "align status=Aligned mazes=2 plan=Ambiguous fallback=single", 0);
+    }
 }
