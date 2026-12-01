@@ -358,6 +358,36 @@ public sealed class JobCombatLookPlaceholderTests
         Assert.Equal((133, 60, 2.5f, 1.5f), Equipment(s));
     }
 
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void After_the_look_has_failed_the_old_path_changes_the_outfit_weapon_before_it_computes_the_panel(int job)
+    {
+        // 外观链失败之后的每一次换装:ApplyJobLookEquipment 一看外观链已不活动就返回 false,老路接手,老路的顺序是先换外观里的武器、重取常量,最后才算面板。
+        // 入口若不看"是否已失败",已失败的外观链 Sync 是空操作、第二道检查照样返回 false,平常看不出区别;区别只在算面板出错时:面板会在换武器之前先被算一遍。
+        // 所以让装备栏的附加来源在这次换装里第一次被问到时抛异常:异常照旧外传,但老路已经把枪换上、常量重取了。
+        // (生产路径的进度带战斗用武器筛子,老路不会给基础外观换枪;这里造一个不带筛子的进度,枪才换得上、看得出先后,做法同 JobCombatLookCombatTests 里同类的测试。)
+        using GunnerLookWorld w = World(job);
+        GunnerShapedFixture fx = w.Fx;
+        HeroProgress progress = w.NewHero(productionFilter: false);
+        RoomCombatSession s = w.CreateSession(progress, true, 360);
+        Assert.True(s.JobLookActive);
+
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.AuroraCorrupt));          // 会让外观链出错的灵气:外观链在这一次换装里失败
+        s.SyncProgress();
+        Assert.False(s.JobLookActive);
+        Assert.False(HeroLook.SameEquipPath(fx.GunA.EquPath, HeroLook.WeaponPathOf(s.Hero.Outfit)));   // 前提:主角手上还没有这把枪
+        Assert.Equal((0, -1f), (s.WeaponStunMs, s.WeaponDelayRate));                                  // 前提:常量是空手的值
+
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.GunA));
+        progress.Worn.Overlay = new FlakyOverlay(1);
+        InvalidOperationException e = Assert.Throws<InvalidOperationException>(() => s.SyncProgress());
+        Assert.Equal("injected overlay failure", e.Message);
+        Assert.False(s.JobLookActive);
+        Assert.True(HeroLook.SameEquipPath(fx.GunA.EquPath, HeroLook.WeaponPathOf(s.Hero.Outfit)));   // 老路先换上了枪……
+        Assert.Equal((GunnerShapedFixture.GunStunMs, GunnerShapedFixture.GunDelayRate), (s.WeaponStunMs, s.WeaponDelayRate));   // ……重取了常量,面板那一步才出错
+    }
+
     // ------------------------------------------------------------------ (g) 没有外观链的会话:与整合前逐项相同
 
     [Theory]
