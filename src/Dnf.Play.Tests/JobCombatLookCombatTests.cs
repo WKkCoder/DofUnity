@@ -328,6 +328,27 @@ public sealed class JobCombatLookCombatTests
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_change_that_does_not_move_the_weapon_does_not_read_the_weapon_tables_again(int job)
+    {
+        // 武器没换(外观里的武器路径与上次取常量时相同)就不重取:装备栏里戴上一枚戒指,外观链重新同步,但手上还是同一把枪,常量保持。
+        // 把角色脚本里这把枪那一项(下标 1)的命中停顿悄悄改掉(手动改表,生产里表只读),若重取了就会看到新值。
+        using var w = new GunnerLookWorld(job);
+        GunnerShapedFixture fx = w.Fx;
+        HeroProgress progress = w.NewHeroWearing(fx.GunA);
+        RoomCombatSession s = w.CreateSession(progress, false, 360);
+        Assert.Equal((GunnerShapedFixture.GunStunMs, GunnerShapedFixture.GunDelayRate), (s.WeaponStunMs, s.WeaponDelayRate));
+
+        s.Character.WeaponHitInfos[1] = new WeaponHitInfo("[blow]", false, GunnerShapedFixture.GunStunMs + 55, 0.25f);
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.GunA, fx.RingA));      // 戴上戒指:装备栏变了,枪没动
+        s.SyncProgress();
+
+        Assert.True(HeroLook.SameEquipPath(fx.GunA.EquPath, HeroLook.WeaponPathOf(s.Hero.Outfit)));
+        Assert.Equal((GunnerShapedFixture.GunStunMs, GunnerShapedFixture.GunDelayRate), (s.WeaponStunMs, s.WeaponDelayRate));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
     public void A_look_that_fails_on_a_change_hands_that_same_change_to_the_old_path_in_the_same_call(int job)
     {
         // 外观链出错的那一次换装由老路接着办(ApplyJobLookEquipment 返回 false):老路按装备栏里穿着的武器给基础外观换枪、重取常量。
