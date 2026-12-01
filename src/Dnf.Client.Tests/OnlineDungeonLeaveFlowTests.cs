@@ -652,6 +652,36 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(0, rig.Disconnects);
     }
 
+    [Fact]
+    public void A_leave_result_does_not_follow_the_controller_into_the_next_run_whose_combat_gives_up_on_its_own()
+    {
+        // 保护:放弃回城收场读的是"这一局"的战斗结果。第一局 1/15 石沉大海(信念 Maybe):控制器补发 1/45,短窗口里也没等到回城串,
+        // 只离开的跑器以 Timeout 收场——控制器手里留下了这一局的"离开结果",它必须随这一局清掉。
+        // 第二局进了副本,宿主绕过控制器直接叫战斗跑器放弃(服务端这回回了回城串),战斗以 GaveUp 收场而控制器还停在副本里:
+        // 这条路上没有"放弃中"那一步给离开结果赋值,收场读到的只能是这一局自己的战斗结果——"离开"行原因 GaveUp,不亮"超时"提示。
+        // 离开结果没清掉的话,第二局会读到第一局的 Timeout,写成 reason=Timeout、还亮出"超时"提示。
+        using var rig = new Rig(o => o.CombatOptions = FightOptions());
+        rig.Port.SetResponder((_, _, _) => Array.Empty<CombatKit.ServerFrame>());   // 第一局:服务端一声不吭
+        rig.Start();
+        rig.ConfirmSelected();
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+        Assert.Contains(P + "event=leave reason=Timeout reported=0 dropped=0 rooms=0 confirmed=false belief=maybe", rig.Logs());
+        Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);
+
+        ServeRoomDungeon(rig);   // 第二局:正常进图,1/45 回标准回城串
+        EnterDungeon(rig);
+        Assert.Equal(OnlineDungeonFlowPhase.InDungeon, rig.Ctrl.Phase);
+        Assert.True(rig.LastContext.CombatRunner.PostGiveUp());
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Contains(P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1", rig.Logs());
+        Assert.Equal(1, rig.Logs().Count(l => l.Contains("rooms=1", StringComparison.Ordinal) && l.Contains("event=leave", StringComparison.Ordinal)));
+        Assert.Null(rig.Ctrl.ActiveNotice);
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+        Assert.Equal(1, rig.Flow.GiveUps);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
     // ---------- 合并与只发一次 ----------
 
     [Fact]
