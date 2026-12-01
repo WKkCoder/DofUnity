@@ -75,6 +75,13 @@ internal sealed class LeavePathRigOptions
 
     /// <summary>结算菜单倒计时(毫秒);null = 用控制器的缺省(50 秒)。</summary>
     public long? MenuCountdownMs { get; set; }
+
+    /// <summary>
+    /// 统一离开过程里"自动中止与结算回退发出 1/45 之后等回城判据"的短窗口(毫秒;客户端缺省 5 秒)。
+    /// 缺省 1500:确认路径里回城串几毫秒就到、等到就结束,窗口取大只是给慢机器留余量;
+    /// 要走"等不到"的测试(信念 Maybe 的超时、回城串被扣住)自己调小。
+    /// </summary>
+    public int LeaveShortWindowMs { get; set; } = 1500;
 }
 
 /// <summary>
@@ -123,6 +130,9 @@ internal sealed class LeavePathRig : IDisposable
     public OnlineDungeonFlowController DungeonController { get; private set; }
 
     public OnlineSettlementController SettlementController { get; private set; }
+
+    /// <summary>选择屏用的副本权限表:1/16 被服务端拒绝过的副本会在这里被标成"本局内不可进入"(选择屏灰显),测试要再点一次进图时先清掉标记。</summary>
+    public OnlineDungeonPermissionTable PermissionTable { get; private set; }
 
     /// <summary>开着严格模式的剧本;<paramref name="configure"/> 里再调整假服旋钮(静默、拒绝、房间表)。</summary>
     public static FakeChannelScenario StrictScenario(Action<FakeChannelScenario> configure = null)
@@ -201,11 +211,25 @@ internal sealed class LeavePathRig : IDisposable
     }
 
     /// <summary>
-    /// 照 TownDemo 的"系统菜单 → 退出游戏"收尾:先 <see cref="OnlineDungeonFlowController.PrepareForQuit"/>(中止在跑的联网异步任务),
-    /// 再 <see cref="OnlineTownController.QuitGameAsync"/>(外壳关闭到频道的连接,带 800 毫秒取消、最多等 900 毫秒,出错吞掉)。
+    /// 照 TownDemo 的"系统菜单 → 退出游戏"收尾(<c>TownDemo.OnlineQuit</c> 同一条调用链):先让 <see cref="OnlineQuitDriver"/> 接管
+    /// (T-I2 协调器按阶段发放弃 1/45 或选"返回城镇" 1/75,连接已断就一步完成;城镇里不需要收尾),
+    /// 每帧推进各控制器直到收尾走完;然后 <see cref="OnlineDungeonFlowController.PrepareForQuit"/>(中止在跑的联网异步任务)
+    /// 与 <see cref="OnlineTownController.QuitGameAsync"/>(外壳关闭到频道的连接,带 800 毫秒取消、最多等 900 毫秒,出错吞掉)。
     /// </summary>
     public void QuitLikeTheHost()
     {
+        if (DungeonController != null)
+        {
+            var driver = new OnlineQuitDriver(
+                () => OnlineQuitSnapshot.From(DungeonController, SettlementController),
+                step => OnlineQuitCoordinator.Execute(step, DungeonController, SettlementController),
+                () => _clock.ElapsedMilliseconds,
+                AddLog);
+            if (driver.TryBegin(OnlineQuitDriver.SourceMenu, 0))
+            {
+                PumpUntil(() => driver.Pump(), "退出收尾(放弃或选返回城镇)走完");
+            }
+        }
         DungeonController?.PrepareForQuit();
         if (TownController == null)
         {
@@ -267,6 +291,15 @@ internal sealed class LeavePathRig : IDisposable
         lock (_logLock)
         {
             return Logs.Any(l => l.StartsWith(prefix, StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>第一条以 <paramref name="prefix"/> 开头的日志行;没有就是 null。</summary>
+    public string LogLineWithPrefix(string prefix)
+    {
+        lock (_logLock)
+        {
+            return Logs.FirstOrDefault(l => l.StartsWith(prefix, StringComparison.Ordinal));
         }
     }
 
@@ -373,9 +406,9 @@ internal sealed class LeavePathRig : IDisposable
         OnlineItemSyncData initialItems = TownController.BuildInitialItemSyncData();
         Progress = HeroProgress.CreateForOnlineHero(Fixture.Assets, TownController.Profile, initialItems);
 
-        var permTable = new OnlineDungeonPermissionTable();
+        PermissionTable = new OnlineDungeonPermissionTable();
         OnlineDungeonSelectPolicy policy = OnlineDungeonSelectPolicy.Create(
-            permTable,
+            PermissionTable,
             hasLocalData: _ => true,
             hasUltimate: _ => true);
 
@@ -385,6 +418,7 @@ internal sealed class LeavePathRig : IDisposable
             SettlementTimeout = TimeSpan.FromMilliseconds(Options.SettlementTimeoutMs),
             GiveUpTimeout = TimeSpan.FromMilliseconds(Options.GiveUpTimeoutMs),
             RoomHandshakeTimeout = TimeSpan.FromMilliseconds(Options.RoomHandshakeTimeoutMs),
+            StopOnServerReturn = true,   // 与 TownDemo 一致:战斗里本端没发 1/45 就看到完整回城串 = 服务端先踢回城镇
         };
         if (Options.OverallTimeoutMs.HasValue)
         {
@@ -405,6 +439,8 @@ internal sealed class LeavePathRig : IDisposable
                 Log = AddLog,
                 NetLog = AddLog,
                 OnDisconnected = () => Shell.Flow.NotifyDisconnected(),
+                OnLeaveUnconfirmed = () => Shell.Flow.NotifyDisconnected(ShellDisconnectCause.LeaveUnconfirmed),
+                LeaveShortWindow = TimeSpan.FromMilliseconds(Options.LeaveShortWindowMs),
                 LoadingNoticeTimeout = Options.LoadingNoticeTimeoutMs.HasValue ? TimeSpan.FromMilliseconds(Options.LoadingNoticeTimeoutMs.Value) : (TimeSpan?)null,
                 DungeonInfoTimeout = Options.DungeonInfoTimeoutMs.HasValue ? TimeSpan.FromMilliseconds(Options.DungeonInfoTimeoutMs.Value) : (TimeSpan?)null,
                 StartMapTimeout = Options.StartMapTimeoutMs.HasValue ? TimeSpan.FromMilliseconds(Options.StartMapTimeoutMs.Value) : (TimeSpan?)null,
@@ -427,6 +463,9 @@ internal sealed class LeavePathRig : IDisposable
             ApplyReturnTarget = target => returnWorld.ArmReturn(target),
             Log = AddLog,
             OnDisconnected = () => Shell.Flow.NotifyDisconnected(),
+            UnifiedLeaveFallback = true,
+            OnLeaveUnconfirmed = () => Shell.Flow.NotifyDisconnected(ShellDisconnectCause.LeaveUnconfirmed),
+            LeaveShortWindowMs = Options.LeaveShortWindowMs,
             AdvanceReplyTimeoutMs = Options.AdvanceReplyTimeoutMs,
             EplpReplyTimeoutMs = Options.EplpReplyTimeoutMs,
             ReturnWaitTimeoutMs = Options.ReturnWaitTimeoutMs,

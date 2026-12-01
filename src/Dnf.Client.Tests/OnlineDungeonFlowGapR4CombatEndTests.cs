@@ -81,7 +81,7 @@ public sealed class OnlineDungeonFlowGapR4CombatEndTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=Disconnected reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=Disconnected reported=0 dropped=0 rooms=1 confirmed=na belief=in",
             P + "event=fail reason=Disconnected step=Session",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
@@ -108,7 +108,7 @@ public sealed class OnlineDungeonFlowGapR4CombatEndTests
         bool failSends = false;
         using var rig = new Rig4(o => o.CombatOptions = GiveUpOptions(5000));
         rig.Port.SendStatus = _ => failSends ? FrameStatus.NoCipher : FrameStatus.Ok;
-        ServeRoomDungeon(rig);
+        ServeRoomDungeon(rig, onGiveUp: SilentGiveUp);   // S-1:场景台默认会回回城串;这里要的是"放弃发出后服务端还没回、连接就出问题"
         EnterDungeon(rig);
 
         if (phase == EndPhase.GivingUp)
@@ -143,7 +143,7 @@ public sealed class OnlineDungeonFlowGapR4CombatEndTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=Disconnected reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=Disconnected reported=0 dropped=0 rooms=1 confirmed=na belief=in",
             P + "event=fail reason=Disconnected step=Session",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
@@ -160,6 +160,7 @@ public sealed class OnlineDungeonFlowGapR4CombatEndTests
     {
         // 保护:宿主把房间中止(这里是换房被拒够次数)时,控制器停战、放权,离场与失败日志写的是中止原因本身(MoveRefused),
         // 不是占位的 None 或战斗的结局;流程记一次失败回城(原因 "online abort MoveRefused"),城镇上亮一条 Aborted 提示。
+        // S-1:房间中止是本端决定离开,先让战斗跑器发 1/45 并等到回城串才放权落点(日志 confirmed=true belief=in)。
         using var rig = new Rig4();
         ServeRoomDungeon(rig);
         EnterDungeon(rig);
@@ -170,7 +171,7 @@ public sealed class OnlineDungeonFlowGapR4CombatEndTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=MoveRefused reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=MoveRefused reported=0 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=fail reason=MoveRefused step=Combat",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
@@ -204,6 +205,8 @@ public sealed class OnlineDungeonFlowGapR4CombatEndTests
         {
             P + "event=room status=NotReady multi=off spawned=0 expected=0 rooms=1",
             P + "event=fail reason=RoomBuildFailed step=NotReady",
+            // S-1:进图已成功(服务端把玩家放进了副本),房间没造好是本端决定离开:发 1/45、等到回城串才回选择屏;进过的房间数为 0
+            P + "event=leave reason=RoomBuildFailed reported=0 dropped=0 rooms=0 confirmed=true belief=in",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());
         Assert.Equal(GameStage.DungeonSelect, rig.Flow.Stage);

@@ -58,7 +58,7 @@ public sealed class OnlineDungeonFlowGapR4OptionsTests
 
         string[] expected = EnteredLogs().Concat(new[]
         {
-            P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1",
+            P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1 confirmed=true belief=in",
             P + "event=fail reason=Timeout step=Combat",
         }).ToArray();
         Assert.Equal(expected, rig.Logs());

@@ -107,9 +107,12 @@ public sealed class OnlineQuitIntegrationTests
     [Fact]
     public void Quit_in_the_dungeon_ends_when_the_unanswered_giveup_times_out_inside_the_controller()
     {
-        // 服务端不回放弃:控制器自己等满放弃超时后回城,协调器随之完成(不是总上限超时)
+        // 服务端不回放弃:控制器自己等满放弃超时后收尾,协调器随之完成(不是总上限超时)。
+        // S-1 改写:原先是"等满超时后本地回城镇";现在放弃发出而回城串没等到、服务端很可能仍把玩家放在副本里(信念 In),
+        // 控制器走"离开未确认"收尾:不在本地落城镇、不记放弃回城,通知宿主关连接(场景台里没配 OnLeaveUnconfirmed,按约定退回 OnDisconnected 回调)。
+        // 退出本来就要关连接,协调器照常以 Returned 完成。
         using Rig rig = NewRig(giveUpTimeoutMs: 80);
-        ServeRoomDungeon(rig);
+        ServeRoomDungeon(rig, onGiveUp: SilentGiveUp);
         EnterDungeon(rig);
         var quit = new OnlineQuitCoordinator();
         Assert.Equal(OnlineQuitStep.GiveUp, quit.Request(rig.Ctrl, null, rig.NowMs));
@@ -118,7 +121,9 @@ public sealed class OnlineQuitIntegrationTests
 
         Assert.Equal(OnlineQuitStep.Done, steps[steps.Count - 1]);
         Assert.Equal(OnlineQuitReason.Returned, quit.Reason);
-        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+        Assert.Equal(GameStage.Dungeon, rig.Flow.Stage);   // 没有本地假装回城
+        Assert.Equal(0, rig.Flow.GiveUps);
+        Assert.Equal(1, rig.Disconnects);
         Assert.Equal(1, GiveUpCommands(rig));
     }
 
@@ -127,7 +132,7 @@ public sealed class OnlineQuitIntegrationTests
     {
         // 控制器自己的放弃超时很长,协调器的总上限先到:不再等,放弃只发过一次
         using Rig rig = NewRig(giveUpTimeoutMs: 60000);
-        ServeRoomDungeon(rig);
+        ServeRoomDungeon(rig, onGiveUp: SilentGiveUp);   // 服务端不回放弃(场景台默认会回回城串,这里要"一直没回")
         EnterDungeon(rig);
         var quit = new OnlineQuitCoordinator(400);
         Assert.Equal(OnlineQuitStep.GiveUp, quit.Request(rig.Ctrl, null, rig.NowMs));
@@ -230,8 +235,11 @@ public sealed class OnlineQuitIntegrationTests
     }
 
     [Fact]
-    public void Quit_during_an_enter_handshake_that_fails_ends_without_any_giveup()
+    public void Quit_during_an_enter_handshake_that_fails_ends_with_one_leave_from_the_controller_and_none_from_the_coordinator()
     {
+        // S-1 改写(原名 ..._ends_without_any_giveup):进图握手超时(1/15 发出而 0/27 没来)时,服务端有没有受理不知道(信念 Maybe),
+        // 控制器自己收尾:发一次 1/45 把可能已受理的进图撤回,短窗口内没等到回城串就当"服务端本来就不在副本里",照常结束。
+        // 退出协调器自己仍一条放弃都不出(GiveUpIssued 为假):那一条 1/45 是控制器发的,不是协调器发的。
         using Rig rig = NewRig();
         rig.Port.SetResponder((cls, id, payload) => Array.Empty<CombatKit.ServerFrame>());   // 什么都不回:装载通知等不到,握手超时
         rig.Start();
@@ -247,7 +255,7 @@ public sealed class OnlineQuitIntegrationTests
         Assert.Equal(OnlineQuitReason.Returned, quit.Reason);
         Assert.Equal(OnlineDungeonFlowPhase.Idle, rig.Ctrl.Phase);
         Assert.False(quit.GiveUpIssued);
-        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.Equal(1, GiveUpCommands(rig));   // 控制器发的那一条,只一次
     }
 
     // ---------- 断线、空闲 ----------

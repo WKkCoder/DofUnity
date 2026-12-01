@@ -175,6 +175,7 @@ namespace Dnf.Play
         private int _disconnectFlag;          // 0 没有断线通知;1 掉线(原因不明);2 被服务端踢下线(2 压过 1)
         private const int DisconnectLost = 1;
         private const int DisconnectKicked = 2;
+        private int _leaveUnconfirmedFlag;    // 0 没有;1 本端离开副本没得到服务端确认(单独一个标志:既有断线标志的数值被测试按字面量断言,不挪)
         private long _now;
         private long _retryUntilMs = -1;
         private bool _shutdown;
@@ -405,11 +406,18 @@ namespace Dnf.Play
         }
 
         /// <summary>
-        /// 连接断开的通知,带原因:被服务端踢下线(<see cref="ShellDisconnectCause.Kicked"/>)时登录页提示"账号在别处登录",掉线提示"与服务器的连接已断开"。
-        /// 可以在任何线程上调,只置标志,处理在 <see cref="Poll"/> 里;同一帧里两种原因都来过,以"被踢"为准(不分先后)。
+        /// 连接断开的通知,带原因:被服务端踢下线(<see cref="ShellDisconnectCause.Kicked"/>)时登录页提示"账号在别处登录",掉线提示"与服务器的连接已断开";
+        /// 本端离开副本没得到服务端确认(<see cref="ShellDisconnectCause.LeaveUnconfirmed"/>)时提示"服务端未确认离开副本,请重新登录"。
+        /// 可以在任何线程上调,只置标志,处理在 <see cref="Poll"/> 里;同一帧里几种原因都来过,以"被踢"为先、"离开未确认"次之、掉线最后(不分先后到达)。
+        /// 已经在登录页时,离开未确认的通知不改提示(连接早已断开,服务端按断线收尾,没有什么要补的)。
         /// </summary>
         public void NotifyDisconnected(ShellDisconnectCause cause)
         {
+            if (cause == ShellDisconnectCause.LeaveUnconfirmed)
+            {
+                Volatile.Write(ref _leaveUnconfirmedFlag, 1);
+                return;
+            }
             int value = cause == ShellDisconnectCause.Kicked ? DisconnectKicked : DisconnectLost;
             int seen = Volatile.Read(ref _disconnectFlag);
             while (seen < value)
@@ -463,9 +471,13 @@ namespace Dnf.Play
             }
             _now = nowMs;
             int disconnect = Interlocked.Exchange(ref _disconnectFlag, 0);
-            if (disconnect != 0 && Stage != OnlineShellStage.Login)
+            bool leaveUnconfirmed = Interlocked.Exchange(ref _leaveUnconfirmedFlag, 0) != 0;
+            if ((disconnect != 0 || leaveUnconfirmed) && Stage != OnlineShellStage.Login)
             {
-                GoToLogin(new OnlineNotice(disconnect == DisconnectKicked ? OnlineNoticeKind.Kicked : OnlineNoticeKind.Disconnected), "disconnected");
+                OnlineNoticeKind kind = disconnect == DisconnectKicked
+                    ? OnlineNoticeKind.Kicked
+                    : (leaveUnconfirmed ? OnlineNoticeKind.LeaveUnconfirmed : OnlineNoticeKind.Disconnected);
+                GoToLogin(new OnlineNotice(kind), "disconnected");
             }
             else if (disconnect == DisconnectKicked)
             {

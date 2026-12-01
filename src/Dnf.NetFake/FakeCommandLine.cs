@@ -4,10 +4,17 @@ namespace Dnf.NetFake;
 
 /// <summary>
 /// <c>dnf-netfake</c> 命令行的解析结果(从 <c>Program</c> 里拆出来,好单测选项与环境变量的解析)。
-/// 解析规则与拆出之前一致;新增的只有 <c>--strict</c>、<c>--load-timeout-seconds</c>、<c>--keepalive-seconds</c> 与环境变量 <c>DNF_NETFAKE_STRICT=1</c>。
+/// 解析规则与拆出之前一致;新增的只有 <c>--strict</c>、<c>--load-timeout-seconds</c>、<c>--keepalive-seconds</c>、环境变量 <c>DNF_NETFAKE_STRICT=1</c>,
+/// 以及严格模式的两个故障旋钮 <c>--eplp-reject-code</c>、<c>--withhold-return-string</c>(没开严格模式时被接受但不生效,与两个时长选项一致)。
 /// </summary>
 public sealed class FakeCommandLine
 {
+    /// <summary>
+    /// <c>-h</c>/<c>--help</c> 与参数不合法时打印的用法行(<c>Program</c> 原样输出;抽成常量好让测试钉住两个故障旋钮写进了用法)。
+    /// </summary>
+    public const string UsageText =
+        "用法: dnf-netfake [--ready-file <路径>] [--write-dev-root <目录>] [--fault none|auth_fail|select_refused|mid_disconnect|settle_incomplete|malformed_reply] [--return-signal area|noti2] [--rooms 1..8] [--monsters 1..16] [--dungeon-id <u16>] [--channel-name <名>] [--strict] [--load-timeout-seconds <1..86400>] [--keepalive-seconds <1..86400>] [--eplp-reject-code <1..255>] [--withhold-return-string]  (严格模式也可用环境变量 DNF_NETFAKE_STRICT=1 打开;--eplp-reject-code 让结算菜单命令 1/75 被拒、回 3 字节失败应答 [0, 码, 命令],--withhold-return-string 让回城命令(1/45、执行类 1/75)被受理但不推回城通知;这两个只在严格模式生效)";
+
     /// <summary>就绪文件路径(写入三个端口,供脚本读;不进日志)。</summary>
     public string ReadyFile { get; private set; }
 
@@ -34,6 +41,12 @@ public sealed class FakeCommandLine
 
     /// <summary>严格模式的保活间隔(秒,1 到 86400,缺省 300)。</summary>
     public int KeepaliveSeconds { get; private set; } = 300;
+
+    /// <summary>严格模式的 1/75 专用拒绝码(<c>--eplp-reject-code</c>,1 到 255;没给为 null = 不拒绝)。</summary>
+    public byte? EplpRejectCode { get; private set; }
+
+    /// <summary>严格模式的"扣住回城串"旋钮(<c>--withhold-return-string</c>)。</summary>
+    public bool WithholdReturnString { get; private set; }
 
     /// <summary>是 <c>-h</c> 或 <c>--help</c>。</summary>
     public bool Help { get; private set; }
@@ -122,6 +135,16 @@ public sealed class FakeCommandLine
                         i++;
                         break;
                     }
+                case "--eplp-reject-code":
+                    {
+                        if (next == null || !int.TryParse(next, NumberStyles.None, CultureInfo.InvariantCulture, out int code) || code < 1 || code > 255) return false;
+                        cl.EplpRejectCode = (byte)code;
+                        i++;
+                        break;
+                    }
+                case "--withhold-return-string":
+                    cl.WithholdReturnString = true;
+                    break;
                 case "-h":
                 case "--help":
                     cl.Help = true;
@@ -134,6 +157,17 @@ public sealed class FakeCommandLine
 
         result = cl;
         return true;
+    }
+
+    /// <summary>
+    /// 严格模式的启动行(<c>Program</c> 先于就绪行打印):装载超时与保活间隔之后,<b>只有给了的故障旋钮</b>才追加
+    /// <c> eplp_reject_code=&lt;码&gt;</c> 与 <c> withhold_return_string=on</c>——两个旋钮都没给时,这一行与加旋钮之前字节一致。
+    /// </summary>
+    public string StrictStartLine()
+    {
+        string knobs = (EplpRejectCode.HasValue ? " eplp_reject_code=" + EplpRejectCode.Value : string.Empty)
+            + (WithholdReturnString ? " withhold_return_string=on" : string.Empty);
+        return "DNF_NETFAKE strict on load_timeout_s=" + LoadTimeoutSeconds + " keepalive_s=" + KeepaliveSeconds + knobs;
     }
 
     /// <summary>
@@ -153,6 +187,8 @@ public sealed class FakeCommandLine
             scenario.Strict.Enabled = true;
             scenario.Strict.LoadTimeout = TimeSpan.FromSeconds(LoadTimeoutSeconds);
             scenario.Strict.KeepaliveInterval = TimeSpan.FromSeconds(KeepaliveSeconds);
+            scenario.Strict.EplpRejectCode = EplpRejectCode;
+            scenario.Strict.WithholdReturnString = WithholdReturnString;
         }
         if (!scenario.Permissions.Exists(p => p.DungeonId == DungeonId))
         {

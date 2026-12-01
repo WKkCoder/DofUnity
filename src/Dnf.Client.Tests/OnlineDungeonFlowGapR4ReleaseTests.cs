@@ -138,14 +138,14 @@ public sealed class OnlineDungeonFlowGapR4ReleaseTests
                 // 放弃回城:离场与区域两行日志照写(在判放权结果之前),但不记"放弃回城",仍停在副本里
                 Assert.Equal(GameStage.Dungeon, rig.Flow.Stage);
                 Assert.Equal(0, rig.Flow.GiveUps);
-                Assert.Contains(P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1", logs);
+                Assert.Contains(P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1 confirmed=true belief=in", logs);
                 Assert.Contains(P + "event=return area=unknown", logs);
                 break;
             case ExitKind.CombatTimeout:
                 Assert.Equal(GameStage.Dungeon, rig.Flow.Stage);
                 Assert.Equal(0, rig.Flow.Failures);
                 Assert.DoesNotContain("online abort Timeout", reasons);
-                Assert.Contains(P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1", logs);
+                Assert.Contains(P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1 confirmed=true belief=in", logs);
                 Assert.Contains(P + "event=fail reason=Timeout step=Combat", logs);
                 break;
             default:
@@ -162,7 +162,7 @@ public sealed class OnlineDungeonFlowGapR4ReleaseTests
         // 保护:EnterExclusiveCount 在"进入独占收包"真的完成之后加一、LeaveExclusiveCount 在"离开"真的完成之后加一;
         // 两局(都在建房失败后正常放权,回选择屏再来一次)后恰好是 2 与 2,中途不会多记也不会漏记。
         using var rig = new Rig();
-        rig.Port.SetResponder((cls, id, payload) => EntryReply(cls, id) ?? Array.Empty<CombatKit.ServerFrame>());   // 入口成功;默认建房工厂返回 NoRoom
+        rig.Port.SetResponder((cls, id, payload) => EntryOrLeaveReply(cls, id));   // 入口成功,1/45 回回城串;默认建房工厂返回 NoRoom(S-1:建房失败时本端先发 1/45 撤出副本)
         Assert.Equal(0, rig.Ctrl.EnterExclusiveCount);
         Assert.Equal(0, rig.Ctrl.LeaveExclusiveCount);
 

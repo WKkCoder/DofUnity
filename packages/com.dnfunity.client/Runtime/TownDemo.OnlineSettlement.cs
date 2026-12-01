@@ -47,6 +47,9 @@ namespace Dnf.Client
                 ApplyReturnTarget = target => _onlineSettlementTownWorld?.ArmReturn(target),
                 Log = line => Debug.Log(line),
                 OnDisconnected = () => _shell?.Flow?.NotifyDisconnected(),
+                // S-1:结算里 1/75 没回应、发不出去或被拒之后,走统一离开过程(发 1/45、等回城判据、等到才落点);等不到就关连接回登录页并提示
+                UnifiedLeaveFallback = true,
+                OnLeaveUnconfirmed = () => _shell?.Flow?.NotifyDisconnected(ShellDisconnectCause.LeaveUnconfirmed),
             };
             _onlineSettlement = new OnlineSettlementController(_flow, options);
             _onlineSettlement.Attach(_onlineDungeon);

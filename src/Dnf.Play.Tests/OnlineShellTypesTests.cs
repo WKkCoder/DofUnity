@@ -66,6 +66,7 @@ public class OnlineShellTypesTests
     [InlineData(OnlineNoticeKind.Cancelled, "cancelled")]
     [InlineData(OnlineNoticeKind.Unexpected, "unexpected")]
     [InlineData(OnlineNoticeKind.Kicked, "kicked")]
+    [InlineData(OnlineNoticeKind.LeaveUnconfirmed, "leave_unconfirmed")]
     public void The_notice_codes_are_the_documented_ones(OnlineNoticeKind kind, string code)
     {
         Assert.Equal(code, OnlineNotices.Code(kind));
