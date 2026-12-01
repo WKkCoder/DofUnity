@@ -15,7 +15,31 @@ public sealed class FakeCharacterDef
     public byte GrowTypeByte { get; set; } = 0;
     public byte Level { get; set; } = 15;
     public byte Status { get; set; } = 0;
+
+    /// <summary>
+    /// 夹具:身上穿的东西(槽号 + 物品号,号码只被编进帧,假服不查任何目录)。
+    /// 空 = 没穿:角色列表里装备数为 0、也不发进城后"自己的视图"(与加夹具之前字节一致)。写出时一律按槽号升序,与给的先后无关。
+    /// </summary>
+    public List<FakeEquipEntry> Equips { get; } = new();
+
+    /// <summary>
+    /// 夹具:PvE 技能树(槽号 + 技能号 + 等级)。空 = 进城后根本不发技能包 0/19(宿主看到的是"没收到");
+    /// 非空时 0/19 另带一棵固定的 PvP 干扰树(见 <c>FakeFixtureWire</c>)。写出时一律按槽号升序。
+    /// </summary>
+    public List<FakeSkillEntry> Skills { get; } = new();
+
+    /// <summary>夹具:PvE 剩余技能点(只在 <see cref="Skills"/> 非空时写进 0/19)。</summary>
+    public ushort PveRemainSp { get; set; }
 }
+
+/// <summary>夹具里的一件穿着:宿主的装备槽号(时装 0..9、武器 10、其余装备 11..21)与物品号(非 0)。</summary>
+public readonly record struct FakeEquipEntry(byte Slot, uint ItemId);
+
+/// <summary>
+/// 夹具里的一条 PvE 技能:槽号(0..5 主行、198..203 扩展行、6..197 只进已学、204 及以上只被计数)、技能号(非 0,0 在线上表示该槽空)、
+/// 等级(0 占着格子但不算已学)。
+/// </summary>
+public readonly record struct FakeSkillEntry(byte Slot, byte SkillId, byte Level);
 
 /// <summary>假游戏服收到的一条客户端命令的脱敏记录。</summary>
 public sealed class FakeReceivedCommand
