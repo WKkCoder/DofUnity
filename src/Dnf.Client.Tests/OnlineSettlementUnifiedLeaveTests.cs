@@ -308,6 +308,41 @@ public sealed class OnlineSettlementUnifiedLeaveTests
         Assert.Equal(new ushort[] { 72, 73, 74, 75, 45 }, s.Sent);
     }
 
+    [Theory]
+    [InlineData(SettlementChoice.Retry, false, "eplp_timeout")]
+    [InlineData(SettlementChoice.SelectDungeon, false, "eplp_timeout")]
+    [InlineData(SettlementChoice.Retry, true, "eplp_send_failed")]
+    [InlineData(SettlementChoice.SelectDungeon, true, "eplp_send_failed")]
+    public void A_retry_or_select_dungeon_whose_1_75_gets_no_answer_or_cannot_be_sent_still_falls_back_to_the_town(
+        SettlementChoice choice, bool sendFails, string cause)
+    {
+        // 保护:统一离开的回退落点恒为城镇,与玩家点的是什么无关:再来一次/选其他副本的 1/75 没回应(EPLP 超时)或发不出去时,
+        // 回退发一条 1/45、等回城判据,待选择被改成"回城镇"——等到回城串按回城落点(选定回调只收到回城镇,不重新进图、不回选图),
+        // 离开行的原因仍是触发回退的那个。待选择没改的话,等到回城串后会按玩家原来点的选择落点。
+        using var s = new Scene(onEplp: null);
+        DirectRig rig = s.Rig;
+        if (sendFails)
+        {
+            rig.Transport.SetSendHandler((id, _) => id == 75 ? FailedSend("status") : Task.FromResult(FrameStatus.Ok));
+        }
+        Assert.True(rig.Ctrl.Choose(choice));
+        Assert.Equal(choice, rig.Ctrl.PendingChoice);
+
+        rig.PollAt(sendFails ? 1048 : 1332);   // 读到发送失败 / EPLP 超时(1032 + 300) → 统一离开,发 1/45
+        Assert.Equal(OnlineSettlementPhase.WaitingServerReturn, rig.Ctrl.Phase);
+        Assert.Equal(SettlementChoice.ReturnToTown, rig.Ctrl.PendingChoice);
+        Assert.Equal(new ushort[] { 72, 73, 74, 75, 45 }, s.Sent);
+        Assert.Empty(rig.Completed);
+
+        PushNoti2(rig.Transport);
+        rig.PollAt(sendFails ? 1064 : 1340);
+        Assert.Equal(new[] { SettlementChoice.ReturnToTown }, rig.Completed);
+        Assert.Equal(LeaveLine(cause, "true"), s.Logs[^2]);
+        Assert.Equal(TownConfirmedByNoti2, s.Logs[^1]);
+        Assert.Equal(0, s.Unconfirmed);
+        Assert.Equal(new ushort[] { 72, 73, 74, 75, 45 }, s.Sent);
+    }
+
     // ----------------------------------------------------------------------------------------------
     // return_wait_timeout:已经发出离开命令(1/75 已受理、或结算通知超时路径的 1/45),回城串等不到
     // ----------------------------------------------------------------------------------------------
