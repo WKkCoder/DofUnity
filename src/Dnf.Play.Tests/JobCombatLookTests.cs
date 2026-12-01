@@ -476,6 +476,62 @@ public sealed class JobCombatLookTests
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_data_failure_that_is_not_a_format_error_while_building_the_chain_is_also_a_failed_look_not_an_exception(int job)
+    {
+        // 造外观链要先读副本里各个动作的动画文件。数据源在这时出错、抛的又不是格式错误(这里是数据文件被关掉:读时抛 ObjectDisposedException;
+        // 真机上是读文件的 IO 错误),外观链照样不抛,返回"已失败"的对象,主角保持原来的基础外观(与"读到格式错误"一样)
+        using var w = new GunnerLookWorld(job);
+        TownHero hero = w.Fx.CreateHero();
+        AvatarOutfit before = hero.Outfit;
+        HeroProgress progress = w.NewHeroWearing(w.Fx.GunA, w.Fx.CapA);
+        w.Assets.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => DungeonMotionSet.Read(w.Assets, w.Profile.ChrPath));      // 前提:这里抛的确实不是格式错误
+
+        JobCombatLook look = JobCombatLook.TryCreate(w.Assets, progress, w.Profile, hero);
+
+        Assert.NotNull(look);
+        Assert.False(look.Active);
+        Assert.Null(look.Session);
+        Assert.Same(before, hero.Outfit);
+        Assert.Equal(Rep(job, OnlineWeaponLook.Skipped, 1, 0), look.Report);
+        Assert.Equal(Log(job, "skipped", 1, 0), look.LogLine);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_data_failure_that_is_not_a_format_error_while_syncing_also_marks_the_look_failed_and_restores_the_base_look(int job)
+    {
+        // 同步时要读服务端新给的时装脚本;数据源在这时出错、抛的又不是格式错误(数据文件被关掉:ObjectDisposedException):
+        // 外观链照样拦住、不外传,记为失败、主角退回开始前的基础外观(与"读到格式错误"一样),此后不再重试
+        using var w = new GunnerLookWorld(job);
+        GunnerShapedFixture fx = w.Fx;
+        TownHero hero = fx.CreateHero();
+        AvatarOutfit before = hero.Outfit;
+        HeroProgress progress = w.NewHeroWearing(fx.GunA, fx.CapA);
+        JobCombatLook look = JobCombatLook.TryCreate(w.Assets, progress, w.Profile, hero);
+        Assert.True(look.Active);
+        AvatarOutfit worn = hero.Outfit;
+        Assert.NotSame(before, worn);
+        w.Assets.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => w.Assets.ReadScript(fx.FaceA.EquPath));                  // 前提:这件时装的脚本这时读不了,抛的不是格式错误
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.GunA, fx.FaceA));                                    // 服务端换了一件时装(脸):要读它的脚本
+        Assert.True(look.IsStale());
+
+        bool changed = look.Sync(hero);
+
+        Assert.True(changed);
+        Assert.False(look.Active);
+        Assert.Same(before, hero.Outfit);
+        Assert.False(look.IsStale());
+        Assert.Equal(Rep(job, OnlineWeaponLook.Skipped, 1, 0), look.Report);
+        Assert.False(look.Sync(hero));
+        Assert.Same(before, hero.Outfit);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
     public void A_failure_while_reading_worn_stats_marks_the_look_failed_and_restores_the_base_look(int job)
     {
         using var w = new GunnerLookWorld(job);
@@ -518,6 +574,34 @@ public sealed class JobCombatLookTests
 
         Assert.Equal(HeroPanel.WornEquipment(w.Assets, null, progress), stats);
         Assert.False(look.Active);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void Syncing_without_a_hero_does_nothing_reconciles_nothing_and_leaves_the_look_active(int job)
+    {
+        // 没有主角:什么也不做、不抛(同城镇那条链);外观链不因此记为失败,也不把"已对账"记下来——之后给了主角照样对上服务端
+        using var w = new GunnerLookWorld(job);
+        GunnerShapedFixture fx = w.Fx;
+        TownHero hero = fx.CreateHero();
+        HeroProgress progress = w.NewHeroWearing(fx.GunA, fx.CapA);
+        JobCombatLook look = JobCombatLook.TryCreate(w.Assets, progress, w.Profile, hero);
+        Assert.True(look.Active);
+        AvatarOutfit worn = hero.Outfit;
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.GunA));                 // 服务端摘了帽子:外观链该跟着变
+        Assert.True(look.IsStale());
+
+        Assert.False(look.Sync(null));
+
+        Assert.True(look.Active);
+        Assert.True(look.IsStale());                                              // 没有对账,仍然是"变了"
+        Assert.Same(worn, hero.Outfit);
+        Assert.True(look.Sync(hero));
+        Assert.False(look.IsStale());
+        Assert.True(look.Active);
+        Assert.NotSame(worn, hero.Outfit);
+        Assert.Equal(Rep(job, OnlineWeaponLook.Shown, 0, 0), look.Report);
     }
 
     // ------------------------------------------------------------------ (g) 没有外观链的会话:什么都不变;日志行只在有外观链时有
