@@ -390,6 +390,57 @@ public sealed class OnlineSettlementUnifiedLeaveTests
         Assert.False(rig.Ctrl.IsActive);
     }
 
+    [Fact]
+    public void A_host_log_callback_that_reenters_poll_on_the_unconfirmed_leave_line_notifies_the_host_only_once()
+    {
+        // 保护:"未确认"收场写出离开行之后、结算状态还没复位之前,宿主日志回调若重入轮询,内层看到的阶段还是等回城串、同样到点,
+        // 会整套走完未确认收场并通知宿主;外层随后才算"要不要通知"——只有"已通知过"的标志能拦住第二次:未确认回调恰一次、断线回调 0 次。
+        // (没有这道标志——外层不看它,或内层收场时没记它——外层会再通知一次,未确认回调变成两次。)
+        int reentries = 0;
+        int unconfirmed = 0;
+        DirectRig rig = null;
+        rig = new DirectRig(o =>
+        {
+            o.UnifiedLeaveFallback = true;
+            o.LeaveShortWindowMs = ShortWindowMs;
+            o.OnLeaveUnconfirmed = () => unconfirmed++;
+            o.Log = line =>
+            {
+                rig.Logs.Add(line);
+                if (line == LeaveLine("eplp_timeout", "false") && reentries == 0)
+                {
+                    reentries++;
+                    rig.Ctrl.Poll(rig.NowMs, 0);   // 宿主日志回调里重入轮询(只在第一次写出"未确认的离开行"时触发一次)
+                }
+            };
+        });
+        using var owned = rig;
+        ReachMenu(rig);
+        Assert.True(rig.Ctrl.Choose(SettlementChoice.ReturnToTown));
+        rig.PollAt(1332);   // EPLP 超时 → 统一离开,发 1/45
+        Assert.Equal(0, unconfirmed);
+
+        rig.PollAt(1532);   // 1332 + 200:窗口到点 → 未确认收场(离开行的回调里重入)
+
+        Assert.Equal(1, reentries);
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Equal(
+            Seq(
+                StandardPreamble,
+                ChooseReturnByPlayer,
+                FailEplpTimeout,
+                FailReturnWaitTimeout,
+                LeaveLine("eplp_timeout", "false"),
+                FailReturnWaitTimeout,
+                LeaveLine("eplp_timeout", "false")),
+            AllLogs(rig));
+        Assert.Equal(new ushort[] { 72, 73, 74, 75, 45 }, SentIds(rig));
+        Assert.Empty(rig.Completed);
+        Assert.Empty(rig.Targets);
+        Assert.False(rig.Ctrl.IsActive);
+    }
+
     // ----------------------------------------------------------------------------------------------
     // return_wait_timeout:已经发出离开命令(1/75 已受理、或结算通知超时路径的 1/45),回城串等不到
     // ----------------------------------------------------------------------------------------------
