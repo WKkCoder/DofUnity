@@ -754,6 +754,8 @@ PY
   st_bad "P23 对照：DNF_FRAME 之外的失败行照样判失败（DNF_FRAME 夹在中间不影响）" "日志出现失败事件 (1 条): DNF_ONLINE stage=channel event=fail reason=network" 60000 1 1 \
     after "stage=channel event=ok reason=connected" "DNF_ONLINE stage=channel event=fail reason=network" \
     append "DNF_FRAME dir=in cls=0 id=1 len=15 env=ok t=1"
+  st_bad "P24 对照：DNF_FRAMEX 开头（前缀后没有空格）的行不算 DNF_FRAME 行，带异常字样照样判失败" "日志包含未处理异常或失败标记" 60000 1 1 \
+    append "DNF_FRAMEX dir=in cls=0 id=1 len=15 env=ok t=1 Foo.BarException: x"
 
   # ---- 负对照：异常与失败标记（原因行恒为同一句）----
   local m_exc="日志包含未处理异常或失败标记"
