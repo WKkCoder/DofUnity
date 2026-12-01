@@ -344,6 +344,53 @@ public sealed class OnlineSettlementUnifiedLeaveTests
     }
 
     // ----------------------------------------------------------------------------------------------
+    // 宿主日志回调重入轮询(与 OnlineSettlementGapA7ReentrantPollTests 同一类防线:"绝不重发"与"只通知一次"在重入下也成立)
+    // ----------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void A_host_log_callback_that_reenters_poll_on_the_eplp_timeout_line_cannot_make_the_fallback_send_a_second_1_45()
+    {
+        // 保护:1/75 超时的失败行写出之后、统一离开开始之前,宿主日志回调若重入轮询,内层看到的阶段还是等 EPLP 回复、同样到点,
+        // 会整套走完统一离开并发出 1/45;外层随后才调到统一离开的入口——此时只有"这次结算里 1/45 已经发过"的标志能拦住第二条:
+        // 外层按未确认收场(离开行 confirmed=false、未确认回调一次),命令只发了一条。
+        // (没有这道标志——不拦,或内层发完没置位——外层会再发一条 1/45,发送序列变成 …,45,45。)
+        int reentries = 0;
+        int unconfirmed = 0;
+        DirectRig rig = null;
+        rig = new DirectRig(o =>
+        {
+            o.UnifiedLeaveFallback = true;
+            o.LeaveShortWindowMs = ShortWindowMs;
+            o.OnLeaveUnconfirmed = () => unconfirmed++;
+            o.Log = line =>
+            {
+                rig.Logs.Add(line);
+                if (line == FailEplpTimeout && reentries == 0)
+                {
+                    reentries++;
+                    rig.Ctrl.Poll(rig.NowMs, 0);   // 宿主日志回调里重入轮询(只在第一次写出"EPLP 超时"时触发一次)
+                }
+            };
+        });
+        using var owned = rig;
+        ReachMenu(rig);
+        Assert.True(rig.Ctrl.Choose(SettlementChoice.ReturnToTown));
+
+        rig.PollAt(1332);   // 1032 + 300:EPLP 超时
+
+        Assert.Equal(1, reentries);
+        Assert.Equal(new ushort[] { 72, 73, 74, 75, 45 }, SentIds(rig));   // 1/45 只有一条
+        Assert.Equal(
+            Seq(StandardPreamble, ChooseReturnByPlayer, FailEplpTimeout, FailEplpTimeout, LeaveLine("eplp_timeout", "false")),
+            AllLogs(rig));
+        Assert.Equal(1, unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Empty(rig.Completed);
+        Assert.Empty(rig.Targets);
+        Assert.False(rig.Ctrl.IsActive);
+    }
+
+    // ----------------------------------------------------------------------------------------------
     // return_wait_timeout:已经发出离开命令(1/75 已受理、或结算通知超时路径的 1/45),回城串等不到
     // ----------------------------------------------------------------------------------------------
 
