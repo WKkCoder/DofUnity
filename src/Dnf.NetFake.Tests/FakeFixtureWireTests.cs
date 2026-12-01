@@ -403,6 +403,22 @@ public sealed class FakeFixtureWireTests
         Assert.Equal((ushort)3, none.PvpSpecialPoints);
     }
 
+    [Fact]
+    public void The_pvp_decoy_may_take_skill_id_1_when_it_is_one_of_the_last_three_free_ids()
+    {
+        // PvE 用了 2..253(252 条,槽 0..251):空号是 1、254、255 -> 干扰树 3 条,从大到小取,最后一条落在技能号 1
+        // (1 是合法技能号,0 才表示空槽;这条钉的是下限边界:搜索下限写成"大于 1"时只剩两条)
+        FakeCharacterDef def = new FakeCharacterDef();
+        for (int id = 2; id <= 253; id++)
+        {
+            def.Skills.Add(new FakeSkillEntry((byte)(id - 2), (byte)id, 1));
+        }
+        SkillInfoNotice notice = ParseSkills(FakeFixtureWire.BuildSkillInfo(def));
+
+        Assert.Equal(252, notice.Pve.Entries.Count);
+        Assert.Equal(new (int, int, int)[] { (0, 255, 7), (6, 254, 8), (198, 1, 9) }, notice.Pvp.Entries.Select(e => ((int)e.Slot, (int)e.SkillId, (int)e.Level)));
+    }
+
     [Theory]
     [InlineData(0, 1)]
     [InlineData(12, 13)]

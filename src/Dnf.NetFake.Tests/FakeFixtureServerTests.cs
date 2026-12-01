@@ -318,6 +318,49 @@ public sealed class FakeFixtureServerTests
     }
 
     [Fact]
+    public async Task The_fixture_frames_belong_to_the_first_character_even_when_the_scenario_lists_a_second_one()
+    {
+        // 命令行造的剧本只有一个角色;这里直接用场景接口再加一个,看窗口里的夹具帧认的是第一个角色(选角处理一律用第一个角色的号)
+        // 夹具在第一个角色上、第二个角色什么也没给:窗口里照样有第一个角色的 0/19 与自己的视图,角色列表两条,第二条保持默认字段
+        List<DecodedFrame> onFirst = await EntryFramesAsync(s =>
+        {
+            Kind("full").Apply(s);
+            s.Characters.Add(new FakeCharacterDef { Uid = 902, Name = "Hero902", Job = 1 });
+        }, false);
+
+        Assert.Equal(WindowFrames, onFirst.Count);
+        Assert.Equal(new[] { 4, 2, 5, 13, 19, 2, 124 }, onFirst.Skip(SelectFirst).Take(7).Select(f => (int)f.Header.PacketId));
+        Assert.True(SkillInfoParser.TryParse(onFirst[SelectFirst + 4].Payload, out SkillInfoNotice skills, out _));
+        Assert.Equal(new (int, int, int)[] { (0, 91, 5), (6, 93, 0), (198, 92, 1) }, skills.Pve.Entries.Select(e => ((int)e.Slot, (int)e.SkillId, (int)e.Level)));
+        Assert.True(UserInfoViewParser.TryParse(onFirst[SelectFirst + 5].Payload, out UserInfoViewNotice view, out _));
+        Assert.Equal(new (int, uint)[] { (3, ItemB), (10, ItemA), (14, ItemC) }, view.DetailedEquips.Select(e => ((int)e.Slot, e.ItemId)));
+        Assert.True(UserInfoParser.TryParse(onFirst[SelectFirst + 1].Payload, out UserInfoNotice list));
+        Assert.Equal(2, list.Entries.Count);
+        Assert.Equal(new[] { (byte)2, (byte)1 }, list.Entries.Select(e => e.Job));
+        Assert.Equal(new[] { (byte)70, (byte)15 }, list.Entries.Select(e => e.Level));
+        Assert.Equal(new (byte, uint)[] { (3, ItemB), (10, ItemA) }, list.Entries[0].Equips.Select(e => (e.Slot, e.ItemId)));
+        Assert.Empty(list.Entries[1].Equips);
+
+        // 夹具只在第二个角色上:第一个角色没有任何夹具字段,窗口里就没有新帧(第二个角色的字段只出现在角色列表的第二条里)
+        List<DecodedFrame> onSecond = await EntryFramesAsync(s =>
+        {
+            var second = new FakeCharacterDef { Uid = 902, Name = "Hero902", Job = 1 };
+            second.Equips.Add(E(10, ItemA));
+            second.Skills.Add(K(0, 91, 5));
+            s.Characters.Add(second);
+        }, false);
+
+        Assert.Equal(WindowFrames, onSecond.Count);
+        int[] ids = onSecond.Skip(SelectFirst).Select(f => (int)f.Header.PacketId).ToArray();
+        Assert.Equal(new[] { 4, 2, 5, 13, 124 }, ids.Take(5));
+        Assert.All(ids.Skip(5), id => Assert.Equal(900, id));
+        Assert.True(UserInfoParser.TryParse(onSecond[SelectFirst + 1].Payload, out UserInfoNotice listSecond));
+        Assert.Equal(2, listSecond.Entries.Count);
+        Assert.Empty(listSecond.Entries[0].Equips);
+        Assert.Equal(new (byte, uint)[] { (10, ItemA) }, listSecond.Entries[1].Equips.Select(e => (e.Slot, e.ItemId)));
+    }
+
+    [Fact]
     public async Task The_noti2_return_resends_the_character_list_with_the_same_first_character_fixture_fields()
     {
         (Action<FakeChannelScenario> apply, byte job, byte level, (byte Slot, uint Item)[] compact, _) = Kind("full");
