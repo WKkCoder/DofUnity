@@ -82,7 +82,8 @@ namespace Dnf.Client
                 !_noDamage,
                 DungeonSession.SettlementDelayMs,
                 line => Debug.Log(line),
-                combatJob);
+                combatJob,
+                calibrationLog: true);      // S-3:起始格在不在候选迷宫里、起始地图号在不在地图池里,真服运行时多写一行
             _onlineJobCombatOn = NoteOnlineJobCombat(result, combatJob);
             if (result.Succeeded)
             {

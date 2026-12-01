@@ -126,6 +126,10 @@ namespace Dnf.Client
         /// 给了职业号(宿主开着 <c>-dnfjobcombat</c> 且联网主角是枪手系)就用这个职业的角色脚本、基础形象与近战普攻造每一间房;
         /// 读不出这个职业的基础外观(或造的时候出了意外)就写一行 <c>profile=off</c> 日志并退回以前的路径,不会让进副本失败。
         /// </param>
+        /// <param name="calibrationLog">
+        /// 校准日志(S-3 C(a)(b)),缺省 false(关,日志与以前逐字节一样):为 true 时,在 <paramref name="roomLog"/> 里多写一行
+        /// <see cref="OnlineDungeonRoom.StartCalibrationLine"/>(起始格在不在候选迷宫里、起始地图号在不在本副本的地图池里)。纯观测,不改任何判定。
+        /// </param>
         public static OnlineDungeonRoomBuildResult Build(
             OnlineDungeonRoomBuildContext context,
             DnfAssets assets,
@@ -134,7 +138,8 @@ namespace Dnf.Client
             bool damageOn,
             double returnDelayMs = DungeonSession.SettlementDelayMs,
             Action<string> roomLog = null,
-            int combatJob = JobCombatGate.None)
+            int combatJob = JobCombatGate.None,
+            bool calibrationLog = false)
         {
             if (context == null)
             {
@@ -154,6 +159,13 @@ namespace Dnf.Client
                 plan => CreateSingleRoomFallback(assets, pool, context.StartMap.MapId, weaponPath, seed, damageOn, progress, plan, roomLog, combatJob),
                 returnDelayMs,
                 multi);
+
+            if (calibrationLog)
+            {
+                ushort? startMapId = context.StartMap.MapId;
+                bool? mapInPool = startMapId.HasValue ? (bool?)(pool.ById(startMapId.Value) != null) : null;
+                SafeLog(roomLog, OnlineDungeonRoom.StartCalibrationLine(room.Alignment, mapInPool, multi != null ? multi.Mazes.Count : 0, pool.Rooms.Count));
+            }
 
             if (run == null || room.Status != OnlineRoomStatus.Ready)
             {

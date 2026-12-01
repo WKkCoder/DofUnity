@@ -538,6 +538,21 @@ namespace Dnf.Client
         internal const string SingleRoomText = "align status=SingleRoom";
 
         /// <summary>
+        /// 起始房间两项校准事实的一行日志(S-3 C(a)(b);纯函数):
+        /// <c>DNF_NET stage=room calib start cellInMaze=&lt;true|false|-&gt; mapInPool=&lt;true|false|-&gt; mazes=&lt;n&gt; rooms=&lt;n&gt;</c>。
+        /// <c>cellInMaze</c>:服务端报的起始格落在候选迷宫内(对位结局 <see cref="HostedMazeStatus.Aligned"/> 或 <see cref="HostedMazeStatus.MapMismatch"/> → true,
+        /// <see cref="HostedMazeStatus.CellMismatch"/> → false;<see cref="HostedMazeStatus.NoMaze"/>——没有候选迷宫、或没有做对位——写 <c>-</c>);
+        /// <c>mapInPool</c>:起始地图通知里的地图号登记在本副本的地图池里(<see cref="DungeonRoomPool.ById"/> 找得到;通知没有地图号写 <c>-</c>);
+        /// <c>mazes</c>:候选迷宫个数;<c>rooms</c>:地图池里的房间个数。只含布尔与计数,没有地图号、格坐标或任何载荷内容。
+        /// </summary>
+        internal static string StartCalibrationLine(HostedMazeStatus alignment, bool? mapInPool, int mazes, int rooms)
+        {
+            string cell = alignment == HostedMazeStatus.NoMaze ? "-" : alignment == HostedMazeStatus.CellMismatch ? "false" : "true";
+            string pool = mapInPool.HasValue ? (mapInPool.Value ? "true" : "false") : "-";
+            return LogPrefix + " calib start cellInMaze=" + cell + " mapInPool=" + pool + " mazes=" + N(mazes) + " rooms=" + N(rooms);
+        }
+
+        /// <summary>
         /// 起始房间对位的结局算不算"这个副本按设计只有一间房"(S-3 D5;纯函数)。判据:<paramref name="candidates"/> 里所有非空的候选迷宫(至少一个)都是 1×1 的单格迷宫,
         /// 服务端报的起始格就是那一格 (0, 0),并且结局是下面两种之一——
         /// <list type="bullet">
