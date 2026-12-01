@@ -275,6 +275,18 @@ namespace Dnf.Client
     /// </summary>
     public sealed class OnlineAutoDriver
     {
+        /// <summary>退出码:全流程成功收场。</summary>
+        public const int ExitCodeOk = 0;
+
+        /// <summary>退出码:某一步失败(登录、选服、选角、进图、战斗、结算、断线等)。</summary>
+        public const int ExitCodeFailed = 1;
+
+        /// <summary>
+        /// 退出码:角色门拒绝(S-2)。不是失败:选角页上要进的角色没通过门(职业或等级),驱动器没按回车、没进游戏、没动账号数据。
+        /// 脚本 <c>tools/online-e2e-mac.sh</c> 认这个码,自己另给一个专用码并打印拒绝原因。
+        /// </summary>
+        public const int ExitCodeGateRejected = 3;
+
         private readonly OnlineAutoOptions _options;
         private readonly Action<string> _log;
 
@@ -308,7 +320,15 @@ namespace Dnf.Client
         public string Stage { get; private set; }
         public bool Finished { get; private set; }
         public bool Succeeded { get; private set; }
-        public int ExitCode => Finished ? (Succeeded ? 0 : 1) : 0;
+
+        /// <summary>被角色门拒绝而收场(S-2)。此时 <see cref="Finished"/> 为真、<see cref="Succeeded"/> 为假,退出码是 <see cref="ExitCodeGateRejected"/>。</summary>
+        public bool GateRejected { get; private set; }
+
+        /// <summary>角色门的判定结果;没被拒绝时为 <see cref="OnlineAutoGateVerdict.Pass"/>。</summary>
+        public OnlineAutoGateVerdict GateVerdict { get; private set; }
+
+        /// <summary>进程退出码:成功 0、失败 1、门拒绝 3(<see cref="ExitCodeGateRejected"/>);还没收场为 0。</summary>
+        public int ExitCode => !Finished ? ExitCodeOk : GateRejected ? ExitCodeGateRejected : Succeeded ? ExitCodeOk : ExitCodeFailed;
         public int CompletedSettlements => _completedSettlements;
         public int RetryCycles => _retryCycles;
         public string ResultLine { get; private set; }
@@ -454,6 +474,10 @@ namespace Dnf.Client
                         {
                             Fail("charselect", elapsedMs);
                             return;
+                        }
+                        if (_options.GateEnabled && !PassesGate(entries[target], elapsedMs))
+                        {
+                            return;                                  // 门拒绝:没按过回车,收场已记
                         }
                         if (_charCursor != target)
                         {
@@ -680,6 +704,29 @@ namespace Dnf.Client
                 default:
                     return false;
             }
+        }
+
+        /// <summary>
+        /// 角色门(S-2):对最终要进的那个角色(已含 <see cref="PickCharacterSlot"/> 的回退)判定一次。
+        /// 不合格 → 记一条脱敏日志(只有原因短码、职业字节与等级)、写 <c>gate-reject</c> 结果行、收场并返回 false;调用方不得再按回车。
+        /// </summary>
+        private bool PassesGate(OnlineCharacterEntry entry, long elapsedMs)
+        {
+            OnlineAutoGateVerdict verdict = OnlineAutoGate.Evaluate(entry.Job, entry.Level, _options);
+            if (verdict == OnlineAutoGateVerdict.Pass)
+            {
+                return true;
+            }
+            GateRejected = true;
+            GateVerdict = verdict;
+            Stage = "charselect";
+            Succeeded = false;
+            Finished = true;
+            _log?.Invoke("DNF_ONLINE_AUTO gate=reject reason=" + OnlineAutoGate.Reason(verdict)
+                + " job=" + entry.Job.ToString(CultureInfo.InvariantCulture)
+                + " level=" + entry.Level.ToString(CultureInfo.InvariantCulture));
+            EmitResult("gate-reject", Stage, elapsedMs);
+            return false;
         }
 
         private int PickCharacterSlot(IReadOnlyList<OnlineCharacterEntry> entries)
