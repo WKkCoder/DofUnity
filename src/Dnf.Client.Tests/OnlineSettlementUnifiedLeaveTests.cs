@@ -542,6 +542,39 @@ public sealed class OnlineSettlementUnifiedLeaveTests
     }
 
     [Fact]
+    public void Without_a_fallback_plan_in_hand_a_connection_that_dies_right_before_the_unconfirmed_ending_takes_the_disconnect_ending()
+    {
+        // 保护:没有回退计划在手时(这里是已受理的 1/75 等不到回城串,不是统一离开的回退),"未确认"收场先重新决策:
+        // 连接恰好死在"轮询开头查过连接"与"收场"之间 → 决策是"不发命令、断线收场":写 confirmed=na 的离开行,
+        // 按既有断线收场(失败行 reason=disconnected、断线回调一次),不走"未确认"回调,不落本地。
+        DiesAfterReads flip = null;
+        using var s = new Scene(onEplp: null, wrapTransport: t => flip = new DiesAfterReads(t));
+        DirectRig rig = s.Rig;
+        Assert.NotNull(flip);
+        ReplyTo75(rig, payload => EplpOk(payload[1]));
+        Assert.True(rig.Ctrl.Choose(SettlementChoice.ReturnToTown));
+        rig.PollAt(1048);   // 读到受理 → 等回城串(300 毫秒,从 1048 起算)
+        Assert.Equal(OnlineSettlementPhase.WaitingServerReturn, rig.Ctrl.Phase);
+
+        flip.Arm(1);        // 轮询开头查连接读一次(没断),收场时再读一次(已断)
+        rig.PollAt(1348);
+
+        Assert.Equal(
+            Seq(
+                StandardPreamble,
+                ChooseReturnByPlayer,
+                FailReturnWaitTimeout,
+                P + " event=leave reason=return_wait_timeout confirmed=na belief=in",
+                P + " event=fail reason=disconnected step=WaitingServerReturn"),
+            s.Logs);
+        Assert.Equal(1, rig.Disconnects);
+        Assert.Equal(0, s.Unconfirmed);
+        Assert.Empty(rig.Completed);
+        Assert.Empty(rig.Targets);
+        Assert.False(rig.Ctrl.IsActive);
+    }
+
+    [Fact]
     public void A_1_75_answered_in_time_with_the_return_string_writes_no_leave_line_and_sends_no_1_45()
     {
         // 保护:合规路径(1/75 受理 + 回城串)不受统一离开影响:日志与旧行为逐行相同,不发 1/45,不写 leave 行。
