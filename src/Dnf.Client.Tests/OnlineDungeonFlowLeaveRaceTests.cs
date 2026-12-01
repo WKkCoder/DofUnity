@@ -212,6 +212,46 @@ public sealed class OnlineDungeonFlowLeaveRaceTests
         }
     }
 
+    [Fact]
+    public void The_fallback_resend_is_available_again_in_the_next_run_after_an_earlier_run_has_used_it()
+    {
+        // 保护:"战斗跑器没来得及发 1/45 就收场、控制器补发一次"的额度按"一局"算,随这一局的收尾一起复位:
+        // 同一个控制器上连着两局,第一局用掉了补发,第二局遇到同样的情形(玩家放弃排在战斗跑器收场之前)仍要补发一次。
+        // 每局各卡一次击杀命令的发送(每局一个 KillStall:放弃请求排在卡住之后、放开时发送抛错,战斗跑器以 Faulted 收场、没发过 1/45);
+        // 假服务端对补发的 1/45 照常回回城串,所以两局都是"补发 → 回城串 → 确认落点":一共两条 1/45(各局一条)、
+        // 两行 confirmed=true 的离开记录、两次放弃回城。额度没复位的话,第二局不再补发,1/45 一条也没发就按"发了没等到"收场。
+        var stalls = new[] { new KillStall(), new KillStall() };
+        int run = 0;
+        using var rig = new Rig(o => o.CombatOptions = FightOptions());
+        ServeRoomDungeon(rig, onCommand: (cls, id) => stalls[Volatile.Read(ref run)].OnCommand(cls, id));
+        try
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                Volatile.Write(ref run, i);
+                EnterDungeon(rig);
+                Assert.True(rig.LastContext.CombatRunner.PostKill(0, 0));
+                Assert.True(stalls[i].WaitUntilStalled(), "第 " + (i + 1) + " 局战斗跑器没有卡在击杀命令的发送里");
+                rig.Ctrl.RequestGiveUpDungeon();
+                Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+
+                stalls[i].Release(fail: true);
+                rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+                Assert.Equal(i + 1, GiveUpCommands(rig));
+                Assert.Equal(i + 1, rig.Logs().Count(l => l == P + "event=leave reason=GaveUp reported=0 dropped=0 rooms=1 confirmed=true belief=in"));
+                Assert.Equal(i + 1, rig.Flow.GiveUps);
+                Assert.Equal(GameStage.Town, rig.Flow.Stage);
+            }
+            Assert.Equal(0, rig.Disconnects);
+        }
+        finally
+        {
+            stalls[0].Release();
+            stalls[1].Release();
+        }
+    }
+
     // ---------- 服务端先踢人,放弃请求排在了战斗跑器终局判断之前 ----------
 
     [Fact]
