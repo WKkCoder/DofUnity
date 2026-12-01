@@ -565,6 +565,41 @@ public sealed class OnlineDungeonLeaveFlowTests
         Assert.Equal(0, rig.Disconnects);
     }
 
+    [Fact]
+    public void A_failed_rooms_reason_word_does_not_follow_the_controller_into_the_next_runs_abort()
+    {
+        // 保护:房间失败(复活倒计时走完,不是被宿主放弃)的中止收场,"离开""失败"两行的原因词沿用旧路径的 Cancelled——这个覆盖词只属于那一局。
+        // 同一个控制器上的下一局如果是战斗整段超时的中止,两行的原因词必须是它自己的 Timeout;覆盖词没随上一局清掉,第二局就还写着 Cancelled。
+        // 第一局收场之后才把整段超时配上(第一局不能被它抢先收场);第二局配 400 毫秒,够 EnterDungeon 在它到点之前看到"副本里"。
+        using var rig = new Rig(o => o.CombatOptions = FightOptions());
+        ServeRoomDungeon(rig);
+
+        EnterDungeon(rig);
+        HostedRoomRun run = Assert.IsType<HostedRoomRun>(rig.Flow.Run);
+        run.Room.Revive = new HeroRevive(null, new ReviveCoins(0));
+        run.Room.Revive.Begin();
+        run.Room.Revive.Tick(HeroRevive.CountdownMs);
+        Assert.True(run.Failed);
+        Assert.False(run.Aborted);
+        rig.Ctrl.Poll(rig.NowMs);
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+        rig.PumpUntilIdle();
+
+        Assert.Contains(P + "event=leave reason=Cancelled reported=0 dropped=0 rooms=1 confirmed=true belief=in", rig.Logs());
+        Assert.Contains(P + "event=fail reason=Cancelled step=Combat", rig.Logs());
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+
+        rig.Options.CombatOptions.OverallTimeout = TimeSpan.FromMilliseconds(400);
+        EnterDungeon(rig);
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Contains(P + "event=leave reason=Timeout reported=0 dropped=0 rooms=1 confirmed=true belief=in", rig.Logs());
+        Assert.Contains(P + "event=fail reason=Timeout step=Combat", rig.Logs());
+        Assert.Equal(2, GiveUpCommands(rig));
+        Assert.Equal(GameStage.Town, rig.Flow.Stage);
+        Assert.Equal(0, rig.Disconnects);
+    }
+
     // ---------- 合并与只发一次 ----------
 
     [Fact]
