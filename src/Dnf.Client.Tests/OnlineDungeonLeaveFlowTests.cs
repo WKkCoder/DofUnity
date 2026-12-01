@@ -417,6 +417,44 @@ public sealed class OnlineDungeonLeaveFlowTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_connection_that_closes_or_mis_frames_during_entry_sends_no_1_45_and_starts_no_leave_only_run(bool peerClosed)
+    {
+        // 保护:进图握手里对端关了(或入站字节流切帧出错)= 连接已经坏了,收场直接走断线分支:不往这条连接上发 1/45,
+        // 也不再造一个只离开的跑器(它会拿到一个新会话,在已经断了的连接之上白发一条 1/45、还白等一个短窗口)。
+        // 断线收场的日志与通知由 A_connection_that_closes_or_mis_frames_during_entry_ends_as_a_disconnect_not_an_ordinary_failure 钉着
+        // (走了离开过程,日志是同一份,看不出多发了一条命令),这里钉"一条多余的命令也没有":端口收到的只有那条 1/15,只造过进图那一个跑器。
+        using var rig = new Rig();
+        rig.Port.SetResponder((cls, id, _) =>
+        {
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId)
+            {
+                // "开始游戏"发出去之后:对端关了(或入站字节流切帧出错),等 27 时读不到任何帧
+                if (peerClosed)
+                {
+                    rig.Port.CurrentNet.ClosePeer();
+                }
+                else
+                {
+                    rig.Port.CurrentNet.FaultFraming();
+                }
+            }
+            return Array.Empty<CombatKit.ServerFrame>();
+        });
+        rig.Start();
+
+        rig.Flow.OnlineStartDungeon(rig.Entries[0], 1);
+        rig.PumpUntilIdle();
+
+        Assert.Equal(new[] { 15 }, rig.Port.Commands.Select(c => c.PacketId).ToArray());
+        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.Equal(1, rig.Port.CreateRunnerCalls);
+        Assert.Contains(P + "event=leave reason=Disconnected reported=0 dropped=0 rooms=1 confirmed=na belief=maybe", rig.Logs());
+        Assert.Equal(1, rig.Disconnects);
+    }
+
+    [Theory]
     [InlineData(true, true, 7000)]
     [InlineData(false, true, 3000)]
     [InlineData(true, false, 15000)]
