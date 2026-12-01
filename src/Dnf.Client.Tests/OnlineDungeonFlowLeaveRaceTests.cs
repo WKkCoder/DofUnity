@@ -306,4 +306,57 @@ public sealed class OnlineDungeonFlowLeaveRaceTests
             stall.Release();
         }
     }
+
+    // ---------- 退出前的取消并有限等待:只离开的跑器也要等到 ----------
+
+    [Fact]
+    public void Preparing_to_quit_waits_for_a_leave_only_run_that_is_stuck_where_the_cancellation_does_not_reach()
+    {
+        // 保护:退出前"取消并有限等待"要把只离开的跑器与进图任务、战斗任务、放权任务一并等到(上限 QuitWaitTimeoutMs),
+        // 不能取消完就回来、把它丢在身后。造法:1/16 被拒(信念 In,此时没有战斗跑器)→ 控制器直接起只离开的跑器;
+        // 短窗口配得很长,它只会因为取消才收尾;再把它的收帧停在不看取消令牌的闸门上
+        // (取消令牌被取消时,等信号量的收帧会就地完成,不装闸门就看不出"等没等")。
+        // 退出开始等待之后,另一个线程过 500 毫秒才放行闸门;退出返回时只离开的任务必须已经收尾——
+        // 没等它的话,退出取消完就回来,任务还停在闸门上。反射只读控制器的 _leaveTask(与上面读 _combatTask 同一个先例),不改它。
+        using var rig = new Rig(o =>
+        {
+            o.QuitWaitTimeoutMs = 10000;
+            o.LeaveShortWindow = TimeSpan.FromSeconds(30);
+        });
+        rig.Port.SetResponder((cls, id, _) =>
+        {
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId)
+            {
+                return LoadingFrames();
+            }
+            return cls == PacketClass.Cmd && id == OnlineDungeonEntry.SelectDungeonPacketId
+                ? new[] { new CombatKit.ServerFrame(CombatKit.Cmd, (ushort)OnlineDungeonEntry.SelectDungeonPacketId, new byte[] { 0, 14 }) }
+                : Array.Empty<CombatKit.ServerFrame>();   // 1/45 一声不吭
+        });
+        rig.Start();
+        rig.ConfirmSelected();
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.GivingUp && rig.Port.CreateRunnerCalls == 2);
+
+        FieldInfo field = typeof(OnlineDungeonFlowController).GetField("_leaveTask", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new MissingFieldException(typeof(OnlineDungeonFlowController).FullName, "_leaveTask");
+        var leaveTask = (Task)field.GetValue(rig.Ctrl);
+        Assert.NotNull(leaveTask);
+        ScriptedNetSession net = rig.Port.CurrentNet;
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            net.ReceiveGate = gate;
+            Assert.True(net.WaitForReceiveGate(10000), "只离开的跑器没有停在收帧闸门上");
+            Assert.False(leaveTask.IsCompleted);
+            using var releaser = new System.Threading.Timer(_ => gate.TrySetResult(true), null, 500, Timeout.Infinite);
+
+            rig.Ctrl.PrepareForQuit();
+
+            Assert.True(leaveTask.IsCompleted, "退出没有等只离开的任务收尾就返回了");
+        }
+        finally
+        {
+            gate.TrySetResult(true);
+        }
+    }
 }
