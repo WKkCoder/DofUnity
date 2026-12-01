@@ -1302,7 +1302,7 @@ namespace Dnf.Client
                     WriteLog(OnlineDungeonLog.Leave(reason, reported, dropped, rooms, null, null, LeaveConfirmedField, LeaveBeliefField));
                     if (ending != DungeonLeaveEnding.Unconfirmed)
                     {
-                        WriteLog(OnlineDungeonLog.ReturnArea(ClassifyReturnArea(combat?.UserArea)));
+                        WriteLog(OnlineDungeonLog.ReturnArea(ClassifyReturnArea(combat?.UserArea, combat?.AreaUsers)));
                     }
                     bool timedOut = combat != null && combat.Outcome == OnlineDungeonCombatOutcome.Timeout;
 
@@ -1621,26 +1621,56 @@ namespace Dnf.Client
             }
         }
 
-        private string ClassifyReturnArea(UserAreaNotice userArea)
+        private string ClassifyReturnArea(UserAreaNotice userArea, AreaUsersNotice areaUsers)
         {
-            if (userArea == null || !_options.ReturnPlace.HasValue)
+            return ClassifyReturnArea(userArea, areaUsers, _options.ReturnPlace, _options.Atlas);
+        }
+
+        /// <summary>
+        /// 放弃回城之后核对"服务端把玩家放回的区域"是不是期望的返回位置(S-3 D3;纯函数,日志只写 <c>match</c>、<c>mismatch</c>、<c>unknown</c> 三种)。
+        /// "实际所在"取法:先看 0/23(用户自己的区域快照,<paramref name="userArea"/>);真服放弃之后不推 0/23(R-4、R-5 的观察:回城串是 0/9、0/24、0/3、0/36、0/2),
+        /// 没有它时改用 0/24(区内用户通知,<paramref name="areaUsers"/>)头部的村/区——这样真服上这一行也能当 B7"本地城镇/区域号 = 服务端村/区号"恒等映射的免费核对。
+        /// 两种信号同时在时以 0/23 为准(与此前一致,0/24 不参与)。
+        /// <c>unknown</c> 只在没有可比的信息时出现:两种信号都没有(没见到、或载荷读不下来)、没有配置返回位置、返回位置映射不成服务端编号;
+        /// 有信息而对不上是 <c>mismatch</c>,两者分得开。期望的服务端编号取法不变:有图册时走 <see cref="OnlineTownAreaRules.TryMapToServerArea"/>(恒等映射,要求该区域在图册里登记过),
+        /// 没有图册时要求城镇号与区域号各自在 0 到 255 之间(越界不截断成 byte 去碰巧对上,一律 unknown)。
+        /// </summary>
+        internal static string ClassifyReturnArea(UserAreaNotice userArea, AreaUsersNotice areaUsers, TownPlace? returnPlace, TownAtlas atlas)
+        {
+            byte actualVillage;
+            byte actualArea;
+            if (userArea != null)
+            {
+                actualVillage = userArea.Village;
+                actualArea = userArea.Area;
+            }
+            else if (areaUsers != null)
+            {
+                actualVillage = areaUsers.Village;
+                actualArea = areaUsers.Area;
+            }
+            else
             {
                 return "unknown";
             }
-            TownPlace expected = _options.ReturnPlace.Value;
-            if (_options.Atlas != null)
+            if (!returnPlace.HasValue)
             {
-                if (!OnlineTownAreaRules.TryMapToServerArea(_options.Atlas, expected, out byte village, out byte area))
+                return "unknown";
+            }
+            TownPlace expected = returnPlace.Value;
+            if (atlas != null)
+            {
+                if (!OnlineTownAreaRules.TryMapToServerArea(atlas, expected, out byte village, out byte area))
                 {
                     return "unknown";
                 }
-                return userArea.Village == village && userArea.Area == area ? "match" : "mismatch";
+                return actualVillage == village && actualArea == area ? "match" : "mismatch";
             }
             if (expected.Town < 0 || expected.Town > byte.MaxValue || expected.Area < 0 || expected.Area > byte.MaxValue)
             {
                 return "unknown";
             }
-            return userArea.Village == (byte)expected.Town && userArea.Area == (byte)expected.Area ? "match" : "mismatch";
+            return actualVillage == (byte)expected.Town && actualArea == (byte)expected.Area ? "match" : "mismatch";
         }
 
         private void SetTransientTownNotice(DungeonSelectNoticeKind kind, long nowMs)
