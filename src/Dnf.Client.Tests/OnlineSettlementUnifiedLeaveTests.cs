@@ -507,6 +507,40 @@ public sealed class OnlineSettlementUnifiedLeaveTests
         Assert.False(rig.Flow.OnlineHoldDungeonExit);
     }
 
+    [Theory]
+    [InlineData(false, "eplp_timeout")]
+    [InlineData(true, "eplp_send_failed")]
+    public void A_connection_that_dies_after_the_1_45_went_out_still_ends_unconfirmed_by_the_decision_made_when_it_was_sent(
+        bool the1_45SendFails, string cause)
+    {
+        // 保护:回退的计划(信念 In、连接活着、发 1/45)在发命令那一刻定下,"未确认"收场用的就是这份计划,不重新决策:
+        // 之后连接恰好死在"这一轮已经查过连接"与"收场"之间(模拟:轮询开头查过一次、发送结果检查再查一次都没断,收场时再读就是已断),
+        // 离开行仍写 confirmed=false(命令发过、没等到——这是事实),不是重新决策出的 na("没发任何命令",与事实不符);
+        // 仍走"未确认"收场(未确认回调一次,不是断线回调);已断的连接留给下一轮的断线检查。
+        DiesAfterReads flip = null;
+        using var s = new Scene(onEplp: null, wrapTransport: t => flip = new DiesAfterReads(t));
+        DirectRig rig = s.Rig;
+        Assert.NotNull(flip);
+        if (the1_45SendFails)
+        {
+            rig.Transport.SetSendHandler((id, _) => id == 75 || id == 45 ? FailedSend("status") : Task.FromResult(FrameStatus.Ok));
+        }
+        Assert.True(rig.Ctrl.Choose(SettlementChoice.ReturnToTown));
+        rig.PollAt(the1_45SendFails ? 1048 : 1332);   // 统一离开:发出 1/45
+        Assert.Equal(new ushort[] { 72, 73, 74, 75, 45 }, s.Sent);
+        Assert.Equal(0, s.Unconfirmed);
+
+        flip.Arm(the1_45SendFails ? 2 : 1);
+        rig.PollAt(the1_45SendFails ? 1064 : 1532);   // 1/45 发送失败被读到 / 回城等待的窗口(200 毫秒)到点 → 未确认收场
+
+        Assert.Equal(LeaveLine(cause, "false"), s.Logs[^1]);
+        Assert.Equal(1, s.Unconfirmed);
+        Assert.Equal(0, rig.Disconnects);
+        Assert.Empty(rig.Completed);
+        Assert.Empty(rig.Targets);
+        Assert.Equal(new ushort[] { 72, 73, 74, 75, 45 }, s.Sent);
+    }
+
     [Fact]
     public void A_1_75_answered_in_time_with_the_return_string_writes_no_leave_line_and_sends_no_1_45()
     {
