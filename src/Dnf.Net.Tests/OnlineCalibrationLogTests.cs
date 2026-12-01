@@ -1,3 +1,4 @@
+using System.Globalization;
 using Dnf.Net.Frame;
 using Dnf.Net.Session;
 
@@ -77,6 +78,79 @@ public class OnlineCalibrationLogTests
                 Prefix + " event=ReadyToReturnToTown",
             },
             lines.Skip(sent).Take(6).ToArray());
+    }
+
+    /// <summary>
+    /// 时钟倒退(测试接缝造得出来,生产里秒表单调,不会):起算点读到 5000、两段到达时分别读到 100 与 50,毫秒夹成 0,不写 -4900 与 -4950。
+    /// </summary>
+    [Fact]
+    public async Task A_clock_that_runs_backwards_never_logs_a_negative_millisecond_count()
+    {
+        int[] ids = CombatKit.Sequential(1);
+        var server = new FakeCombatServer(ids);
+        var session = new CombatFakeSession
+        {
+            Respond = (cls, id, payload) => cls == PacketClass.Cmd && id == 49 ? new List<CombatKit.ServerFrame>() : server.Handle(cls, id, payload),
+        };
+        long now = 5000;
+        int clockCalls = 0;
+        OnlineDungeonCombatOptions options = CombatKit.Options();
+        options.CalibrationLog = true;
+        options.CalibrationClockMs = () =>
+        {
+            Interlocked.Increment(ref clockCalls);
+            return Interlocked.Read(ref now);
+        };
+        var runner = new OnlineDungeonCombatRunner(session, null, options);
+        var log = new HostTestKit.LogSink();
+        runner.PostKill(0);
+
+        Task<OnlineDungeonCombatResult> run = GatewayTestSupport.Bounded(runner.RunAsync(CombatKit.Map(ids), log.Add), 20);
+        await CombatKit.WaitUntil(() => session.Commands(49) == 1 && Volatile.Read(ref clockCalls) >= 1, "结算命令发出且起算点已读");
+        Interlocked.Exchange(ref now, 100);
+        session.Push(CombatKit.Result());
+        await CombatKit.WaitUntil(() => log.Lines.Any(l => IsCalibOf(l, "settlement")), "结果段的校准行");
+        Interlocked.Exchange(ref now, 50);
+        session.Push(CombatKit.Reward());
+        OnlineDungeonCombatResult r = await run;
+
+        Assert.Equal(OnlineDungeonCombatOutcome.ReturnReady, r.Outcome);
+        string[] lines = log.Lines;
+        Assert.Contains("DNF_NET stage=combat calib settlement seq=1 part=Result ms=0", lines);
+        Assert.Contains("DNF_NET stage=combat calib settlement seq=2 part=Reward ms=0", lines);
+    }
+
+    /// <summary>
+    /// 不换假时钟时,缺省读数是跑器自己的秒表、单位是毫秒:结算命令发出之后隔 300 毫秒再放出结果段,
+    /// 第一条校准行的毫秒数不小于 250(按秒取整只会得到 0)、也不离谱地大。只断言下限与一个宽松的上限,不靠机器快慢。
+    /// </summary>
+    [Fact]
+    public async Task Without_the_test_clock_the_default_stopwatch_counts_real_milliseconds()
+    {
+        int[] ids = CombatKit.Sequential(1);
+        var server = new FakeCombatServer(ids);
+        var session = new CombatFakeSession
+        {
+            Respond = (cls, id, payload) => cls == PacketClass.Cmd && id == 49 ? new List<CombatKit.ServerFrame>() : server.Handle(cls, id, payload),
+        };
+        OnlineDungeonCombatOptions options = CombatKit.Options();
+        options.CalibrationLog = true;              // 不设 CalibrationClockMs
+        var runner = new OnlineDungeonCombatRunner(session, null, options);
+        var log = new HostTestKit.LogSink();
+        runner.PostKill(0);
+
+        Task<OnlineDungeonCombatResult> run = GatewayTestSupport.Bounded(runner.RunAsync(CombatKit.Map(ids), log.Add), 20);
+        await CombatKit.WaitUntil(() => session.Commands(49) == 1, "结算命令发出");
+        await Task.Delay(300);
+        session.Push(CombatKit.Result());
+        await CombatKit.WaitUntil(() => log.Lines.Any(l => IsCalibOf(l, "settlement")), "结果段的校准行");
+        session.Push(CombatKit.Reward());
+        OnlineDungeonCombatResult r = await run;
+
+        Assert.Equal(OnlineDungeonCombatOutcome.ReturnReady, r.Outcome);
+        string first = log.Lines.Single(l => l.StartsWith(OnlineCombatLog.CalibPrefix + " settlement seq=1 part=Result ms=", StringComparison.Ordinal));
+        long ms = long.Parse(first.Substring(first.LastIndexOf('=') + 1), CultureInfo.InvariantCulture);
+        Assert.InRange(ms, 250L, 20000L);
     }
 
     /// <summary>
