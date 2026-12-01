@@ -342,9 +342,17 @@ public sealed class FakeGameChannelServer : IDisposable
                         await conn.SendEncAsync(0, 2, FakeWireCodec.BuildUserInfoMode2(_scenario.Characters)).ConfigureAwait(false);
                         await conn.SendEncAsync(0, (ushort)DungeonPermissionParser.PacketId, FakeWireCodec.BuildDungeonPermissions(_scenario.Permissions)).ConfigureAwait(false);
                         await conn.SendEncAsync(0, (ushort)ItemListParser.PacketId, FakeWireCodec.BuildBagSpaceWithCurrency(_scenario.InitialGold)).ConfigureAwait(false);
+                        // 第一个角色的夹具帧(没给夹具选项时一帧也没有):技能包 0/19、自己的详细视图 0/2 模式 1,
+                        // 排在 0/124 之前(真服的先后:背包、技能、自己的视图、…、以空体 0/124 收尾);它们顶替填充帧,窗口总数仍是 64
+                        IReadOnlyList<(ushort PacketId, byte[] Payload)> fixtureFrames =
+                            FakeFixtureWire.BuildEntryFrames(_scenario.Characters.Count > 0 ? _scenario.Characters[0] : null);
+                        foreach ((ushort fixtureId, byte[] fixturePayload) in fixtureFrames)
+                        {
+                            await conn.SendEncAsync(0, fixtureId, fixturePayload).ConfigureAwait(false);
+                        }
                         await conn.SendEncAsync(0, (ushort)SlotJudge.EnterCompletePacketId, Array.Empty<byte>()).ConfigureAwait(false);
-                        // Pad slot window to hit stopAfterFrames:64 immediately (5 frames already sent -> 59 pads)
-                        await conn.SendPaddingAsync(59).ConfigureAwait(false);
+                        // Pad slot window to hit stopAfterFrames:64 immediately (5 frames already sent -> 59 pads; each fixture frame replaces one pad)
+                        await conn.SendPaddingAsync(59 - fixtureFrames.Count).ConfigureAwait(false);
                         break;
 
                     case 38: // SetUserArea (1/38)
