@@ -476,6 +476,30 @@ public sealed class JobCombatLookTests
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_hero_without_a_base_outfit_gets_a_failed_look_with_the_right_report_not_an_exception(int job)
+    {
+        // 主角没有基础外观(Outfit 为空)时没有底座可以穿服务端的装备:外观链不抛,返回"已失败"的对象(职业号与对账照实记),主角仍是没有外观,之后的同步什么也不做
+        using var w = new GunnerLookWorld(job);
+        TownHero hero = w.Fx.CreateHero();
+        hero.Outfit = null;
+        HeroProgress progress = w.NewHeroWearing(w.Fx.GunA, w.Fx.CapA);
+
+        JobCombatLook look = JobCombatLook.TryCreate(w.Assets, progress, w.Profile, hero);
+
+        Assert.NotNull(look);
+        Assert.False(look.Active);
+        Assert.Null(look.Session);
+        Assert.Null(hero.Outfit);
+        Assert.Equal(Rep(job, OnlineWeaponLook.Skipped, 1, 0), look.Report);
+        Assert.Equal(Log(job, "skipped", 1, 0), look.LogLine);
+        Assert.False(look.IsStale());                                              // 已失败的不再重试
+        Assert.False(look.Sync(hero));
+        Assert.Null(hero.Outfit);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
     public void A_data_failure_that_is_not_a_format_error_while_building_the_chain_is_also_a_failed_look_not_an_exception(int job)
     {
         // 造外观链要先读副本里各个动作的动画文件。数据源在这时出错、抛的又不是格式错误(这里是数据文件被关掉:读时抛 ObjectDisposedException;

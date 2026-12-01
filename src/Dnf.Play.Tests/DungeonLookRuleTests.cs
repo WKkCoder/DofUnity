@@ -247,6 +247,22 @@ public sealed class DungeonLookRuleTests
         Assert.Same(set, new DungeonLookRule(fx.Assets, cls, set).Motions);
     }
 
+    [Fact]
+    public void A_motion_set_keeps_its_own_copy_of_the_motions_it_was_built_from()
+    {
+        // 规则靠动作集合判一件装备能不能穿;造好之后传进来的列表再怎么改(加、清)都不能影响它,否则同一件装备会前后判得不一样
+        var source = new List<DungeonMotion> { new DungeonMotion(DungeonMotionKind.Rest, "synthetic/rest", new[] { 0, 1 }) };
+        var set = new DungeonMotionSet(source);
+
+        source.Add(new DungeonMotion(DungeonMotionKind.Move, "synthetic/move", new[] { 5 }));
+        Assert.Single(set.Motions);
+        source.Clear();
+
+        Assert.Single(set.Motions);
+        Assert.Equal(DungeonMotionKind.Rest, set.Motions[0].Kind);
+        Assert.Equal(1, set.Motions[0].MaxFrame);
+    }
+
     // ------------------------------------------------------------------ 规则:夹具里的合成装备
 
     [Fact]
