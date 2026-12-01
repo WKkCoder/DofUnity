@@ -32,6 +32,32 @@ public sealed class JobCombatLookPlaceholderTests
         return new GunnerLookWorld(job, alsoSwordman, PlaceholderGear, damageModel);
     }
 
+    /// <summary>
+    /// 装备栏的附加来源,专给注入故障用:第 <c>failOnCall</c> 次被问到属性项时抛一次异常(0 = 从不抛),其余次数一律答"没有附加";同时数被问了几次。
+    /// 面板、生命值、外观链的算数都会问它,所以"第几次抛"可以把故障落到外观链算面板的那一步里。
+    /// </summary>
+    private sealed class FlakyOverlay : IEquipOverlay
+    {
+        private readonly int _failOnCall;
+
+        public FlakyOverlay(int failOnCall)
+        {
+            _failOnCall = failOnCall;
+        }
+
+        public int Calls { get; private set; }
+
+        public IReadOnlyList<EquipStats> Terms(EquipmentSlots slots)
+        {
+            Calls++;
+            if (Calls == _failOnCall)
+            {
+                throw new InvalidOperationException("injected overlay failure");
+            }
+            return Array.Empty<EquipStats>();
+        }
+    }
+
     private static (int, int, float, float) Equipment(RoomCombatSession s) => PlaceholderKit.Of(s.Panel.Equipment);
 
     /// <summary>每一次命中的伤害(按命中先后):按一次攻击键、放 600 毫秒,每步之后把新冒出来的怪物伤害数字收下;同时核对数字个数就是命中数、数字之和就是累计伤害。</summary>
@@ -247,6 +273,58 @@ public sealed class JobCombatLookPlaceholderTests
         Assert.True(HeroLook.SameEquipPath(fx.GunA.EquPath, HeroLook.WeaponPathOf(s.Hero.Outfit)));    // 前提:退回的外观里有枪
         Assert.Null(progress.Worn.Get(EquipmentParts.Weapon));                                         // 前提:装备栏的武器格是空的
         Assert.Equal((777, 0, 0f, 0f), Equipment(s));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_look_that_fails_inside_the_panel_step_lets_the_outfit_weapon_count_because_the_decision_follows_the_failure(int job)
+    {
+        // 外观链在"算面板"这一步里出错(WornStats 里抓住、记为失败、主角退回开始前的外观,再按老算法算一遍):占位让不让位要按失败之后的状态判,
+        // 退回的外观里那把枪算穿着 → 只有枪的数,没有占位。若在 WornStats 之前就取了外观链的 Active(那时还是活动的),会按"只看装备栏"判,多补一份占位。
+        // 故障靠附加来源注入:第 k 次被问到属性项时抛一次异常。k 落在外观链的 try 里就是上面的情形(老算法紧接着再问一次,这次不抛);落在别处(生命值取数等)异常照旧外传。
+        // 先不抛数一遍总共问几次,再把 k 从 1 试到总数。
+        using GunnerLookWorld w = World(job);
+        GunnerShapedFixture fx = w.Fx;
+        JobCombatProfile profile = w.Profile;
+        AvatarOutfit armed = PlaceholderKit.OutfitWithWeapon(fx, profile.CreateBaseOutfit(w.Assets), fx.GunA.EquPath);
+
+        RoomCombatSession Build(FlakyOverlay overlay)
+        {
+            HeroProgress progress = w.NewHero();
+            progress.Worn.Overlay = overlay;
+            return PlaceholderKit.CreateWith(fx, armed, profile.ChrPath, profile.HoldFramePolicy, progress, job);
+        }
+
+        var counting = new FlakyOverlay(0);
+        RoomCombatSession quiet = Build(counting);
+        Assert.True(quiet.JobLookActive);                                              // 前提:不出故障时外观链在起作用
+        Assert.Equal(Placeholder, Equipment(quiet));                                   // 此时外观上没有枪(服务端没给),占位在
+        Assert.True(counting.Calls >= 3);
+
+        int caughtByTheLook = 0;
+        int escaped = 0;
+        for (int failOnCall = 1; failOnCall <= counting.Calls; failOnCall++)
+        {
+            RoomCombatSession s;
+            try
+            {
+                s = Build(new FlakyOverlay(failOnCall));
+            }
+            catch (InvalidOperationException e)
+            {
+                Assert.Equal("injected overlay failure", e.Message);                   // 落在外观链之外:异常照旧外传
+                escaped++;
+                continue;
+            }
+            Assert.False(s.JobLookActive);                                             // 落在外观链里:它拦住、记为失败
+            Assert.True(HeroLook.SameEquipPath(fx.GunA.EquPath, HeroLook.WeaponPathOf(s.Hero.Outfit)));   // 主角退回开始前的外观:枪在手上
+            Assert.Equal((777, 0, 0f, 0f), Equipment(s));                              // 外观里的枪算穿着:只有枪的数,没有占位
+            caughtByTheLook++;
+        }
+        Assert.True(caughtByTheLook >= 1, "没有一次故障落进外观链的算面板那一步,这个测试没有测到东西");
+        Assert.True(escaped >= 1, "没有一次故障落在外观链之外");
+        Assert.Equal(counting.Calls, caughtByTheLook + escaped);
     }
 
     // ------------------------------------------------------------------ (f) 外观链在重算里出错 → 老路(G-1c 的那一行)接着办,占位仍在
