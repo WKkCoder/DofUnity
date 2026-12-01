@@ -325,6 +325,48 @@ public sealed class OnlineDungeonLeaveFlowTests
     }
 
     [Fact]
+    public void An_unconfirmed_leave_after_the_host_was_already_told_the_session_is_gone_does_not_notify_it_again()
+    {
+        // 保护:宿主只被通知一次"这条会话没了"——断线收场与"离开未确认"收场共用同一个"已通知"标志。
+        // 同一个控制器上连着两局:第一局 1/15 被明确拒绝(信念 None,不发 1/45),收场时放回收包权失败,按断线清理通知宿主一次;
+        // 第二局 1/16 被拒(信念 In),发一次 1/45,服务端不回回城串,短窗口到点按未确认收场——宿主已经知道会话没了,不再被通知"离开未确认"。
+        // 缺了共用的标志,第二局会再通知宿主一次(宿主会重复关连接、重复弹提示)。
+        // 只轮询控制器:放回收包权失败时选择屏没被流程复位,再轮询流程会立刻重新进一次;第二局直接触发进入钩子。
+        int unconfirmed = 0;
+        int run = 0;
+        using var rig = new Rig(o => o.OnLeaveUnconfirmed = () => Interlocked.Increment(ref unconfirmed));
+        rig.Port.LeaveExclusiveThrowsDisposed = true;
+        rig.Port.SetResponder((cls, id, _) =>
+        {
+            if (cls == PacketClass.Cmd && id == OnlineDungeonEntry.StartGamePacketId)
+            {
+                return Volatile.Read(ref run) == 0 ? new[] { Rejection(OnlineDungeonEntry.StartGamePacketId, 9) } : LoadingFrames();
+            }
+            return cls == PacketClass.Cmd && id == OnlineDungeonEntry.SelectDungeonPacketId
+                ? new[] { Rejection(OnlineDungeonEntry.SelectDungeonPacketId, 14) }
+                : Array.Empty<CombatKit.ServerFrame>();   // 1/45 一声不吭
+        });
+        rig.Start();
+        rig.ConfirmSelected();
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, rig.Disconnects);
+        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.Equal(0, unconfirmed);
+
+        Volatile.Write(ref run, 1);
+        rig.Port.LeaveExclusiveThrowsDisposed = false;
+        rig.Flow.OnlineStartDungeon(rig.Entries[0], 0);
+        rig.PumpControllerUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+
+        Assert.Equal(1, GiveUpCommands(rig));
+        Assert.Contains(P + "event=leave reason=Rejected reported=0 dropped=0 rooms=0 confirmed=false belief=in", rig.Logs());
+        Assert.Equal(0, unconfirmed);
+        Assert.Equal(1, rig.Disconnects);
+        Assert.Equal(ServerDungeonBelief.None, rig.Ctrl.Belief);
+    }
+
+    [Fact]
     public void A_settlement_timeout_abort_whose_leave_has_started_is_not_handed_to_a_subscriber_that_only_appears_while_it_runs()
     {
         // 保护:战斗在结算等待里超时、此刻没有任何订阅者 → 不是"交给结算 UI"的收场,本端决定中止,走统一离开过程(发 1/45、等回城串)。
