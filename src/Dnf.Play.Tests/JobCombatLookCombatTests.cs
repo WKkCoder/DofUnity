@@ -374,6 +374,27 @@ public sealed class JobCombatLookCombatTests
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void Without_an_attack_panel_an_equipment_change_does_not_read_the_worn_stats_so_an_unreadable_gun_cannot_fail_the_look(int job)
+    {
+        // 没有攻击面板(主角没有生命值)的会话,装备变了不用算面板,也就不去读装备数值(老路 ApplyEquipment 同样只在有面板时才读)。
+        // 装备栏里换上一把数值读不出的枪(脚本被截断)时,外观链照样接管这次换装:这把枪读不出整件跳过,但外观链不记失败、仍然活动,帽子照穿
+        using var w = new GunnerLookWorld(job);
+        GunnerShapedFixture fx = w.Fx;
+        Assert.ThrowsAny<Dnf.Data.DnfFormatException>(() => EquipmentStats.Read(w.Assets, fx.GunTruncated.EquPath));      // 前提:这把枪的数值确实读不出
+        HeroProgress progress = w.NewHeroWearing(fx.GunA, fx.CapA);
+        RoomCombatSession s = w.CreateSession(progress, false, 360);
+        Assert.True(s.JobLookActive);
+
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.GunTruncated, fx.CapA));
+        s.SyncProgress();
+
+        Assert.True(s.JobLookActive);
+        Assert.Equal<OnlineLookReport?>(new OnlineLookReport(job, OnlineWeaponLook.Skipped, 1, 1), s.JobLookReport);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
     public void A_change_that_only_moves_the_avatar_list_or_only_the_seed_weapon_still_reaches_the_dungeon_look(int job)
     {
         // 装备栏版本没动的两种外观变化:时装清单(服务端的时装一类)与只靠角色列表紧凑记录起步的武器——SyncProgress 里"装备版本没动"的那条分支要接住它们
