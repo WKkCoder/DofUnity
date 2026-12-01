@@ -472,6 +472,9 @@ namespace Dnf.Net.Session
             private int _framesSeen;
             private int _settlementArrivals;
             private long _calibSettlementSentAt;
+            private long _calibGiveUpSentAt;
+            private bool _calibGiveUpSent;
+            private readonly ReturnStringTrace _returnTrace = new ReturnStringTrace();
             private InnerCopy _copy;
 
             public Attempt(OnlineDungeonCombatRunner owner, StartMapNotice map, Action<string> log, CancellationToken cancel)
@@ -518,6 +521,10 @@ namespace Dnf.Net.Session
                 {
                     Say(OnlineCombatLog.FramesOmitted(_frameLogOmitted));
                 }
+                if (_calibGiveUpSent)
+                {
+                    Say(OnlineCombatLog.CalibReturn(_returnTrace));
+                }
                 var result = new OnlineDungeonCombatResult(outcome, _combat, _heartbeats, _envelopesOpened, _envelopesUnopened,
                     _innerCopiesSkipped, _framesSeen, fault);
                 Say(OnlineCombatLog.End(result));
@@ -544,6 +551,11 @@ namespace Dnf.Net.Session
                         if (giveUp.Sent)
                         {
                             _giveUpSentAt = _watch.Elapsed;
+                            if (_calibration)
+                            {
+                                _calibGiveUpSentAt = CalibNowMs();
+                                _calibGiveUpSent = true;
+                            }
                         }
                     }
 
@@ -767,6 +779,11 @@ namespace Dnf.Net.Session
                     _heartbeats++;
                 }
                 _combat.OnFrame(cls, id, payload);
+                if (_calibGiveUpSent && cls == PacketClass.Noti)
+                {
+                    // C(f):本端发出 1/45 之后,回城串(0/9、0/24、0/3、0/36、0/2)各自第一次到达的相对毫秒;每个逻辑帧只会走到这里一次(信封的内层副本在上游就跳过了)
+                    _returnTrace.Observe(id, CalibSince(_calibGiveUpSentAt));
+                }
                 return null;
             }
 
@@ -1244,6 +1261,51 @@ namespace Dnf.Net.Session
         internal static string CalibSettlement(int seq, OnlineCombatSettlementPart part, long ms)
         {
             return CalibPrefix + " settlement seq=" + Number(seq) + " part=" + part + " ms=" + Number(ms);
+        }
+
+        /// <summary>
+        /// C(f) 本端发出放弃回城 1/45 之后,回城串(0/9、0/24、0/3、0/36、0/2)的到达情况,一次战斗最多一行,写在 <c>end</c> 行之前:
+        /// <c>calib return seen=&lt;见到几个&gt; complete=&lt;五个都见到&gt; inorder=&lt;见到的是否按串的次序首次到达&gt; order=&lt;按到达先后的包号,用 &gt; 连接,没有是 -&gt;
+        /// ms9=&lt;毫秒|-&gt; ms24=… ms3=… ms36=… ms2=…</c>;毫秒从 1/45 发出那一刻起算,没见到的写 <c>-</c>。只含包号、布尔、计数与毫秒。
+        /// </summary>
+        internal static string CalibReturn(ReturnStringTrace trace)
+        {
+            var sb = new StringBuilder(CalibPrefix);
+            sb.Append(" return seen=").Append(Number(trace.Seen));
+            sb.Append(" complete=").Append(Flag(trace.Complete));
+            sb.Append(" inorder=").Append(Flag(trace.InOrder));
+            sb.Append(" order=");
+            if (trace.Seen == 0)
+            {
+                sb.Append('-');
+            }
+            for (int n = 0; n < trace.Seen; n++)
+            {
+                if (n > 0)
+                {
+                    sb.Append('>');
+                }
+                sb.Append(Number(trace.ArrivedIdAt(n)));
+            }
+            for (int i = 0; i < ReturnStringTrace.Length; i++)
+            {
+                sb.Append(" ms").Append(Number(ReturnStringTrace.IdAt(i))).Append('=');
+                long ms = trace.MsAt(i);
+                if (ms < 0)
+                {
+                    sb.Append('-');
+                }
+                else
+                {
+                    sb.Append(Number(ms));
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static string Flag(bool value)
+        {
+            return value ? "true" : "false";
         }
 
         private static void AppendProgress(StringBuilder sb, OnlineCombatEvent e)
