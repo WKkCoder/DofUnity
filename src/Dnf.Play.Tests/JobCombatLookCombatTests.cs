@@ -285,6 +285,49 @@ public sealed class JobCombatLookCombatTests
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void Installing_no_look_chain_does_nothing_and_leaves_an_installed_one_in_place(int job)
+    {
+        // UseJobLook 的约定:外观链为 null 什么也不做(造会话时只调一次,但约定不该靠"只调一次"成立)
+        using var w = new GunnerLookWorld(job);
+        GunnerShapedFixture fx = w.Fx;
+        HeroProgress progress = w.NewHeroWearing(fx.GunA, fx.CapA);
+        RoomCombatSession s = w.CreateSession(progress, false, 360);
+        Assert.True(s.JobLookActive);
+        OnlineLookReport? report = s.JobLookReport;
+        string line = s.JobLookLogLine;
+        Assert.NotNull(report);
+
+        s.UseJobLook(null);
+
+        Assert.True(s.JobLookActive);
+        Assert.Equal<OnlineLookReport?>(report, s.JobLookReport);
+        Assert.Equal(line, s.JobLookLogLine);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void Without_a_character_script_a_weapon_change_leaves_the_weapon_constants_alone_as_the_old_path_does(int job)
+    {
+        // 跟武器走的常量要从角色脚本里读;会话没有角色脚本(Character 为 null)时没有地方可读,老路(ApplyEquipment)什么也不改,外观链这一支同样:常量保持原值,不退回空手的值。
+        // 生产里 Character 只在造会话时赋一次、与外观链同一个职业,碰不到这一格;这里手动清掉它,钉住两条路的一致。
+        using var w = new GunnerLookWorld(job);
+        GunnerShapedFixture fx = w.Fx;
+        HeroProgress progress = w.NewHeroWearing(fx.GunA, fx.CapA);
+        RoomCombatSession s = w.CreateSession(progress, false, 360);
+        Assert.Equal((GunnerShapedFixture.GunStunMs, GunnerShapedFixture.GunDelayRate), (s.WeaponStunMs, s.WeaponDelayRate));
+
+        s.Character = null;
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync());      // 全脱:枪没了、外观回到基础外观
+        s.SyncProgress();
+
+        Assert.Equal(LookExpect.Base(w), GunnerLookWorld.Print(s.Hero.Outfit));                                                  // 外观照样换了
+        Assert.Equal((GunnerShapedFixture.GunStunMs, GunnerShapedFixture.GunDelayRate), (s.WeaponStunMs, s.WeaponDelayRate));     // 常量没动
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
     public void A_look_that_fails_on_a_change_hands_that_same_change_to_the_old_path_in_the_same_call(int job)
     {
         // 外观链出错的那一次换装由老路接着办(ApplyJobLookEquipment 返回 false):老路按装备栏里穿着的武器给基础外观换枪、重取常量。

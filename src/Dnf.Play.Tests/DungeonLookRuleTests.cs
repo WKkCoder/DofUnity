@@ -212,6 +212,41 @@ public sealed class DungeonLookRuleTests
         Assert.True(empty.AllowsAvatar(noImage, 6));
     }
 
+    [Fact]
+    public void A_missing_motion_whose_bit_is_the_sign_bit_still_blocks_the_item_because_only_zero_means_drawn_in_full()
+    {
+        // 位掩码的约定:0 才是"每个动作都画得全",任何别的值都是有缺——包括最高位(符号位)被置上、掩码成了负数。生产里的种类号只有 0 到 10,碰不到符号位;
+        // 但"允许"的判定若写成"不大于 0"就会把这种缺着的装备放行,所以用一个号码为 31 的合成动作钉住:一帧的图缺它(最大帧号 1 ≥ 帧数 1),两帧的图不缺。
+        using var fx = new GunnerShapedFixture();
+        AvatarClass cls = AvatarClass.FromChr(fx.Assets, fx.ChrPath, fx.JobTag);
+        var rule = new DungeonLookRule(fx.Assets, cls, new DungeonMotionSet(new[] { new DungeonMotion((DungeonMotionKind)31, "synthetic/sign-bit", new[] { 1 }) }));
+
+        AvatarItem shortGun = ReadItem(fx, cls, fx.GunShort);        // 一层、一帧
+        AvatarItem fullGun = ReadItem(fx, cls, fx.GunA);             // 两层、各两帧
+        AvatarItem shortWaist = ReadItem(fx, cls, fx.WaistShort);    // 时装,一层、一帧
+        AvatarItem fullCap = ReadItem(fx, cls, fx.CapA);
+
+        Assert.Equal(int.MinValue, rule.MissingMotions(shortGun));
+        Assert.False(rule.AllowsWeapon(shortGun));
+        Assert.Equal(int.MinValue, rule.MissingMotions(shortWaist));
+        Assert.False(rule.AllowsAvatar(shortWaist, fx.WaistShort.Part));
+        Assert.Equal(0, rule.MissingMotions(fullGun));
+        Assert.True(rule.AllowsWeapon(fullGun));
+        Assert.Equal(0, rule.MissingMotions(fullCap));
+        Assert.True(rule.AllowsAvatar(fullCap, fx.CapA.Part));
+    }
+
+    [Fact]
+    public void The_rule_exposes_the_motion_set_it_was_built_with()
+    {
+        // 生产代码不读这个属性(只有测试拿它当"一份合法的动作集"传给别的构造),但它是公开的:给出去的得是造规则时给进来的那一份
+        using var fx = new GunnerShapedFixture();
+        AvatarClass cls = AvatarClass.FromChr(fx.Assets, fx.ChrPath, fx.JobTag);
+        DungeonMotionSet set = DungeonMotionSet.Read(fx.Assets, fx.ChrPath);
+
+        Assert.Same(set, new DungeonLookRule(fx.Assets, cls, set).Motions);
+    }
+
     // ------------------------------------------------------------------ 规则:夹具里的合成装备
 
     [Fact]
