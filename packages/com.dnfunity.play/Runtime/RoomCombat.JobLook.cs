@@ -36,7 +36,8 @@ namespace Dnf.Play
         public string JobLookLogLine => _look?.LogLine;
 
         /// <summary>
-        /// 装备或服务端外观变了:让外观链重新同步(主角换上新的武器与时装),按新武器重取跟武器走的常量,攻击面板的装备加成按"外观件算 0"重算。
+        /// 装备或服务端外观变了:让外观链重新同步(主角换上新的武器与时装),按新武器重取跟武器走的常量,攻击面板的装备加成按"外观件算 0"重算,
+        /// 再按 G-1c 的规则补占位(装备栏武器格空的枪手;这条支路绕开了老路里补占位的那一行,所以要自己补)。
         /// 返回 true 表示外观链接管了这次换装(外观链还在起作用,调用方不要再走老路);返回 false 表示没有外观链、或它在这一次出了错(主角已退回基础外观),
         /// 调用方照老路办——老路按基础外观重取常量与面板,正是 G-1 的老样子。
         /// </summary>
@@ -61,6 +62,10 @@ namespace Dnf.Play
             DeriveWeaponConstants(hero);
             if (hasPanel)
             {
+                // 这一支不经过老路 ApplyEquipment 里 G-1c 的那一行,占位要在这里自己补(没武器的枪手 = 装备栏武器格空);
+                // 外观链活动,"穿着武器"只看装备栏的武器格(与 Create 一致):外观上的枪来自紧凑记录时数值按 0 算,不能挡掉占位。
+                // 上面两次取 Active 之后外观链仍在起作用才走到这里;出了错返回 false,由老路照 G-1c 的规则补
+                worn = JobCombatPanel.WithPlaceholder(worn, _assets, _profile, hero, progress, outfitWeaponCounts: false);
                 _heroPanel = new HeroPanel(_heroPanel.Level, _heroPanel.PhysicalAttack, _heroPanel.MagicalAttack, worn);
                 _attacker = _heroPanel.ToAttacker();
             }

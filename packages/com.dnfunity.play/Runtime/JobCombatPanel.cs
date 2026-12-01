@@ -22,7 +22,7 @@ namespace Dnf.Play
     /// 其余情形(鬼剑士、没有档案、离线、穿着武器的枪手)面板与没有这一层时逐项相同:穿上真枪之后真枪的 .equ 数值自然由 <see cref="HeroPanel.WornEquipment(DnfAssets, TownHero, HeroProgress)"/> 加进来,占位就让位。
     /// </para>
     /// <para>
-    /// 占位只进战斗会话的攻击面板(<see cref="RoomCombatSession.Create"/> 造面板处与装备栏变了重算处),<b>不进</b> <see cref="HeroPanel.WornEquipment(DnfAssets, TownHero, HeroProgress)"/>:
+    /// 占位只进战斗会话的攻击面板(<see cref="RoomCombatSession.Create"/> 造面板处,与装备栏变了重算处——老路 <c>ApplyEquipment</c> 与外观链接管的 <c>ApplyJobLookEquipment</c> 各补一次),<b>不进</b> <see cref="HeroPanel.WornEquipment(DnfAssets, TownHero, HeroProgress)"/>:
     /// 背包窗口用它显示"实际穿戴的数值",占位不是穿戴的东西。占位读不出(脚本读不到、四个数全零、读脚本抛数据格式或读文件异常)按 0 算,不抛异常,战斗照常。
     /// 这不是"真实攻击面板"(按服务端数据算攻击力,是后面的步骤),也不去物品目录里挑枪的数值,只是让没有武器的枪手不至于每击 1 点。
     /// </para>
