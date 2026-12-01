@@ -47,8 +47,9 @@ public class OnlineCalibrationLogTests
         options.CalibrationLog = true;
         options.CalibrationClockMs = () =>
         {
+            long reading = Interlocked.Read(ref now);      // 先读数、再记"已被问过":测试线程看到计数时,读数一定已经取走
             Interlocked.Increment(ref clockCalls);
-            return Interlocked.Read(ref now);
+            return reading;
         };
         var runner = new OnlineDungeonCombatRunner(session, null, options);
         var log = new HostTestKit.LogSink();
@@ -98,8 +99,9 @@ public class OnlineCalibrationLogTests
         options.CalibrationLog = true;
         options.CalibrationClockMs = () =>
         {
+            long reading = Interlocked.Read(ref now);      // 先读数、再记"已被问过"(同上)
             Interlocked.Increment(ref clockCalls);
-            return Interlocked.Read(ref now);
+            return reading;
         };
         var runner = new OnlineDungeonCombatRunner(session, null, options);
         var log = new HostTestKit.LogSink();
@@ -251,6 +253,32 @@ public class OnlineCalibrationLogTests
         Assert.Equal(
             "DNF_NET stage=combat calib return seen=5 complete=true inorder=false order=9>3>24>36>2 ms9=1 ms24=3 ms3=2 ms36=4 ms2=5",
             OnlineCombatLog.CalibReturn(Trace((9, 1), (3, 2), (24, 3), (36, 4), (2, 5))));
+        // 只差最后一个(四个):不算收齐——"差一个"正是回城串不完整时要看到的样子
+        Assert.Equal(
+            "DNF_NET stage=combat calib return seen=4 complete=false inorder=true order=9>24>3>36 ms9=1 ms24=2 ms3=3 ms36=4 ms2=-",
+            OnlineCombatLog.CalibReturn(Trace((9, 1), (24, 2), (3, 3), (36, 4))));
+        // 0 毫秒是合法读数(与起算点同一刻到达):写 0,不写成"没见到"的 -
+        Assert.Equal(
+            "DNF_NET stage=combat calib return seen=2 complete=false inorder=true order=9>24 ms9=0 ms24=0 ms3=- ms36=- ms2=-",
+            OnlineCombatLog.CalibReturn(Trace((9, 0), (24, 0))));
+    }
+
+    /// <summary>
+    /// 第一次到达的毫秒数恰好是 0(与起算点同一刻)也算"见到了":之后同一个包号再到,毫秒、个数与次序都不变
+    /// (若把 0 当成"还没见过",重复到达会把毫秒盖掉、个数多记一个)。
+    /// </summary>
+    [Fact]
+    public void A_first_arrival_at_zero_milliseconds_is_still_the_first_and_a_repeat_changes_nothing()
+    {
+        ReturnStringTrace trace = Trace((9, 0), (24, 3), (9, 8), (24, 9), (9, 0));
+
+        Assert.Equal(2, trace.Seen);
+        Assert.False(trace.Complete);
+        Assert.True(trace.InOrder);
+        Assert.Equal(0, trace.MsAt(0));
+        Assert.Equal(3, trace.MsAt(1));
+        Assert.Equal(9, trace.ArrivedIdAt(0));
+        Assert.Equal(24, trace.ArrivedIdAt(1));
     }
 
     [Fact]
@@ -380,6 +408,63 @@ public class OnlineCalibrationLogTests
             lines[lines.Length - 2]);
     }
 
+    /// <summary>
+    /// 回城串的毫秒从"本端发出 1/45 的那一刻"算起,不是从时钟的零点、也不是从战斗开始算:假时钟第一次被问(= 发出 1/45)读到 5000,
+    /// 之后每次读到 5120;只放一个 0/24,回城判据不成立,等放弃窗口到点收尾为 Timeout,那一行写 ms24=120。
+    /// (用"第几次被问"定读数而不是看墙钟或挪动共享变量:读数与线程调度无关;缺省的 10 毫秒步进假时钟从 0 起,起算点正好被抵消,看不出这件事。)
+    /// </summary>
+    [Fact]
+    public async Task The_return_string_milliseconds_count_from_the_moment_the_give_up_command_went_out()
+    {
+        var session = new CombatFakeSession();
+        int clockCalls = 0;
+        OnlineDungeonCombatOptions options = CombatKit.Options();
+        options.CalibrationLog = true;
+        options.GiveUpTimeout = TimeSpan.FromMilliseconds(300);
+        options.CalibrationClockMs = () => Interlocked.Increment(ref clockCalls) == 1 ? 5000 : 5120;
+        var runner = new OnlineDungeonCombatRunner(session, null, options);
+        var log = new HostTestKit.LogSink();
+        Assert.True(runner.PostGiveUp());
+        Task<OnlineDungeonCombatResult> run = GatewayTestSupport.Bounded(runner.RunAsync(CombatKit.Map(CombatKit.Sequential(1)), log.Add), 20);
+        await CombatKit.WaitUntil(() => session.Commands(45) == 1, "等待 1/45 发出");
+        session.Push(GiveUpKit.Noti24());
+
+        OnlineDungeonCombatResult r = await run;
+
+        Assert.Equal(OnlineDungeonCombatOutcome.Timeout, r.Outcome);
+        string[] lines = log.Lines;
+        Assert.Equal(
+            "DNF_NET stage=combat calib return seen=1 complete=false inorder=true order=24 ms9=- ms24=120 ms3=- ms36=- ms2=-",
+            lines[lines.Length - 2]);
+    }
+
+    /// <summary>
+    /// 只认类 0 的通知:命令类(类 1)的帧即使包号恰好是回城串里的 24、3,也不算回城串,不问时钟、不占次序。
+    /// 放弃之后先来两个命令类帧(包号 24、3),再来一个真的 0/36:只见到 1 个,毫秒是 10(第一次问是 1/45 的起算点,第二次才是 0/36)。
+    /// </summary>
+    [Fact]
+    public async Task Command_class_frames_with_return_string_ids_are_not_part_of_the_return_string()
+    {
+        var session = new CombatFakeSession();
+        var runner = new OnlineDungeonCombatRunner(session, null, TickingOptions(true, TimeSpan.FromMilliseconds(300)));
+        var log = new HostTestKit.LogSink();
+        Assert.True(runner.PostGiveUp());
+        Task<OnlineDungeonCombatResult> run = GatewayTestSupport.Bounded(runner.RunAsync(CombatKit.Map(CombatKit.Sequential(1)), log.Add), 20);
+        await CombatKit.WaitUntil(() => session.Commands(45) == 1, "等待 1/45 发出");
+        session.Push(
+            new CombatKit.ServerFrame(CombatKit.Cmd, 24, new byte[] { 1, 2, 3 }),
+            new CombatKit.ServerFrame(CombatKit.Cmd, 3, new byte[] { 1, 2, 3 }),
+            Plain(36));
+
+        OnlineDungeonCombatResult r = await run;
+
+        Assert.Equal(OnlineDungeonCombatOutcome.Timeout, r.Outcome);
+        string[] lines = log.Lines;
+        Assert.Equal(
+            "DNF_NET stage=combat calib return seen=1 complete=false inorder=true order=36 ms9=- ms24=- ms3=- ms36=10 ms2=-",
+            lines[lines.Length - 2]);
+    }
+
     /// <summary>从 <c>RunLeaveOnlyAsync</c>(统一离开副本用的"只放弃"入口)进来也写同样的行。</summary>
     [Fact]
     public async Task The_leave_only_entry_logs_the_return_string_too()
@@ -460,11 +545,10 @@ public class OnlineCalibrationLogTests
         Assert.Equal((44, false, 12, 3), (noFooter.Body, noFooter.Divisible, noFooter.Rest, noFooter.Monsters));
     }
 
-    [Fact]
-    public void The_stride_check_counts_items_and_quads_and_handles_the_short_map_type()
+    // 1 只怪 + 2 条物品 + 3 组四元组,全是 16 字节一条:记录区 16×6 = 96;地图类型 2(也带地图体)、包尾 4 字节,共 117 字节
+    private static byte[] RichMap29()
     {
-        // 2 条物品 + 3 组四元组 + 1 只怪,全是 16 字节一条:记录区 16×6 = 96
-        byte[] payload = new NoticePayloadBuilder()
+        return new NoticePayloadBuilder()
             .U8(3).U8(4).U8(0).I32(90001).U8(1).U8(2).U8(2)                    // 地图类型 2 也带地图体
             .U16(905)
             .U8(1).Raw(new byte[16])
@@ -474,6 +558,13 @@ public class OnlineCalibrationLogTests
             .U8(0)
             .Raw(new byte[4])
             .ToArray();
+    }
+
+    [Fact]
+    public void The_stride_check_counts_items_and_quads_and_handles_the_short_map_type()
+    {
+        // 2 条物品 + 3 组四元组 + 1 只怪,全是 16 字节一条:记录区 16×6 = 96
+        byte[] payload = RichMap29();
         Assert.True(StartMapStride.TryFrom(payload, out StartMapStride rich));
         Assert.Equal((96, true, 0), (rich.Body, rich.Divisible, rich.Rest));
         Assert.Equal((1, 2, 3), (rich.Monsters, rich.Items, rich.Quads));
@@ -516,6 +607,55 @@ public class OnlineCalibrationLogTests
         Assert.Equal(4, notice.TrailingByteCount);
         Assert.True(StartMapStride.TryFrom(notice, out StartMapStride stride));
         Assert.Equal((64, true, 0, 4), (stride.Body, stride.Divisible, stride.Rest, stride.Monsters));
+    }
+
+    /// <summary>从解析出的通知算,怪、物品、四元组的个数各归各的字段(1 只怪、2 条物品、3 组四元组:不能串位)。</summary>
+    [Fact]
+    public void The_stride_of_a_parsed_notice_keeps_monsters_items_and_quads_in_their_own_fields()
+    {
+        byte[] payload = RichMap29();
+        Assert.Equal(117, payload.Length);
+        Assert.True(StartMapParser.TryParse(payload, out StartMapNotice notice));
+        Assert.Equal((1, 2, 3), (notice.Monsters.Count, notice.Items.Count, notice.Quads.Count));
+
+        Assert.True(StartMapStride.TryFrom(notice, out StartMapStride stride));
+
+        Assert.Equal((1, 2, 3), (stride.Monsters, stride.Items, stride.Quads));
+        Assert.Equal((17, 96, true, 0), (stride.FixedBytes, stride.Body, stride.Divisible, stride.Rest));
+    }
+
+    /// <summary>
+    /// 载荷长度是 0(读到了一个空载荷,不同于 -1 的"没有长度")也照样对账:地图类型 0 的固定部分 12 + 包尾 4,记录区是 -16——负的,不算整除、余数写 -1。
+    /// 只有"没有长度"(合成的空地图,-1)才不对账。
+    /// </summary>
+    [Fact]
+    public void A_notice_with_a_zero_length_is_still_reconciled_and_only_a_missing_length_is_refused()
+    {
+        StartMapNotice Make(int payloadLength) => new StartMapNotice(
+            3, 4, 0, 90001, 1, 2, 0, null, Array.Empty<StartMapMonsterRecord>(), Array.Empty<StartMapItemRecord>(), null,
+            Array.Empty<StartMapQuadRecord>(), 0, 0, payloadLength);
+
+        Assert.True(StartMapStride.TryFrom(Make(0), out StartMapStride zero));
+        Assert.Equal((12, -16, false, -1), (zero.FixedBytes, zero.Body, zero.Divisible, zero.Rest));
+        Assert.True(StartMapStride.TryFrom(Make(16), out StartMapStride bare));
+        Assert.Equal((0, true, 0), (bare.Body, bare.Divisible, bare.Rest));
+        Assert.False(StartMapStride.TryFrom(Make(-1), out _));
+    }
+
+    /// <summary>记录区为负(载荷比固定部分还短)时不是 16 的整数倍,即使它对 16 取余恰好是 0:-16 的余数是 0,但没有那么多字节可切。</summary>
+    [Theory]
+    [InlineData(0, 0, -16)]       // 地图类型 0:固定 12 + 包尾 4 = 16,总长 0 → -16
+    [InlineData(5, 1, -16)]       // 地图类型 1:固定 17 + 包尾 4 = 21,总长 5 → -16
+    [InlineData(5, 2, -16)]
+    [InlineData(-11, 1, -32)]
+    public void A_record_region_below_zero_is_never_divisible_even_when_its_remainder_is_zero(int payloadLength, int mapType, int body)
+    {
+        var stride = new StartMapStride(payloadLength, mapType, 0, 0, 0);
+
+        Assert.Equal(body, stride.Body);
+        Assert.Equal(0, stride.Body % StartMapStride.RecordBytes);
+        Assert.False(stride.Divisible);
+        Assert.Equal(-1, stride.Rest);
     }
 
     [Fact]
