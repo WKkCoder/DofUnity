@@ -143,6 +143,32 @@ public sealed class DungeonLookRuleTests
         Assert.Equal("unknown", DungeonMotionSet.KindName((DungeonMotionKind)(-1)));
     }
 
+    [Fact]
+    public void The_named_kinds_carry_the_bit_numbers_the_mask_documents_so_a_script_read_motion_misses_on_its_own_bit()
+    {
+        // 种类的数值就是位号(枚举的说明里写了):掩码第 n 位 = 第 n 号种类缺。别的测试要么用 (DungeonMotionKind)k 的强制转换造动作、要么两头都写枚举名,
+        // 看不出"名字本身的数值"被改成了别的(例如增益从 10 改成 11:掩码里的位号随之偏一位,不会撞车也不报错)。这里先把每个名字的数值钉成手写的字面数,
+        // 再让经脚本读出来的动作(小角色脚本:有 [buff motion],没有 move 与 dash)去缺图,逐个种类按位号手算掩码。
+        DungeonMotionKind[] named =
+        {
+            DungeonMotionKind.Rest, DungeonMotionKind.Waiting, DungeonMotionKind.Move, DungeonMotionKind.Dash, DungeonMotionKind.Attack, DungeonMotionKind.DashAttack,
+            DungeonMotionKind.Jump, DungeonMotionKind.JumpAttack, DungeonMotionKind.Damage, DungeonMotionKind.Down, DungeonMotionKind.Buff,
+        };
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }, named.Select(kind => (int)kind).ToArray());
+
+        // 小角色脚本里各种类用到的最大帧号:rest 3、waiting 7、attack 7(两段 3 与 7)、dashattack 3、jump 3、jumpattack 7、damage 7(3 与 7)、down 3、buff 7;move、dash 没有动作
+        using var fx = new GunnerShapedFixture();
+        AvatarClass cls = AvatarClass.FromChr(fx.Assets, fx.ChrPath, fx.JobTag);
+        var rule = new DungeonLookRule(fx.Assets, cls, DungeonMotionSet.Read(fx.Assets, fx.SetChrPath));
+
+        // 3 帧的图(第 0 到 2 帧):最大帧号 ≥ 3 的都缺——rest(0)、waiting(1)、attack(4)、dashattack(5)、jump(6)、jumpattack(7)、damage(8)、down(9)、buff(10) = 0x7F3(move 与 dash 没动作,2、3 位不置)
+        Assert.Equal(0x7F3, rule.MissingMotions(AvatarItem.Read(fx.Assets, cls, fx.RangeEquPath(3))));
+        // 5 帧的图:最大帧号 ≥ 5 的才缺——waiting(1)、attack(4)、jumpattack(7)、damage(8)、buff(10) = 0x592
+        Assert.Equal(0x592, rule.MissingMotions(AvatarItem.Read(fx.Assets, cls, fx.RangeEquPath(5))));
+        // 8 帧的图什么都不缺
+        Assert.Equal(0, rule.MissingMotions(AvatarItem.Read(fx.Assets, cls, fx.RangeEquPath(8))));
+    }
+
     // ------------------------------------------------------------------ 规则:帧数与最大帧号的边界
 
     [Theory]
