@@ -58,6 +58,19 @@ public sealed class JobCombatLookPlaceholderTests
         }
     }
 
+    /// <summary>装备栏的附加来源:固定给一份属性项(让主角面板的物攻、魔攻是非零且互不相同的数,对调才看得出来)。</summary>
+    private sealed class FixedOverlay : IEquipOverlay
+    {
+        private readonly IReadOnlyList<EquipStats> _terms;
+
+        public FixedOverlay(EquipStats terms)
+        {
+            _terms = new[] { terms };
+        }
+
+        public IReadOnlyList<EquipStats> Terms(EquipmentSlots slots) => _terms;
+    }
+
     private static (int, int, float, float) Equipment(RoomCombatSession s) => PlaceholderKit.Of(s.Panel.Equipment);
 
     /// <summary>每一次命中的伤害(按命中先后):按一次攻击键、放 600 毫秒,每步之后把新冒出来的怪物伤害数字收下;同时核对数字个数就是命中数、数字之和就是累计伤害。</summary>
@@ -495,6 +508,55 @@ public sealed class JobCombatLookPlaceholderTests
 
         Assert.Equal(new long[] { 160, 160, 160 }, damages);
         Assert.Equal(3, s.Kills);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void An_equipment_change_that_the_session_meets_after_it_took_over_the_progress_version_still_carries_the_new_panel_into_the_damage(int job)
+    {
+        // SyncProgress 里装备版本变了先走 ApplyEquipment,然后才按"进度版本"从属性重算面板。可会话自己加经验(没升级)时会把"进度版本"先记成最新的(GainExp),
+        // 装备变更之后就没有第二次重算:外观链接管的这一支得自己把面板(物攻魔攻照旧、装备加成换新)与战斗里用的攻击者都换成新的。
+        using GunnerLookWorld w = World(job, damageModel: true);
+        GunnerShapedFixture fx = w.Fx;
+        EquipStats attack = EquipStats.Empty.With(EquipStat.PhysicalAttack, 30).With(EquipStat.MagicalAttack, 10);      // 面板物攻 30、魔攻 10:互不相同才看得出对调
+
+        HeroProgress Progress(params GunnerShapedFixture.LookItem[] items)
+        {
+            HeroProgress p = w.NewHero();
+            p.Worn.Overlay = new FixedOverlay(attack);
+            if (items.Length > 0)
+            {
+                p.ApplyOnlineItems(GunnerLookWorld.Sync(items));
+            }
+            return p;
+        }
+
+        HeroProgress progress = Progress();
+        RoomCombatSession s = w.CreateSession(progress, true, 350, 360, 370);
+        Assert.True(s.JobLookActive);
+        Assert.Equal((30, 10), (s.Panel.PhysicalAttack, s.Panel.MagicalAttack));
+        Assert.Equal(Placeholder, Equipment(s));
+
+        progress.ApplyOnlineItems(GunnerLookWorld.Sync(fx.RingA));                // 服务端发来装备:一枚戒指(物攻 33),装备版本变
+        s.GainExp(1);                                                              // 没升级:会话把"进度版本"记成最新的,装备变更先被它盖过去
+        Assert.Equal(0, s.LevelUps);
+        s.SyncProgress();
+
+        Assert.True(s.JobLookActive);
+        Assert.Equal((30, 10), (s.Panel.PhysicalAttack, s.Panel.MagicalAttack));   // 物攻魔攻不对调
+        Assert.Equal((133, 60, 2.5f, 1.5f), Equipment(s));                         // 占位 100 + 戒指 33
+
+        // 对照:同样状态下(戒指在装备栏、同样的附加属性)新造的会话,每一击的伤害与它相同;并且与还没戴戒指的会话不同(不然这条对照什么也没证明)
+        RoomCombatSession reference = w.CreateSession(Progress(fx.RingA), true, 350, 360, 370);
+        reference.GainExp(1);
+        RoomCombatSession ringless = w.CreateSession(Progress(), true, 350, 360, 370);
+        List<long> got = HitDamages(s);
+        List<long> want = HitDamages(reference);
+        List<long> before = HitDamages(ringless);
+        Assert.Equal(3, got.Count);
+        Assert.Equal(want, got);
+        Assert.NotEqual(before, got);
     }
 }
 
