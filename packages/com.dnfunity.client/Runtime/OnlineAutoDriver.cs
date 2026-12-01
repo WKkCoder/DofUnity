@@ -23,6 +23,12 @@ namespace Dnf.Client
         /// <summary>角色门的等级上限可设的最大值(S-2)。</summary>
         public const int MaxLevelLimit = 99;
 
+        /// <summary>击杀上限可设的最小值(S-2)。</summary>
+        public const int MinKillLimit = 1;
+
+        /// <summary>击杀上限可设的最大值(S-2)。</summary>
+        public const int MaxKillLimit = 9999;
+
         private readonly SettlementChoice[] _settlementChoices;
 
         public OnlineAutoOptions(
@@ -32,7 +38,9 @@ namespace Dnf.Client
             IReadOnlyList<SettlementChoice> settlementChoices = null,
             int minClearTimeSeconds = 0,
             int? maxLevel = null,
-            bool requireSlayer = false)
+            bool requireSlayer = false,
+            int? killLimit = null,
+            bool startRoomOnly = false)
         {
             if (characterSlot < 0)
             {
@@ -54,12 +62,18 @@ namespace Dnf.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(maxLevel), maxLevel, "等级上限必须在 1..99");
             }
+            if (killLimit.HasValue && (killLimit.Value < MinKillLimit || killLimit.Value > MaxKillLimit))
+            {
+                throw new ArgumentOutOfRangeException(nameof(killLimit), killLimit, "击杀上限必须在 1..9999");
+            }
             CharacterSlot = characterSlot;
             DungeonId = dungeonId;
             DungeonMode = dungeonMode;
             MinClearTimeSeconds = minClearTimeSeconds;
             MaxLevel = maxLevel;
             RequireSlayer = requireSlayer;
+            KillLimit = killLimit;
+            StartRoomOnly = startRoomOnly;
             if (settlementChoices == null || settlementChoices.Count == 0)
             {
                 _settlementChoices = new[] { SettlementChoice.ReturnToTown };
@@ -94,6 +108,15 @@ namespace Dnf.Client
         /// <summary>角色门是否启用(设了等级上限或要求鬼剑士)。</summary>
         public bool GateEnabled => MaxLevel.HasValue || RequireSlayer;
 
+        /// <summary>击杀上限(1..9999);null = 不限。本局击杀数(<c>HostedRoomRun.Reported + Dropped</c>)到了它就走有界离开回城(S-2)。</summary>
+        public int? KillLimit { get; }
+
+        /// <summary>只清起始房(S-2):起始房怪全灭、还没换过房就走有界离开回城;与击杀上限并用谁先到谁走。</summary>
+        public bool StartRoomOnly { get; }
+
+        /// <summary>驱动器自己的每局上限(击杀数、只清起始房)是否启用;每局时长上限在进副本控制器里,不在这里。</summary>
+        public bool BoundsEnabled => KillLimit.HasValue || StartRoomOnly;
+
         public override string ToString()
         {
             string text = "OnlineAutoOptions(char=" + CharacterSlot
@@ -108,6 +131,14 @@ namespace Dnf.Client
             if (RequireSlayer)
             {
                 text += ",requireSlayer=true";
+            }
+            if (KillLimit.HasValue)
+            {
+                text += ",killLimit=" + KillLimit.Value.ToString(CultureInfo.InvariantCulture);
+            }
+            if (StartRoomOnly)
+            {
+                text += ",startRoomOnly=true";
             }
             return text + ")";
         }
@@ -141,6 +172,8 @@ namespace Dnf.Client
             List<SettlementChoice> settleChoices = null;
             int? maxLevel = null;
             bool requireSlayer = false;
+            int? killLimit = null;
+            bool startRoomOnly = false;
 
             for (int i = 0; i < args.Count; i++)
             {
@@ -205,6 +238,18 @@ namespace Dnf.Client
                     case "-dnfonlineauto-requireslayer":
                         requireSlayer = true;
                         break;
+                    case "-dnfonlineauto-killlimit":
+                        if (next == null || !TryParseNonNegativeInt(next, out int boundKills) || boundKills < MinKillLimit || boundKills > MaxKillLimit)
+                        {
+                            error = "BadKillLimit";
+                            return false;
+                        }
+                        killLimit = boundKills;
+                        i++;
+                        break;
+                    case "-dnfonlineauto-startroomonly":
+                        startRoomOnly = true;
+                        break;
                 }
             }
 
@@ -218,7 +263,7 @@ namespace Dnf.Client
                 return true;
             }
 
-            options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec, maxLevel, requireSlayer);
+            options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec, maxLevel, requireSlayer, killLimit, startRoomOnly);
             return true;
         }
 
@@ -308,6 +353,7 @@ namespace Dnf.Client
         private HostedRoomRun _activeRun;
         private HostedRoomBot _roomBot;
         private bool _resultLogged;
+        private DungeonBound _bound;   // S-2:驱动器自己(击杀数 / 起始房)已经请求过的有界离开;请求之后房间冻结,等控制器确认回城
 
         public OnlineAutoDriver(OnlineAutoOptions options, Action<string> log = null)
         {
@@ -527,6 +573,13 @@ namespace Dnf.Client
                         Fail("town", elapsedMs);
                         return;
                     }
+                    if (dungeonController != null && dungeonController.LandedBound != DungeonBound.None)
+                    {
+                        // S-2:有界收场(时限 / 击杀数 / 起始房清完)经统一离开过程确认回了城镇:预期内的结束,按成功收场(只有确认回城才会置 LandedBound)
+                        _log?.Invoke("DNF_ONLINE_AUTO bound=" + OnlineRunBounds.Token(dungeonController.LandedBound));
+                        CompleteSuccess(elapsedMs);
+                        return;
+                    }
                     if (_awaitingFinalTown)
                     {
                         CompleteSuccess(elapsedMs);
@@ -604,13 +657,13 @@ namespace Dnf.Client
                         Stage = "dungeon";
                         _expectedTownReturn = false;
                         _settlementChosenForCurrentActive = false;
-                        StepDungeonCombat(flow.Run as HostedRoomRun, deltaMs, elapsedMs);
+                        StepDungeonCombat(flow.Run as HostedRoomRun, dungeonController, deltaMs, elapsedMs);
                     }
                     break;
             }
         }
 
-        private void StepDungeonCombat(HostedRoomRun run, double deltaMs, long elapsedMs)
+        private void StepDungeonCombat(HostedRoomRun run, OnlineDungeonFlowController dungeonController, double deltaMs, long elapsedMs)
         {
             if (run == null)
             {
@@ -619,6 +672,7 @@ namespace Dnf.Client
             if (!ReferenceEquals(_activeRun, run))
             {
                 _activeRun = run;
+                _bound = DungeonBound.None;
                 double minClearMs = _options.MinClearTimeSeconds * 1000.0;
                 double totalLimitMs = Math.Max(HostedRoomBot.DefaultTotalLimitMs, minClearMs + 120000.0);
                 _roomBot = new HostedRoomBot(totalLimitMs, HostedRoomBot.DefaultNoProgressLimitMs)
@@ -626,11 +680,52 @@ namespace Dnf.Client
                     MinClearTimeMs = minClearMs,
                 };
             }
+            if (_bound != DungeonBound.None || (dungeonController != null && dungeonController.RequestedBound != DungeonBound.None))
+            {
+                // S-2:有界离开已经请求(本驱动器的击杀数 / 起始房,或控制器的每局时限):房间冻结,不再推进房间自动机也不再让房间走时间——
+                // 再打下去可能打完最后一间走通关结算、或主角倒下走失败收场,都会和在途的离开抢收场。等控制器确认回城(城镇里看 LandedBound)或按未确认收场。
+                return;
+            }
             _roomBot.Advance(run, deltaMs);
             if (_roomBot.Stopped && _roomBot.Reason != HostedBotStop.Settled)
             {
                 Fail("dungeon", elapsedMs);
+                return;
             }
+            if (_options.BoundsEnabled && dungeonController != null)
+            {
+                DungeonBound bound = EvaluateBound(run);
+                if (bound != DungeonBound.None && dungeonController.RequestBoundedLeave(bound))
+                {
+                    _bound = bound;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 每局上限的判定(S-2,击杀数与起始房;时长在控制器里):击杀上限先于起始房(同一帧都到按击杀上限),
+        /// 都没到返回 <see cref="DungeonBound.None"/>。局已经结束(通关、放弃、失败)或"最后一间的怪已经全死"(没有下一间出口,服务端的通关结算随后就到)
+        /// 时不再抢在它前面发离开,走自然收场。击杀数 = <c>Reported + Dropped</c>(整局累计、每只出生点怪只算一次、不含召唤物)。
+        /// </summary>
+        internal DungeonBound EvaluateBound(HostedRoomRun run)
+        {
+            if (run.Finished || run.Aborted || run.Failed)
+            {
+                return DungeonBound.None;
+            }
+            if (!run.ExitSide.HasValue && run.Room.AliveCount <= 0)
+            {
+                return DungeonBound.None;      // 最后一间(或单房间)的怪已经全死:通关结算随后就到,不抢在它前面发离开
+            }
+            if (_options.KillLimit.HasValue && run.Reported + run.Dropped >= _options.KillLimit.Value)
+            {
+                return DungeonBound.KillLimit;
+            }
+            if (_options.StartRoomOnly && run.RoomsEntered == 1 && run.RoomCleared)
+            {
+                return DungeonBound.StartRoomDone;
+            }
+            return DungeonBound.None;
         }
 
         private void StepSettlement(OnlineSettlementController settle, long elapsedMs)
