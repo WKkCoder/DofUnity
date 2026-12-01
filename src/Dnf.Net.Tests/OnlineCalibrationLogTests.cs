@@ -13,6 +13,9 @@ public class OnlineCalibrationLogTests
 
     private static bool IsCalib(string line) => line.StartsWith(OnlineCombatLog.CalibPrefix + " ", StringComparison.Ordinal);
 
+    // 某一类校准行:settlement(C(e))、return(C(f))、startmap(C(c))
+    private static bool IsCalibOf(string line, string kind) => line.StartsWith(OnlineCombatLog.CalibPrefix + " " + kind + " ", StringComparison.Ordinal);
+
     // ======== C(e) 结算两段到达的序号与毫秒 ========
 
     [Fact]
@@ -115,7 +118,9 @@ public class OnlineCalibrationLogTests
         string[] on = await RunOneMonsterFight(calibration: true);
 
         Assert.DoesNotContain(off, IsCalib);
-        Assert.Equal(2, on.Count(IsCalib));
+        Assert.Equal(2, on.Count(l => IsCalibOf(l, "settlement")));
+        Assert.Single(on, l => IsCalibOf(l, "startmap"));              // 起始房间那一条(C(c))
+        Assert.Equal(3, on.Count(IsCalib));                            // 没有别的校准行(没放弃,所以没有回城串)
         Assert.Equal(off, on.Where(l => !IsCalib(l)).ToArray());
     }
 
@@ -249,7 +254,8 @@ public class OnlineCalibrationLogTests
             "DNF_NET stage=combat calib return seen=5 complete=true inorder=true order=9>24>3>36>2 ms9=10 ms24=20 ms3=30 ms36=40 ms2=50",
             lines[lines.Length - 2]);
         Assert.StartsWith("DNF_NET stage=combat ended outcome=GaveUp ", lines[lines.Length - 1], StringComparison.Ordinal);
-        Assert.Equal(1, lines.Count(IsCalib));
+        Assert.Equal(1, lines.Count(l => IsCalibOf(l, "return")));
+        Assert.Equal(2, lines.Count(IsCalib));                        // 回城串一行加起始房间一行,没有结算(没清图)
     }
 
     /// <summary>
@@ -318,6 +324,7 @@ public class OnlineCalibrationLogTests
         Assert.Equal(
             "DNF_NET stage=combat calib return seen=5 complete=true inorder=true order=9>24>3>36>2 ms9=10 ms24=20 ms3=30 ms36=40 ms2=50",
             lines[lines.Length - 2]);
+        Assert.DoesNotContain(lines, l => IsCalibOf(l, "startmap"));  // 离开用的空地图没有载荷长度,不对账
     }
 
     /// <summary>缺省关:同一串帧一行 calib 也没有;打开之后去掉校准行的日志与关着时逐行相同、结局与计数不变。</summary>
@@ -328,10 +335,259 @@ public class OnlineCalibrationLogTests
         (OnlineDungeonCombatResult onResult, string[] on) = await RunRealReturnString(calibration: true);
 
         Assert.DoesNotContain(off, IsCalib);
-        Assert.Equal(1, on.Count(IsCalib));
+        Assert.Single(on, l => IsCalibOf(l, "return"));
+        Assert.Equal(2, on.Count(IsCalib));                           // 回城串一行加起始房间一行
         Assert.Equal(off, on.Where(l => !IsCalib(l)).ToArray());
         Assert.Equal(offResult.Outcome, onResult.Outcome);
         Assert.Equal(offResult.PassthroughCount, onResult.PassthroughCount);
         Assert.Equal(offResult.EnvelopesUnopened, onResult.EnvelopesUnopened);
+    }
+
+    // ======== C(c) 起始地图(0/29)的怪记录步长对账 ========
+
+    // 真服形态的 0/29 载荷:合成的起始地图(地图类型 1、无物品、无四元组)后面接 4 字节包尾——17 + 16×N + 4 字节
+    private static byte[] RealShapedMap29(int monsters, int baseId = CombatKit.BaseId, int cellX = 3, int cellY = 4)
+    {
+        return CombatKit.Map29Payload(CombatKit.Sequential(monsters, baseId), cellX, cellY).Concat(new byte[4]).ToArray();
+    }
+
+    // 假设服务端按 17 字节写怪记录:21 + 17×N 字节,记录区全零(用 16 字节步长去读也能读成功:个数全是 0,多出的字节算尾巴)
+    private static byte[] SeventeenByteStepMap29(int monsters)
+    {
+        return new NoticePayloadBuilder()
+            .U8(3).U8(4).U8(0).I32(90001).U8(1).U8(2).U8(1)        // 头 10 字节,地图类型 1
+            .U16(905).U8(monsters).Raw(new byte[17 * monsters])
+            .U8(0).U8(0x63).U8(0).U8(0).Raw(new byte[4])
+            .ToArray();
+    }
+
+    [Fact]
+    public void The_stride_check_divides_the_record_region_by_sixteen()
+    {
+        // 真服形态:4 只怪 85 字节(17 + 64 + 4)、8 只怪 149 字节;记录区 64、128,整除,余 0
+        Assert.True(StartMapStride.TryFrom(RealShapedMap29(4), out StartMapStride four));
+        Assert.Equal((17, 64, true, 0), (four.FixedBytes, four.Body, four.Divisible, four.Rest));
+        Assert.Equal((4, 0, 0), (four.Monsters, four.Items, four.Quads));
+        Assert.True(StartMapStride.TryFrom(RealShapedMap29(8), out StartMapStride eight));
+        Assert.Equal((128, true, 0), (eight.Body, eight.Divisible, eight.Rest));
+        Assert.Equal(85, RealShapedMap29(4).Length);
+        Assert.Equal(149, RealShapedMap29(8).Length);
+
+        // 假设怪记录是 17 字节:4 只怪 89 字节,记录区 68,不整除,余数 4(正好等于怪数——17 字节步长的特征)
+        Assert.True(StartMapStride.TryFrom(SeventeenByteStepMap29(4), out StartMapStride seventeen));
+        Assert.Equal(89, SeventeenByteStepMap29(4).Length);
+        Assert.Equal((68, false, 4), (seventeen.Body, seventeen.Divisible, seventeen.Rest));
+        Assert.Equal((4, 0, 0), (seventeen.Monsters, seventeen.Items, seventeen.Quads));
+        Assert.True(StartMapStride.TryFrom(SeventeenByteStepMap29(9), out StartMapStride nine));
+        Assert.Equal((21 + 17 * 9 - 21, false, 9), (nine.Body, nine.Divisible, nine.Rest));
+
+        // 合成载荷没有包尾:少 4 字节,记录区 = 16×N − 4,余 12(与 tail=-4 同一个事实)
+        Assert.True(StartMapStride.TryFrom(CombatKit.Map29Payload(CombatKit.Sequential(3)), out StartMapStride noFooter));
+        Assert.Equal((44, false, 12, 3), (noFooter.Body, noFooter.Divisible, noFooter.Rest, noFooter.Monsters));
+    }
+
+    [Fact]
+    public void The_stride_check_counts_items_and_quads_and_handles_the_short_map_type()
+    {
+        // 2 条物品 + 3 组四元组 + 1 只怪,全是 16 字节一条:记录区 16×6 = 96
+        byte[] payload = new NoticePayloadBuilder()
+            .U8(3).U8(4).U8(0).I32(90001).U8(1).U8(2).U8(2)                    // 地图类型 2 也带地图体
+            .U16(905)
+            .U8(1).Raw(new byte[16])
+            .U8(2).Raw(new byte[32])
+            .U8(0x63)
+            .U8(3).Raw(new byte[48])
+            .U8(0)
+            .Raw(new byte[4])
+            .ToArray();
+        Assert.True(StartMapStride.TryFrom(payload, out StartMapStride rich));
+        Assert.Equal((96, true, 0), (rich.Body, rich.Divisible, rich.Rest));
+        Assert.Equal((1, 2, 3), (rich.Monsters, rich.Items, rich.Quads));
+
+        // 地图类型 0:没有地图体,固定字段 12 字节,K=0、playerIndex 之后只剩包尾:记录区 0
+        byte[] shortMap = new NoticePayloadBuilder().U8(3).U8(4).U8(0).I32(90001).U8(1).U8(2).U8(0).U8(0).U8(0).Raw(new byte[4]).ToArray();
+        Assert.Equal(16, shortMap.Length);
+        Assert.True(StartMapStride.TryFrom(shortMap, out StartMapStride bare));
+        Assert.Equal((12, 0, true, 0), (bare.FixedBytes, bare.Body, bare.Divisible, bare.Rest));
+        Assert.Equal((0, 0, 0), (bare.Monsters, bare.Items, bare.Quads));
+    }
+
+    [Fact]
+    public void The_stride_check_survives_a_payload_that_does_not_parse_and_refuses_one_with_no_map_type()
+    {
+        // 声明 200 只怪却没有数据:解析失败,个数记 -1,长度与记录区照样算:13 − 17 − 4 = -8,不算整除,余数没有意义(-1)
+        byte[] broken = new NoticePayloadBuilder().U8(3).U8(4).U8(0).I32(90001).U8(1).U8(2).U8(1).U16(905).U8(200).ToArray();
+        Assert.Equal(13, broken.Length);
+        Assert.True(StartMapStride.TryFrom(broken, out StartMapStride stride));
+        Assert.Equal((-8, false, -1), (stride.Body, stride.Divisible, stride.Rest));
+        Assert.Equal((-1, -1, -1), (stride.Monsters, stride.Items, stride.Quads));
+
+        // 恰好 10 字节(读得出 mapType):12 + 4 = 16 字节的固定部分都不够,记录区 -6
+        Assert.True(StartMapStride.TryFrom(new byte[10], out StartMapStride ten));
+        Assert.Equal(-6, ten.Body);
+
+        // 读不出 mapType、null:没有结果
+        Assert.False(StartMapStride.TryFrom(new byte[9], out _));
+        Assert.False(StartMapStride.TryFrom(new byte[0], out _));
+        Assert.False(StartMapStride.TryFrom((byte[])null, out _));
+        Assert.False(StartMapStride.TryFrom((StartMapNotice)null, out _));
+    }
+
+    [Fact]
+    public void A_parsed_notice_remembers_the_payload_length_and_a_synthetic_one_does_not()
+    {
+        byte[] payload = RealShapedMap29(4);
+        Assert.True(StartMapParser.TryParse(payload, out StartMapNotice notice));
+        Assert.Equal(85, notice.PayloadLength);
+        Assert.Equal(4, notice.TrailingByteCount);
+        Assert.True(StartMapStride.TryFrom(notice, out StartMapStride stride));
+        Assert.Equal((64, true, 0, 4), (stride.Body, stride.Divisible, stride.Rest, stride.Monsters));
+    }
+
+    [Fact]
+    public void The_start_map_calibration_line_has_the_documented_shape()
+    {
+        Assert.Equal(
+            "DNF_NET stage=combat calib startmap seq=1 div16=true rest=0 body=64 monsters=4 items=0 quads=0",
+            OnlineCombatLog.CalibStartMap(1, new StartMapStride(85, 1, 4, 0, 0)));
+        Assert.Equal(
+            "DNF_NET stage=combat calib startmap seq=2 div16=false rest=4 body=68 monsters=4 items=0 quads=0",
+            OnlineCombatLog.CalibStartMap(2, new StartMapStride(89, 1, 4, 0, 0)));
+        Assert.Equal(
+            "DNF_NET stage=combat calib startmap seq=3 div16=false rest=- body=-8 monsters=- items=- quads=-",
+            OnlineCombatLog.CalibStartMap(3, new StartMapStride(13, 1, -1, -1, -1)));
+        Assert.Equal(
+            "DNF_NET stage=combat calib startmap seq=4 div16=true rest=0 body=96 monsters=1 items=2 quads=3",
+            OnlineCombatLog.CalibStartMap(4, new StartMapStride(117, 2, 1, 2, 3)));
+    }
+
+    /// <summary>进副本拿到的起始房间是第 1 条,紧挨在 begin 行之后;真服形态(4 只怪 85 字节)整除、余 0、记录区 64。</summary>
+    [Fact]
+    public async Task The_entry_room_is_reconciled_right_after_the_begin_line()
+    {
+        int[] ids = CombatKit.Sequential(4);
+        Assert.True(StartMapParser.TryParse(RealShapedMap29(4), out StartMapNotice map));
+        var server = new FakeCombatServer(ids);
+        var session = CombatFakeSession.ForServer(server);
+        OnlineDungeonCombatOptions options = CombatKit.Options();
+        options.CalibrationLog = true;
+        options.CalibrationClockMs = () => 0;
+        var runner = new OnlineDungeonCombatRunner(session, null, options);
+        var log = new HostTestKit.LogSink();
+        for (int i = 0; i < ids.Length; i++)
+        {
+            Assert.True(runner.PostKill(i));
+        }
+
+        OnlineDungeonCombatResult r = await GatewayTestSupport.Bounded(runner.RunAsync(map, log.Add), 20);
+
+        Assert.Equal(OnlineDungeonCombatOutcome.ReturnReady, r.Outcome);
+        string[] lines = log.Lines;
+        Assert.Equal(Prefix + " begin monsters=4 duplicateNumbers=0", lines[0]);
+        Assert.Equal(Prefix + " calib startmap seq=1 div16=true rest=0 body=64 monsters=4 items=0 quads=0", lines[1]);
+        Assert.Single(lines, l => IsCalibOf(l, "startmap"));
+    }
+
+    private static List<CombatKit.ServerFrame> WithRealFooter(List<CombatKit.ServerFrame> frames)
+    {
+        return frames
+            .Select(f => f.Class == CombatKit.Noti && f.Id == 29 ? new CombatKit.ServerFrame(f.Class, f.Id, f.Payload.Concat(new byte[4]).ToArray()) : f)
+            .ToList();
+    }
+
+    // 两间房:第一间 2 只、第二间 3 只;服务端回的第二间起始地图补上真服形态的 4 字节包尾
+    private static async Task<string[]> RunTwoRoomWalk(bool calibration)
+    {
+        var plans = new[]
+        {
+            new FakeMultiRoomServer.RoomPlan(0, 0, CombatKit.Sequential(2)),
+            new FakeMultiRoomServer.RoomPlan(1, 0, CombatKit.Sequential(3, RoomKit.SecondBaseId)),
+        };
+        var server = new FakeMultiRoomServer(plans);
+        server.AllowGatePosition(901, 902);
+        var session = new CombatFakeSession { Respond = (cls, id, payload) => WithRealFooter(server.Handle(cls, id, payload)) };
+        OnlineDungeonCombatOptions options = CombatKit.Options();
+        options.CalibrationLog = calibration;
+        options.CalibrationClockMs = () => 0;
+        var runner = new OnlineDungeonCombatRunner(session, null, options);
+        var log = new HostTestKit.LogSink();
+        Assert.True(StartMapParser.TryParse(CombatKit.Map29Payload(plans[0].Ids, 0, 0, 905).Concat(new byte[4]).ToArray(), out StartMapNotice map));
+        Assert.True(runner.PostKill(0, 0));
+        Assert.True(runner.PostKill(0, 1));
+        Assert.True(runner.PostMoveRoom(0, RoomKit.Move(1, 0, 901, 902)));
+
+        Task<OnlineDungeonCombatResult> run = GatewayTestSupport.Bounded(runner.RunAsync(map, log.Add), 20);
+        await CombatKit.WaitUntil(
+            () => runner.Machine != null && runner.Machine.Room == 1 && runner.Machine.LoadState == OnlineRoomLoadState.None,
+            "进了第二间且装载握手完成");
+        for (int i = 0; i < plans[1].Ids.Length; i++)
+        {
+            Assert.True(runner.PostKill(1, i));
+        }
+        OnlineDungeonCombatResult r = await run;
+
+        Assert.Equal(OnlineDungeonCombatOutcome.ReturnReady, r.Outcome);
+        return log.Lines;
+    }
+
+    /// <summary>
+    /// 换房换来的起始地图是第 2 条,排在这一帧引出的 RoomEntered 事件行之后(那一行的 <c>tail=0</c> 与这里的整除、余 0 是同一个事实);
+    /// 第二间 3 只怪:17 + 48 + 4 = 69 字节,记录区 48。
+    /// </summary>
+    [Fact]
+    public async Task A_room_change_adds_its_own_reconciliation_line_after_the_room_entered_event()
+    {
+        string[] lines = await RunTwoRoomWalk(calibration: true);
+
+        int entered = Array.IndexOf(lines, Prefix + " event=RoomEntered room=1 roomMonsters=3 tail=0 total=5");
+        Assert.True(entered >= 0, "应当有 RoomEntered 行");
+        Assert.Equal(Prefix + " calib startmap seq=2 div16=true rest=0 body=48 monsters=3 items=0 quads=0", lines[entered + 1]);
+        Assert.Equal(Prefix + " calib startmap seq=1 div16=true rest=0 body=32 monsters=2 items=0 quads=0", lines[1]);
+        Assert.Equal(2, lines.Count(l => IsCalibOf(l, "startmap")));
+    }
+
+    /// <summary>缺省关:换房整局一行 calib 也没有;打开之后去掉 calib 行与关着逐行相同(RoomEntered 的 <c>tail=</c> 等既有行不变)。</summary>
+    [Fact]
+    public async Task The_start_map_calibration_is_off_by_default_and_never_changes_the_other_lines()
+    {
+        string[] off = await RunTwoRoomWalk(calibration: false);
+        string[] on = await RunTwoRoomWalk(calibration: true);
+
+        Assert.DoesNotContain(off, IsCalib);
+        Assert.Equal(off, on.Where(l => !IsCalib(l)).ToArray());
+    }
+
+    /// <summary>
+    /// 不是换房换来的(没有在途的换房请求)和解析不了的 0/29 同样对账:个数写 <c>-</c>,长度与记录区照样算;写满 <see cref="OnlineDungeonCombatRunner.MaxCalibStartMapLines"/> 条之后不再写。
+    /// </summary>
+    [Fact]
+    public async Task Unsolicited_and_unparseable_start_maps_are_reconciled_too_and_the_lines_are_capped()
+    {
+        var session = new CombatFakeSession();
+        using var cts = new CancellationTokenSource();
+        OnlineDungeonCombatOptions options = CombatKit.Options();
+        options.CalibrationLog = true;
+        options.CalibrationClockMs = () => 0;
+        var runner = new OnlineDungeonCombatRunner(session, null, options);
+        var log = new HostTestKit.LogSink();
+        Task<OnlineDungeonCombatResult> run = GatewayTestSupport.Bounded(runner.RunAsync(CombatKit.Map(CombatKit.Sequential(1)), log.Add, cts.Token), 20);
+        byte[] broken = new NoticePayloadBuilder().U8(3).U8(4).U8(0).I32(90001).U8(1).U8(2).U8(1).U16(905).U8(200).ToArray();
+        int frames = OnlineDungeonCombatRunner.MaxCalibStartMapLines + 6;
+        for (int i = 0; i < frames; i++)
+        {
+            session.Push(new CombatKit.ServerFrame(CombatKit.Noti, 29, broken));
+        }
+        await CombatKit.WaitUntil(() => runner.Machine != null && runner.Machine.PassthroughCount >= frames, "解析不了的起始地图都被当作透传消费");
+        cts.Cancel();
+
+        OnlineDungeonCombatResult r = await run;
+
+        Assert.Equal(OnlineDungeonCombatOutcome.Cancelled, r.Outcome);
+        string[] startMaps = log.Lines.Where(l => IsCalibOf(l, "startmap")).ToArray();
+        Assert.Equal(64, OnlineDungeonCombatRunner.MaxCalibStartMapLines);
+        Assert.Equal(64, startMaps.Length);
+        Assert.Equal(Prefix + " calib startmap seq=1 div16=false rest=12 body=12 monsters=1 items=0 quads=0", startMaps[0]);      // 合成的起始房间没有包尾
+        Assert.Equal(Prefix + " calib startmap seq=2 div16=false rest=- body=-8 monsters=- items=- quads=-", startMaps[1]);
+        Assert.Equal(Prefix + " calib startmap seq=64 div16=false rest=- body=-8 monsters=- items=- quads=-", startMaps[63]);
     }
 }
