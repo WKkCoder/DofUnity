@@ -1736,6 +1736,7 @@ EOF
     append "DNF_AUDIO disabled NullReferenceException at Foo.Bar" append "DNF_SAVE problem IOException at Baz.Qux"
   st_tail_case "NT16 门拒绝日志交给 check_run_log：原样返回 64、只打印门拒绝行，不走降级异常提示" check_run_log 64 "DNF_E2E_GATE reject reason=level" "" "$_ST_GATE" \
     append "NullReferenceException at Foo.Bar"
+  st_tail_case "NT17 命名空间限定的类型（点号紧挨着 Exception）也数" check_run_log 0 "${good_out}"$'\n'"DNF_E2E_NOTE caught=1" "" "$_ST_GOOD" append "System.Exception at Foo.Bar"
 
   # ---- 播放器退出之后的收尾（finish_player_run = 头行 + 日志里的 DNF_ONLINE / DNF_ONLINE_AUTO 行 + 按播放器退出码分流）----
   # 参数：名称 播放器退出码 形态 最大秒数 期望重试数 期望退出码 期望 stdout 末尾 期望 stderr 基准日志 [变换…]

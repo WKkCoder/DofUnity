@@ -53,6 +53,7 @@ public sealed class OnlineRunBoundsTests
     [InlineData("100", 100)]
     [InlineData("3599", 3599)]
     [InlineData("3600", 3600)]
+    [InlineData("000000090", 90)]   // 恰好九个字符(前导零):在位数上限之内,按十进制 90
     public void A_value_inside_one_to_3600_is_accepted(string text, int expected)
     {
         bool ok = OnlineRunBounds.TryParseMaxDungeonSeconds(new[] { Flag, text }, out int seconds, out string error);
@@ -77,6 +78,7 @@ public sealed class OnlineRunBoundsTests
     [InlineData("1234567890")]
     [InlineData("99999999999999999999")]
     [InlineData("-dnfonlineauto")]
+    [InlineData("0000000090")]      // 十个字符(前导零),数值在范围里,但超过九位的位数上限:与脚本的校验一致,不交给运行时的整数解析
     public void A_value_outside_the_range_or_not_plain_digits_is_rejected_with_a_sanitized_code(string text)
     {
         bool ok = OnlineRunBounds.TryParseMaxDungeonSeconds(new[] { Flag, text }, out int seconds, out string error);
