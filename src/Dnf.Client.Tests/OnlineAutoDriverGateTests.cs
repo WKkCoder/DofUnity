@@ -201,6 +201,29 @@ public sealed class OnlineAutoDriverGateTests
         AssertRejected(s, "job", "1", "5");
     }
 
+    [Fact]
+    public void The_gate_decides_on_the_first_character_select_frame_before_any_cursor_key_is_pressed()
+    {
+        // 槽 0 与槽 7 都不合格:要槽 7 得先走光标(右一格、下一行),但门在走光标之前就判定——
+        // 两种情况在同一帧拒绝,拒绝之前连方向键都没按过(先走光标再判门会让槽 7 的拒绝晚两帧)。
+        var roster = new List<OnlineCharacterEntry> { Entry(901, job: 1, level: 5) };
+        for (int i = 1; i < 7; i++)
+        {
+            roster.Add(Entry((ushort)(901 + i), job: 0, level: 5));
+        }
+        roster.Add(Entry(908, job: 1, level: 5));
+
+        var near = new Shell(Gate(10, true, slot: 0), roster.ToArray());
+        near.Run();
+        var far = new Shell(Gate(10, true, slot: 7), roster.ToArray());
+        far.Run();
+
+        AssertRejected(near, "job", "1", "5");
+        AssertRejected(far, "job", "1", "5");
+        Assert.True(near.FinishedAt > 0);
+        Assert.Equal(near.FinishedAt, far.FinishedAt);
+    }
+
     // ------------------------------------------------------------------ 回退的角色同样要过门
 
     [Fact]

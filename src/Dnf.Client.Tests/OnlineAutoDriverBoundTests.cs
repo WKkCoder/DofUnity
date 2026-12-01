@@ -221,6 +221,22 @@ public sealed class OnlineAutoDriverBoundTests
     }
 
     [Fact]
+    public void The_leave_line_keeps_the_reported_and_the_dropped_kills_in_their_own_fields()
+    {
+        // 保护:离开行里 reported 与 dropped 各写各的(不能写反):上报回调一律拒绝时,所有击杀都算"已丢弃",已上报恒为 0。
+        using var h = new BoundRig(new OnlineAutoOptions(killLimit: 2));
+        UseHeldClearRun(h, monsters: 6, withExit: false, reportKill: _ => false);
+        h.Rig.Flow.EnterTown("boot");
+
+        h.PumpUntil(() => h.Driver.Finished, "driver finished");
+
+        AssertEndedOkBounded(h, "kill-limit");
+        (_, int reported, int dropped, _, _) = LeaveLine(h.Rig);
+        Assert.Equal(0, reported);
+        Assert.True(dropped >= 2 && dropped < 6, "击杀数:" + dropped);
+    }
+
+    [Fact]
     public void The_room_is_frozen_once_the_leave_is_requested()
     {
         // 保护:离开请求之后驱动器不再推进房间自动机、也不再让房间走时间——再打下去可能打完最后一间走通关、或主角倒下走失败,和在途的离开抢收场。

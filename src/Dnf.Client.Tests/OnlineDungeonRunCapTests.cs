@@ -94,6 +94,23 @@ public sealed class OnlineDungeonRunCapTests
         Assert.DoesNotContain(rig.Logs(), l => l.Contains("event=leave", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void A_zero_cap_means_no_cap_just_like_unset()
+    {
+        // 保护:时限 0 不是"进图即离开",而是不限时(和没设一样);只有大于 0 才有时限。
+        using var rig = CapRig(TimeSpan.Zero);
+        ServeRoomDungeon(rig, 2, _ => TownFrames());
+        long start = EnterFightAt(rig);
+
+        PollAt(rig, start + 1);
+        PollAt(rig, start + 3_600_000);
+
+        Assert.Equal(OnlineDungeonFlowPhase.InDungeon, rig.Ctrl.Phase);
+        Assert.Equal(0, GiveUpCommands(rig));
+        Assert.Null(rig.Ctrl.ActiveNotice);
+        Assert.Equal(DungeonBound.None, rig.Ctrl.RequestedBound);
+    }
+
     // ---------- 到点离开 ----------
 
     [Fact]
@@ -328,6 +345,41 @@ public sealed class OnlineDungeonRunCapTests
         Assert.Equal(2, GiveUpCommands(rig));
         Assert.Equal(2, rig.Flow.GiveUps);
         Assert.Equal(0, rig.Flow.Failures);
+    }
+
+    [Fact]
+    public void The_second_run_is_timed_and_hinted_from_its_own_request_to_enter()
+    {
+        // 保护:起算点与"提示已出过"都按局重置——第二局不沿用第一局的起算点(否则一进图就超时),
+        // 也不沿用第一局的"提示已出过"(否则第二局不再提示)。第二局的进图请求远远晚于第一局。
+        using var rig = CapRig(TimeSpan.FromSeconds(100));
+        ServeRoomDungeon(rig, 2, _ => TownFrames());
+        long first = EnterFightAt(rig);
+        PollAt(rig, first + 40_000);
+        Assert.Equal(DungeonSelectNoticeKind.RunCapSoon, rig.Ctrl.ActiveNotice.Kind);   // 第一局的提示
+        PollAt(rig, first + 100_000);                                                  // 第一局到时限
+        rig.PumpUntil(() => rig.Flow.Stage == GameStage.Town && rig.Ctrl.Phase == OnlineDungeonFlowPhase.Idle);
+        Assert.Equal(DungeonBound.RunCap, rig.Ctrl.LandedBound);
+
+        long second = first + 1_000_000;
+        PollAt(rig, second);                                                           // 城镇里轮询一次:第二局从这一刻起算
+        rig.Flow.EnterSelect("again");
+        rig.ConfirmSelected();
+        rig.PumpUntil(() => rig.Ctrl.Phase == OnlineDungeonFlowPhase.InDungeon);
+
+        Assert.Equal(OnlineDungeonFlowPhase.InDungeon, rig.Ctrl.Phase);                // 刚进图,离第二局自己的起算点才几十毫秒
+        Assert.Equal(1, GiveUpCommands(rig));                                          // 只有第一局那一次 1/45
+        Assert.Equal(DungeonBound.None, rig.Ctrl.RequestedBound);
+
+        PollAt(rig, second + 39_999);
+        Assert.Null(rig.Ctrl.ActiveNotice);
+        PollAt(rig, second + 40_000);
+        Assert.Equal(DungeonSelectNoticeKind.RunCapSoon, rig.Ctrl.ActiveNotice.Kind);   // 第二局也出一次提示
+        PollAt(rig, second + 99_999);
+        Assert.Equal(OnlineDungeonFlowPhase.InDungeon, rig.Ctrl.Phase);                // 到时限按第二局自己的起算点算
+        PollAt(rig, second + 100_000);
+        Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
+        Assert.Equal(DungeonBound.RunCap, rig.Ctrl.RequestedBound);
     }
 
     // ---------- 时限前 60 秒的提示 ----------

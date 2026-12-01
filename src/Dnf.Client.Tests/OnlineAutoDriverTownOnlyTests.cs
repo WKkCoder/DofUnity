@@ -51,14 +51,7 @@ public sealed class OnlineAutoDriverTownOnlyTests
 
         private void StartGame()
         {
-            var world = new OnlineSettlementGapAKit.RecordingTownWorld(new TownPlace(1, 0), new TownPlace(1, 0));
-            var entries = new[] { new DungeonEntry("dungeon/test/d1.dgn", "D1", new DungeonCard(9101, 100, 100, 0, null, 0, 1)) };
-            Game = new GameFlow(
-                world,
-                (p, _) => throw new InvalidOperationException("没有进副本的理由"),
-                entries,
-                characterSelect: _withCharacterSelectScreen ? () => new CharacterSelectScreen(CharacterRoster.Local(1)) : (Func<CharacterSelectScreen>)null);
-            Game.EnterTown("boot");
+            Game = NewTownGame(_withCharacterSelectScreen);
         }
 
         /// <summary>在驱动器的 <paramref name="elapsedMs"/> 时刻推一帧(外壳与驱动用同一个时钟)。</summary>
@@ -107,6 +100,20 @@ public sealed class OnlineAutoDriverTownOnlyTests
         }
 
         public int CharacterSelectEntries => Game.History.Count(e => e.To == GameStage.CharacterSelect);
+    }
+
+    /// <summary>一个已经落在城镇的游戏流程(没有进副本的理由);<paramref name="withCharacterSelectScreen"/> 为 false 时流程没有选角界面。</summary>
+    private static GameFlow NewTownGame(bool withCharacterSelectScreen)
+    {
+        var world = new OnlineSettlementGapAKit.RecordingTownWorld(new TownPlace(1, 0), new TownPlace(1, 0));
+        var entries = new[] { new DungeonEntry("dungeon/test/d1.dgn", "D1", new DungeonCard(9101, 100, 100, 0, null, 0, 1)) };
+        var game = new GameFlow(
+            world,
+            (p, _) => throw new InvalidOperationException("没有进副本的理由"),
+            entries,
+            characterSelect: withCharacterSelectScreen ? () => new CharacterSelectScreen(CharacterRoster.Local(1)) : (Func<CharacterSelectScreen>)null);
+        game.EnterTown("boot");
+        return game;
     }
 
     private static OnlineAutoOptions TownOnly(int? seconds = null, bool reselect = false, int? maxLevel = null)
@@ -206,6 +213,26 @@ public sealed class OnlineAutoDriverTownOnlyTests
         rig.RunToTown();
 
         AssertOk(rig, rig.Now);
+    }
+
+    [Fact]
+    public void A_first_town_frame_at_time_zero_still_starts_the_stay_clock_and_later_frames_do_not_push_it_back()
+    {
+        // 起算点靠"还没起算"(-1)判断:第一帧城镇恰好在 0 毫秒也算起算,后面的帧不能再把它往后推。
+        var logs = new List<string>();
+        var driver = new OnlineAutoDriver(TownOnly(seconds: 3), logs.Add);
+        GameFlow game = NewTownGame(withCharacterSelectScreen: true);
+
+        driver.StepGame(game, null, null, 16.0, 0);
+        driver.StepGame(game, null, null, 16.0, 1000);
+        driver.StepGame(game, null, null, 16.0, 2999);
+        Assert.False(driver.Finished);                           // 差一毫秒
+
+        driver.StepGame(game, null, null, 16.0, 3000);
+
+        Assert.True(driver.Succeeded);
+        Assert.Equal("DNF_ONLINE result=ok stage=done elapsedMs=3000", driver.ResultLine);
+        Assert.Equal(new[] { driver.ResultLine }, logs);
     }
 
     [Fact]
@@ -462,5 +489,86 @@ public sealed class OnlineAutoDriverTownOnlyTests
         AssertFailed(rig, "reselect", rig.Now);
         Assert.Equal(1, rig.Backend.SelectCalls);
         Assert.Equal(1, rig.ReselectPumps);                      // 只请求、只推过一次回选角,失败之后不重试
+    }
+
+    // ---------- 回选角:边界与只请求一次(C8 变异自检补测) ----------
+
+    [Fact]
+    public void The_wait_limit_for_the_reselect_is_thirty_seconds()
+    {
+        // 别的用例都引用常量本身算边界,这里把常量的数值钉死在文档写的 30 秒上
+        Assert.Equal(30000, OnlineAutoDriver.ReselectWaitMs);
+    }
+
+    [Fact]
+    public void The_reselect_is_requested_only_once_even_if_the_flow_comes_back_to_town()
+    {
+        // 保护:回选角只请求一次、不重试——请求之后哪怕游戏流程又回到了城镇,驱动器也不会再请求第二次。
+        var rig = new TownRig(TownOnly(seconds: 2, reselect: true)) { HostPumpsReselect = false };
+        rig.RunToTown();
+        long t0 = rig.Now;
+        rig.At(t0 + 2000);
+        Assert.Equal(GameStage.CharacterSelect, rig.Game.Stage);
+        Assert.Equal(1, rig.CharacterSelectEntries);
+
+        rig.Game.EnterTown("back");                              // 流程又回到了城镇
+        rig.At(t0 + 5000);
+
+        Assert.Equal(GameStage.Town, rig.Game.Stage);            // 停留早已过了,但没有第二次请求
+        Assert.Equal(1, rig.CharacterSelectEntries);
+        Assert.False(rig.Driver.Finished);
+    }
+
+    [Fact]
+    public void The_wait_limit_is_also_enforced_from_the_game_step_when_only_the_game_side_is_driven()
+    {
+        // 保护:StepShell 与 StepGame 每次进来都先查等待上限,哪一边还在被宿主调用都能到点。
+        // 这里只调 StepGame(游戏流程停在选角阶段、外壳那边没人推),到点照样按失败收场。
+        var rig = new TownRig(TownOnly(seconds: 2, reselect: true)) { HostPumpsReselect = false };
+        rig.RunToTown();
+        long requestedAt = rig.Now + 2000;
+        rig.At(requestedAt);
+        Assert.Equal(GameStage.CharacterSelect, rig.Game.Stage);
+
+        rig.Driver.StepGame(rig.Game, null, null, 16.0, requestedAt + OnlineAutoDriver.ReselectWaitMs - 1);
+        Assert.False(rig.Driver.Finished);                       // 差一毫秒
+        Assert.Equal("reselect", rig.Driver.Stage);
+
+        rig.Driver.StepGame(rig.Game, null, null, 16.0, requestedAt + OnlineAutoDriver.ReselectWaitMs);
+
+        AssertFailed(rig, "reselect", requestedAt + OnlineAutoDriver.ReselectWaitMs);
+    }
+
+    [Fact]
+    public void When_the_shell_arrives_in_the_very_step_that_hits_the_wait_limit_the_timeout_stands()
+    {
+        // 保护:等待上限到点的那一步,哪怕外壳恰好也回到了选角界面,收场仍是失败(结果行 fail、退出码 1)——
+        // 失败收场之后不能在同一步里又被改成成功(成功收场不看"是否已收场",结果行只写一次,会留下"结果行 fail 但退出码 0"的矛盾)。
+        var rig = new TownRig(TownOnly(seconds: 0, reselect: true));
+        var gate = new TaskCompletionSource<OnlineConnectOutcome>();
+        rig.RunToGame();
+        rig.Backend.OnConnect = (t, ct) => gate.Task;
+        rig.Backend.OnSwitch = (t, ct) => gate.Task;
+        long requestedAt = rig.Now;
+
+        rig.Tick(OnlineAutoDriver.ReselectWaitMs - 5000);       // 重连一直挂着,离上限还有 5 秒
+        Assert.False(rig.Driver.Finished);
+        Assert.Equal(OnlineShellStage.ChannelSelect, rig.Shell.Stage);
+
+        gate.SetResult(OnlineConnectOutcome.Ok(new OnlineCharacterList(0, 0, 0, 0, new[] { Entry(901, job: 0, level: 7) }, 0)));
+        long shellNow = rig.Now;
+        for (int i = 0; i < 250 && rig.Shell.Stage != OnlineShellStage.CharacterSelect; i++)
+        {
+            shellNow += 16;
+            rig.Shell.Poll(shellNow);                            // 只推外壳、不推驱动器:外壳先回到选角界面
+            Thread.Sleep(2);
+        }
+        Assert.Equal(OnlineShellStage.CharacterSelect, rig.Shell.Stage);
+        Assert.True(shellNow < requestedAt + OnlineAutoDriver.ReselectWaitMs);
+        Assert.False(rig.Driver.Finished);                       // 驱动器还没看到它
+
+        rig.At(requestedAt + OnlineAutoDriver.ReselectWaitMs);   // 正好到上限的这一步,外壳已经在选角界面
+
+        AssertFailed(rig, "reselect", requestedAt + OnlineAutoDriver.ReselectWaitMs);
     }
 }
