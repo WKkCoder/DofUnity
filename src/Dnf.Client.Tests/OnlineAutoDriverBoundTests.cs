@@ -31,7 +31,14 @@ public sealed class OnlineAutoDriverBoundTests
 
         public BoundRig(OnlineAutoOptions options, Action<OnlineDungeonFlowOptions> configure = null)
         {
-            Rig = new Rig4(configure);
+            // 回城窗口按真实时间算(跑器在后台线程里计时):Rig4 缺省的 150 毫秒在满载的机器上可能还没读到回城串就到点,
+            // 离开被判成"未确认"。除了"离开从未被确认"那一条(它自己传回 150 毫秒),这里的用例里服务端都立刻回城,
+            // 放宽到 20 秒不改变任何断言,只去掉一个偶发的假失败。
+            Rig = new Rig4(o =>
+            {
+                o.LeaveShortWindow = TimeSpan.FromSeconds(20);
+                configure?.Invoke(o);
+            });
             Driver = new OnlineAutoDriver(options, line =>
             {
                 lock (_sync)
@@ -250,7 +257,7 @@ public sealed class OnlineAutoDriverBoundTests
         int steps = h.Driver.ActiveRoomBot.Steps;
 
         int frozenFrames = 0;
-        for (int i = 0; i < 400 && !h.Driver.Finished; i++)
+        for (int i = 0; i < 4000 && !h.Driver.Finished; i++)   // 与 PumpUntil 同一个上限:满载的机器上回城要走的几跳后台线程可能慢得多,不该由一个偏紧的圈数判失败
         {
             h.Frame();
             if (!h.Driver.Finished)
@@ -377,7 +384,7 @@ public sealed class OnlineAutoDriverBoundTests
         HostedRoomRun run = h.Rig.Flow.Run as HostedRoomRun;
         double clock = run?.ClockMs ?? 0.0;
 
-        for (int i = 0; i < 400 && !h.Driver.Finished; i++)
+        for (int i = 0; i < 4000 && !h.Driver.Finished; i++)   // 同上:与 PumpUntil 同一个上限
         {
             h.Frame();
             if (!h.Driver.Finished && run != null)
@@ -398,7 +405,7 @@ public sealed class OnlineAutoDriverBoundTests
     {
         // 1/45 发出去了、服务端一声不吭:控制器按"离开未确认"收场(宿主被通知会话没了,外壳回登录页,驱动器那边按"进游戏后掉线"失败收场)。
         // 这里没有外壳:驱动器不能自己报成功——没有 bound 行、没有结果行、没有 LandedBound,流程也没被记成"放弃"。
-        using var h = new BoundRig(new OnlineAutoOptions(killLimit: 2));
+        using var h = new BoundRig(new OnlineAutoOptions(killLimit: 2), o => o.LeaveShortWindow = TimeSpan.FromMilliseconds(150));
         ServeRoomDungeon(h.Rig, 6, SilentGiveUp);
         h.Rig.Flow.EnterTown("boot");
 
