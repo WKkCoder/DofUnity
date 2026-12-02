@@ -419,10 +419,19 @@ namespace Dnf.Play
             "premium_extra", // 15
         };
 
+        /// <summary>
+        /// 由一局联网结算的中性数据构建结算页视图(服务端优先、未知字段不显示、经验分项绝不相加)。
+        /// </summary>
+        /// <param name="isStackable">
+        /// 掉落物品"是否可叠加"的查询器(S-8;物品号 → <c>true</c> 可叠加 / <c>false</c> 不可叠加 / <c>null</c> 查不到)。
+        /// 服务端给的是"附加信息",只有可叠加物品它才是数量,所以掉落行的数量只在查询器说"可叠加"时才取它;规则见 <see cref="DropCount"/>。
+        /// 不给(null)就保持"附加信息大于 0 就当数量"的旧行为。
+        /// </param>
         public static OnlineSettlementSummary Build(
             OnlineDungeonSettlementData data,
             OnlineSettlementLocalContext local = null,
-            Func<int, string> resolveItemName = null)
+            Func<int, string> resolveItemName = null,
+            Func<int, bool?> isStackable = null)
         {
             if (data == null)
             {
@@ -571,7 +580,7 @@ namespace Dnf.Play
                     {
                         OnlineSettlementItemData item = reward.QuestItems[i];
                         string name = SafeResolveItemName(resolveItemName, item.ItemId);
-                        drops.Add(new OnlineSettlementDropItem(item.ItemId, item.Data > 0 ? item.Data : 1, name, isQuestItem: true));
+                        drops.Add(new OnlineSettlementDropItem(item.ItemId, DropCount(isStackable, item.ItemId, item.Data), name, isQuestItem: true));
                     }
                 }
 
@@ -583,7 +592,7 @@ namespace Dnf.Play
                         if (slot.HasItem)
                         {
                             string name = SafeResolveItemName(resolveItemName, slot.ItemId);
-                            drops.Add(new OnlineSettlementDropItem(slot.ItemId, slot.ItemData > 0 ? slot.ItemData : 1, name, isQuestItem: false));
+                            drops.Add(new OnlineSettlementDropItem(slot.ItemId, DropCount(isStackable, slot.ItemId, slot.ItemData), name, isQuestItem: false));
                         }
                     }
                 }
@@ -709,6 +718,42 @@ namespace Dnf.Play
             {
                 string name = resolver(itemId);
                 return string.IsNullOrEmpty(name) ? null : name;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 掉落物品行的数量(S-8)。服务端给的是"附加信息"(<c>Inven_Item::get_add_info</c>),只有可叠加物品它才是数量:
+        /// 协议注释(<c>SettlementItemEntry.Data</c>、<c>SettlementRewardInfo.ItemData</c>)说创建物品时第二项被当作数量参数传入,所以对可叠加物品是数量【推,没有实网样本核对】,
+        /// 其余物品的含义同背包物品的"附加信息"字段;2026-12-02 真服 R-14 一次样本里,装备的这个字段是个 10 位的大整数,显然不是数量。
+        /// 规则(任务清图物品与奖励槽位物品两处同一条):
+        /// 没有查询器(<paramref name="isStackable"/> 为 null)→ 附加信息大于 0 取它,否则 1(查询器出现之前的行为;单元测试里的简化调用与没有资源的宿主保持不变);
+        /// 查询器说"可叠加"→ 同上;说"不可叠加"(装备等)→ 恒为 1,不管附加信息是多少;
+        /// 说"未知"(物品表里查不到、物品号 ≤ 0、查询器抛异常)→ 恒为 1(我们没法担保那个整数是数量)。
+        /// </summary>
+        private static int DropCount(Func<int, bool?> isStackable, int itemId, int data)
+        {
+            int asCount = data > 0 ? data : 1;
+            if (isStackable == null)
+            {
+                return asCount;
+            }
+            return SafeResolveStackable(isStackable, itemId) == true ? asCount : 1;
+        }
+
+        /// <summary>与 <see cref="SafeResolveItemName"/> 同样的保护:物品号 ≤ 0 不去问查询器;查询器抛异常当"查不到"(null)。</summary>
+        private static bool? SafeResolveStackable(Func<int, bool?> resolver, int itemId)
+        {
+            if (resolver == null || itemId <= 0)
+            {
+                return null;
+            }
+            try
+            {
+                return resolver(itemId);
             }
             catch (Exception)
             {
