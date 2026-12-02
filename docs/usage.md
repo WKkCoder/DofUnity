@@ -151,11 +151,19 @@ dotnet src/Dnf.Cli/bin/Release/net10.0/dnf.dll gunner-check look
 
 | 开关 | 说明 |
 |---|---|
-| `-dnfonlineauto` | 开启联网全流程无人值守驱动(**必须同时带 `-dnfonline`**,否则记 `DNF_TOWN_DEMO online auto ignored reason=NeedsDnfonline` 并忽略):自动走完登录 → 选服 → 选频道 → 选角 → 进城 → 选副本 → 进图 → `HostedRoomBot` 清怪 → 结算菜单选择 → 回城退出,结束打印 `DNF_ONLINE result=<ok\|fail> stage=... elapsedMs=...`。 |
+| `-dnfonlineauto` | 开启联网全流程无人值守驱动(**必须同时带 `-dnfonline`**,否则记 `DNF_TOWN_DEMO online auto ignored reason=NeedsDnfonline` 并忽略):自动走完登录 → 选服 → 选频道 → 选角 → 进城 → 选副本 → 进图 → `HostedRoomBot` 清怪 → 结算菜单选择 → 回城退出,结束打印 `DNF_ONLINE result=<ok\|fail> stage=... elapsedMs=...`。自 E-502 起,没给 `-dnfonlinemaxdungeonseconds` 时每局缺省 90 秒到点离开副本(见下面 E-502 的几行开关)。 |
 | `-dnfonlineauto-char <序号>` | 选角槽位(非负整数,默认 `0`;不可进入时回退到第一个可进入角色)。 |
 | `-dnfonlineauto-dungeon <编号> <模式>` | 可选。指定世界地图副本编号(`0..65535`)与模式(`0..4`);缺省自动选首个可用副本模式 `0`。 |
 | `-dnfonlineauto-settle <序列>` | 结算后菜单逐局选择序列(逗号分隔 `retry`/`select`/`town`,默认 `town`;序列耗尽默认 `town`,如 `retry,town` 表示连打两局再回城)。 |
 | `-dnfonlineauto-mincleartime <秒>` | 末房最短清图时间(`0..3600`,默认 `0`):为正数时在最终房未满该秒数前压制致命出手并刷新无进展计时基线,避免触发真服通关过快计数(E-414)。 |
+| `-dnfonlineauto-maxlevel <N>` | 角色门(E-502,flow.md §184;`1..99`,缺省不启用):选角阶段、按回车之前,角色等级高于 N 就拒绝进游戏(等级恰等于 N 通过),记 `DNF_ONLINE_AUTO gate=reject reason=level job=<n> level=<n>` 与 `DNF_ONLINE result=gate-reject stage=charselect elapsedMs=<n>`,播放器退出码 3。 |
+| `-dnfonlineauto-requireslayer` | 角色门:职业不是鬼剑士就拒绝进游戏(原因 `job`;与 `-dnfonlineauto-maxlevel` 都不合格先报 `job`;缺省关)。 |
+| `-dnfonlinemaxdungeonseconds <秒>` | 每局时限(E-502;`1..3600`;**宿主级**,不带 `-dnfonlineauto` 的手动游玩也生效):从请求进图起算,只在副本战斗阶段检查,到点走统一离开回城镇,时限大于 60 秒时到点前 60 秒在线状态行出一次提示。不给:手动游玩不限时,带 `-dnfonlineauto` 的无人值守缺省 **90 秒**。 |
+| `-dnfonlineauto-killlimit <N>` | 每局击杀数上限(`1..9999`,缺省不启用):整局击杀数(`Reported + Dropped`)达到 N 就离开副本,算预期内的收场,记 `DNF_ONLINE_AUTO bound=kill-limit`(退出码 0)。 |
+| `-dnfonlineauto-startroomonly` | 只清起始房(缺省关):起始房的怪全灭就离开副本(`bound=start-room-done`);与击杀上限并用谁先到谁走。最后一间(没有下一间出口)里怪全死时让位给服务端的通关结算,本局按普通通关收场、没有 `bound=` 行。 |
+| `-dnfonlineauto-townonly` | 只进城(缺省关):进城后停留 `-dnfonlineauto-townsec` 秒就成功收场,不选图、不进副本;与 `killlimit`/`startroomonly` 同用报 `BadCombo`。 |
+| `-dnfonlineauto-townsec <秒>` | 只进城的停留秒数(`0..300`,缺省 `3`;0 = 第一帧城镇就收场);须与 `townonly` 同用。 |
+| `-dnfonlineauto-townreselect` | 只进城:停留之后再走一次“回选角”(同系统菜单的入口),等回到选角界面算通过,不再按回车(这一段真服上没验证过);须与 `townonly` 同用。 |
 | `-dnfdirport <端口>` | 仅开发构建生效(`1..65535`):覆盖频道目录服 TCP 端口(默认 `7001`),供本地回环假服务端使用。 |
 
     本地回环假服务端(`src/Dnf.NetFake`,纯合成凭据与 127.0.0.1 零端口,真 AES-GCM 网关 + AES-ECB/zlib 目录服 + 14 槽密码与 561 信封频道服,支持 `--fault none|auth_fail|select_refused|mid_disconnect|settle_incomplete|malformed_reply`)与 macOS 一键端到端脚本(`tools/online-e2e-mac.sh`):
@@ -168,6 +176,13 @@ tools/online-e2e-mac.sh --selftest
 tools/online-e2e-mac.sh --dry
 DNF_SKIP_BUILD=1 tools/online-e2e-mac.sh --dry --settle retry,town
 
+# 2b. 门、每局上限与只进城(E-502,flow.md §184;--dry 假服第一个角色是等级 15 的鬼剑士)
+DNF_SKIP_BUILD=1 tools/online-e2e-mac.sh --dry --maxlevel 15 --requireslayer          # 角色门放行
+DNF_SKIP_BUILD=1 tools/online-e2e-mac.sh --dry --maxlevel 14                          # 角色门拒绝:退出 64,打 DNF_E2E_GATE reject reason=level
+DNF_SKIP_BUILD=1 tools/online-e2e-mac.sh --dry --run-cap 1                            # 每局时限到点,有界收场 bound=run-cap
+DNF_SKIP_BUILD=1 tools/online-e2e-mac.sh --dry --kill-limit 1 --monsters 6            # 击杀上限,bound=kill-limit
+DNF_SKIP_BUILD=1 tools/online-e2e-mac.sh --dry --townonly --town-seconds 5 --town-reselect   # 只进城并回选角
+
 # 3. --live(仅由集成者按预注册执行;脚本强制要求存在的非空 --prereg 与 --mincleartime >= 60)
 DNF_SKIP_BUILD=1 tools/online-e2e-mac.sh --live --prereg <预注册文件> --mincleartime 65 --settle town
 ```
@@ -178,7 +193,9 @@ DNF_SKIP_BUILD=1 tools/online-e2e-mac.sh --live --prereg <预注册文件> --min
 
     联网诊断日志与校准日志(E-501,flow.md §183):宿主 `-dnfframelog`(无值,默认关,只对 `-dnfonline` 联网外壳有效)把联网会话收发的每一帧写成一行 `DNF_FRAME dir=in 或 out cls= id= len= env= t=`,只有方向、类号、包号、整帧长度、信封结果与毫秒数,没有载荷内容;每个会话最多 20000 行,超出只留一行 `DNF_FRAME summary`(进程被杀会丢);`tools/play-online-mac.sh --frame-log` 与 `tools/online-e2e-mac.sh --frame-log`(`--dry` 与 `--live` 都可带)给播放器带上它;`--follow` 不滚动这些行,事后看日志文件;e2e 校验器整行忽略它们。另有六项真服校准日志(新增的 `calib` 行:起始格与地图池、怪记录 16 字节步长、切区前后的 `townfallback`、结算两段到达的毫秒、回城串收齐情况),宿主在真服运行路径上恒开,不需要开关;`RoomEntered` 行的 `trailing=` 改打 `tail=`(0 就是健康),放弃回城后的 `event=return area=` 改用 0/24 核对,单格副本写 `align status=SingleRoom`。各行怎么读见 flow.md §183。
 
-    `DNF_ONLINE` 脱敏日志词表速查:外壳 `stage=<login|server|channel|charselect|loading|ingame> event=<enter|ok|fail> reason=...`;城镇 `stage=town event=<enter|areachange|disconnect|exit|look|combatfallback|skills|skillwindow>`(`skills` 进城后一行:`outcome=<applied|notapplied|notreceived|parsefailed> mode=<main|view|none> learned= quick= ext= unknown= clamped= dropped=`,只含结局词与计数;`skillwindow` 是联网非鬼剑士按 K 被拒时每次一行);副本 `stage=dungeon event=<select|enter|room|leave|return|fail|perms>`(`leave` 行是统一离开过程的收场时行尾带 `confirmed=<true|false|na> belief=<none|maybe|in>`,没走离开计划的收场不带);结算 `stage=settle event=<show|diff|advance|choose|retry|town|leave|fail>`(`leave` 同样带这两项;离开没得到服务端确认而回登录页时另有 `stage=ingame event=fail reason=leave_unconfirmed`);无人值守结局 `DNF_ONLINE result=<ok|fail> stage=<阶段或 done> elapsedMs=<总毫秒>`。常见问题:忘带 `-dnfonline` 会打 `ignored reason=NeedsDnfonline`;参数非法立即退出码 `1` 并打 `result=fail stage=args`;Unity 离线授权过期退出码 `198`;`--live` 缺非空 `--prereg` 或 `--mincleartime < 60` 直接退出码 `2`;`--dry` 必须跑在 `macos-dev` 开发构建上(正式包会忽略 `-dnfnetroot` 与 `-dnfdirport`)。
+    自动驱动的**角色门、每局上限与只进城开关**(E-502,flow.md §184):`tools/online-e2e-mac.sh` 新增 `--maxlevel <1..99>`、`--requireslayer`、`--townonly`、`--town-reselect`、`--town-seconds <0..300>`、`--kill-limit <1..9999>`、`--start-room-only`、`--run-cap <1..3600>`,分别映射到宿主的 `-dnfonlineauto-maxlevel` 等参数(见上面的宿主参数表);缺值、越界或互斥(`--townonly` 与 `--start-room-only`、`--kill-limit`;`--town-reselect`、`--town-seconds` 缺 `--townonly`)退出 2。**`--live` 守卫**:没有 `--townonly` 时 `--maxlevel` 缺省 10(显式只许 1..10)、`--requireslayer` 与 `--start-room-only` 一律带上(关不掉)、`--run-cap` 缺省 100(显式只许 1..110 且必须大于 `--mincleartime`)、`--kill-limit` 缺省 8(显式只许 1..30);`--townonly` 时不强制这些,显式带上照常生效;`--dry` 不强制任何一项。`--live --check-guards` 只判守卫(通过打印 `DNF_E2E_GUARDS ok`,不通过退出 2 并给原因行),绝不走到数据目录、构建、播放器与凭据。**退出码 64** 表示角色门拒绝(播放器退出码 3):脚本打印 `DNF_E2E_GATE reject reason=<job|level>`,既不是通过也不是失败(没进游戏,日志里没有失败标记)。有界收场(`DNF_ONLINE_AUTO bound=…`)与只进城的 `--dry` 检查行分别是 `DNF_E2E_CHECK ok stages=8 retries=0 … bound=<短码>` 与 `DNF_E2E_CHECK ok stages=7 retries=0 … shape=<town|town-reselect>`。`--selftest` 现在含 166 条日志校验器对照与 288 条护栏、收尾与集成对照。
+
+    `DNF_ONLINE` 脱敏日志词表速查:外壳 `stage=<login|server|channel|charselect|loading|ingame> event=<enter|ok|fail> reason=...`;城镇 `stage=town event=<enter|areachange|disconnect|exit|look|combatfallback|skills|skillwindow>`(`skills` 进城后一行:`outcome=<applied|notapplied|notreceived|parsefailed> mode=<main|view|none> learned= quick= ext= unknown= clamped= dropped=`,只含结局词与计数;`skillwindow` 是联网非鬼剑士按 K 被拒时每次一行);副本 `stage=dungeon event=<select|enter|room|leave|return|fail|perms>`(`leave` 行是统一离开过程的收场时行尾带 `confirmed=<true|false|na> belief=<none|maybe|in>`,没走离开计划的收场不带);结算 `stage=settle event=<show|diff|advance|choose|retry|town|leave|fail>`(`leave` 同样带这两项;离开没得到服务端确认而回登录页时另有 `stage=ingame event=fail reason=leave_unconfirmed`);无人值守结局 `DNF_ONLINE result=<ok|fail> stage=<阶段或 done> elapsedMs=<总毫秒>`(E-502 起另有第三种 `result=gate-reject stage=charselect`,角色门拒绝,播放器退出码 3;并多两类 `DNF_ONLINE_AUTO gate=reject reason=<job|level> job= level=` 与 `DNF_ONLINE_AUTO bound=<run-cap|kill-limit|start-room-done>` 行,`event=leave reason=` 多这三个短码)。常见问题:忘带 `-dnfonline` 会打 `ignored reason=NeedsDnfonline`;参数非法立即退出码 `1` 并打 `result=fail stage=args`;Unity 离线授权过期退出码 `198`;`--live` 缺非空 `--prereg` 或 `--mincleartime < 60` 直接退出码 `2`;`--dry` 必须跑在 `macos-dev` 开发构建上(正式包会忽略 `-dnfnetroot` 与 `-dnfdirport`)。
 
 ## 测试策略
 
