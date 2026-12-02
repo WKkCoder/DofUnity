@@ -19,6 +19,8 @@ namespace Dnf.Cli.Analysis;
 /// 选角界面里同一个职业的头像对照(<c>*-select.png</c>);并核对"宿主城镇的路径(联网主角进度 + 职业装扮会话)与一次性穿搭逐像素一致"。
 /// 机器可核对的"不是空图":每张图里主角像素超过下限;任何一项不满足就以退出码 1 结束。
 /// 物品只按部位、数量与成败统计,不打印名字与路径;件数来自本机数据,只在终端看,不要抄进入库的文件。
+/// 每个职业的"时装(部位:可显示/能穿)"一行之后(S-4)还有一段"整库原因直方图":时装部位 0 到 9 的全部装备(不限这个职业能穿的)逐件问
+/// <see cref="OnlineLook.DiagnoseAvatar"/> 卡在哪一关,按部位与原因数件数(统计与排版见 <see cref="AvatarSkipHistogram"/>),并核对它与 <see cref="OnlineLook.TryReadAvatar"/> 的结论逐件一致。
 /// </summary>
 internal static class JobLookCheck
 {
@@ -181,12 +183,12 @@ internal static class JobLookCheck
         PngWriter.Write(Path.Combine(outDir, file), 800, 600, frame.Pixels);
         Console.WriteLine("  已写 out/job-look/" + file);
 
-        ScanItems(assets, job, baseOutfit, gear, frameSets);
+        ScanItems(assets, job, baseOutfit, gear, frameSets, tally);
     }
 
     // ------------------------------------------------------------------ 这个职业能穿的武器与时装
 
-    private static void ScanItems(DnfAssets assets, int job, AvatarOutfit baseOutfit, List<ItemInfo> gear, int[][] townFrames)
+    private static void ScanItems(DnfAssets assets, int job, AvatarOutfit baseOutfit, List<ItemInfo> gear, int[][] townFrames, Tally tally)
     {
         AvatarClass cls = baseOutfit.Class;
         var wardrobe = new AvatarWardrobe(assets, baseOutfit);
@@ -273,6 +275,24 @@ internal static class JobLookCheck
                 .Append('/').Append(avUsable[p].ToString(CultureInfo.InvariantCulture));
         }
         Console.WriteLine("  时装(部位:可显示/能穿):" + parts.ToString().TrimStart());
+
+        // S-4:整库原因直方图。上面"能穿"是按本职业筛过的;真服下发的时装不一定在这个集合里,所以这里把时装部位 0 到 9 的全部装备都问一遍诊断
+        // (OnlineLook.DiagnoseAvatar:每件卡在哪一关),按部位与原因数件数,"没有本职业块"的再按"哪些职业有块"分组。
+        // 同时核对"诊断说画得出来 ⇔ OnlineLook.TryReadAvatar 读得出"整库一件也不会对不上。只有部位、原因词与件数,不打印名字与路径。
+        var libraryAvatars = new List<(int Part, string Path)>();
+        foreach (ItemInfo item in gear)
+        {
+            if (EquipmentParts.IsAvatar(item.Part) && item.Part < AvatarWardrobe.PartCount)
+            {
+                libraryAvatars.Add((item.Part, item.Path));
+            }
+        }
+        AvatarSkipHistogram why = AvatarSkipHistogram.Scan(assets, wardrobe, libraryAvatars);
+        foreach (string line in why.Lines())
+        {
+            Console.WriteLine(line);
+        }
+        tally.Check(why.Mismatches == 0, "职业 " + job + " 的时装诊断(DiagnoseAvatar)与 TryReadAvatar 在 " + why.Offered + " 件里有 " + why.Mismatches + " 件结论不一致");
     }
 
     // ------------------------------------------------------------------ 枪手(2)与女枪手(5):基础外观 / 槽 0..9 各一件真实时装 / 一把武器 / 全套
