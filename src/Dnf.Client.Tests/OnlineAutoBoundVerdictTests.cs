@@ -257,6 +257,25 @@ public sealed class OnlineAutoBoundVerdictTests : IDisposable
     }
 
     [Fact]
+    public void A_run_that_failed_on_its_own_is_left_alone_too()
+    {
+        // 主角倒下又没有币复活、失败计时走完:局失败(Failed 为真)但不是被放弃(Aborted 为假),房间自己的失败收场会回城,不抢它。
+        HostedRoomRun run = Run(3, withExit: true);
+        Kill(run, 2);
+        var options = new OnlineAutoOptions(killLimit: 1);
+        Assert.Equal(DungeonBound.KillLimit, Verdict(options, run));
+
+        var revive = new HeroRevive(null, new ReviveCoins(0));
+        run.Room.Revive = revive;
+        revive.Begin();
+        revive.Tick(HeroRevive.CountdownMs);
+
+        Assert.True(run.Failed);
+        Assert.False(run.Aborted);
+        Assert.Equal(DungeonBound.None, Verdict(options, run));
+    }
+
+    [Fact]
     public void Without_any_bound_option_nothing_is_ever_decided()
     {
         HostedRoomRun run = Run(2, withExit: true);
