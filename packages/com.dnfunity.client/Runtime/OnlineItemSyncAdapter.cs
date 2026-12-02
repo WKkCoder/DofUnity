@@ -86,7 +86,9 @@ namespace Dnf.Client
                     }
                     else if (entry != null && IsAvatarEquipSlot(entry.Slot))
                     {
-                        avatarBySlot[entry.Slot] = ToSlotEntry(entry, isEquip: true);
+                        // 身上装备增量盖过同槽的详细记录:同物品沿用详细记录里的"清除装扮号"(增量形没有这个字段),换了物品清零
+                        avatarBySlot.TryGetValue(entry.Slot, out OnlineItemSlotEntry detailed);
+                        avatarBySlot[entry.Slot] = CarryClearAvatar(ToSlotEntry(entry, isEquip: true), detailed);
                     }
                 }
             }
@@ -119,6 +121,10 @@ namespace Dnf.Client
             return slot >= AvatarSlotFirst && slot <= AvatarSlotLast;
         }
 
+        /// <summary>
+        /// 一条线上条目 → 中立槽位记录。装备(<paramref name="isEquip"/> 为真)且这个形状带"清除装扮"字段(只有装备详细记录形带,见 <see cref="ItemEntry.HasClearAvatar"/>)时,
+        /// 把那个 u32 原样带进 <see cref="OnlineItemSlotEntry.ClearAvatarCode"/>;其余(身上装备增量形、背包、非装备)恒为 0。
+        /// </summary>
         internal static OnlineItemSlotEntry ToSlotEntry(ItemEntry entry, bool isEquip)
         {
             int dataClamped = entry.Data > int.MaxValue ? int.MaxValue : (int)entry.Data;
@@ -132,7 +138,31 @@ namespace Dnf.Client
                 entry.IsAmplified,
                 entry.IsIdentified,
                 entry.EnchantIndex,
-                gradeValue);
+                gradeValue,
+                isEquip && entry.HasClearAvatar ? entry.ClearAvatar : 0u);
+        }
+
+        /// <summary>
+        /// 时装槽的更新沿用"清除装扮号":身上装备增量形(NOTI/14 空间 3)没有这个字段,所以它写进来的记录号码是 0;
+        /// 同一个槽上前面已经有记录、并且物品编号相同(还是同一件时装,只是服务端又刷了一遍)就把前一条记录的号带过来,
+        /// 换了物品(旧号属于旧物品)或前面没有记录就保持新记录原样(0)。新记录自己带了号(别的形状)时以它自己的为准。
+        /// </summary>
+        internal static OnlineItemSlotEntry CarryClearAvatar(OnlineItemSlotEntry entry, OnlineItemSlotEntry previous)
+        {
+            if (entry.ClearAvatarCode != 0 || previous == null || previous.ItemCode != entry.ItemCode)
+            {
+                return entry;
+            }
+            return new OnlineItemSlotEntry(
+                entry.Slot,
+                entry.ItemCode,
+                entry.Count,
+                entry.UpgradeLevel,
+                entry.IsAmplified,
+                entry.IsIdentified,
+                entry.EnchantCode,
+                entry.GradeValue,
+                previous.ClearAvatarCode);
         }
 
         internal static OnlineItemSlotEntry[] SortedEntries(Dictionary<ushort, OnlineItemSlotEntry> bySlot)

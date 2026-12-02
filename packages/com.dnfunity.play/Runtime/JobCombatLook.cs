@@ -152,6 +152,14 @@ namespace Dnf.Play
         public IReadOnlyList<string> WhyLogLines => _failed || _session == null ? NoLines : OnlineTownLog.DungeonLookWhyLines(_session.LookWhy);
 
         /// <summary>
+        /// "克隆时装"的日志行(S-7,假设 H 待真服验证):容器自己没画出来的每个部位一行 <c>DNF_ONLINE stage=dungeon event=lookclone part=&lt;0..9&gt; clear=&lt;词&gt;</c>
+        /// (<see cref="OnlineTownLog.DungeonLookCloneLines"/>,格式同城镇的 <c>event=lookclone</c>,只有枚举词与整数,不含号码),按部位号升序,至多 10 行。
+        /// 被指向的那件在副本里还要过副本动作覆盖规则(<c>skipped why=rule</c> 就是这一关没过)。没有这样的部位、或外观链已失败(<see cref="WhyLogLines"/> 同理)时是空表。
+        /// 宿主紧接着 <see cref="LogLine"/> 与 <see cref="WhyLogLines"/> 逐行写。
+        /// </summary>
+        public IReadOnlyList<string> CloneLogLines => _failed || _session == null ? NoLines : OnlineTownLog.DungeonLookCloneLines(_session.LookClone);
+
+        /// <summary>
         /// 穿着装备的攻击与暴击加总,但外观件(服务端的武器若不在装备栏里、服务端的时装)按 0 算:外观只管画面,不进攻击面板
         /// (城镇的装扮件同样不算,见 <see cref="AvatarSession.WornStats(TownHero)"/>)。出错就按已失败处理、退回基础外观的算法(G-1 的老样子)。
         /// </summary>

@@ -55,6 +55,9 @@ namespace Dnf.Play
         private readonly int[] _onlineAvatarCode = new int[AvatarWardrobe.PartCount];            // 服务端时装:每个部位已处理到哪件(物品编号,0 是没有;画不出来的也记着,不重复读)
         private readonly AvatarItem[] _onlineAvatarShown = new AvatarItem[AvatarWardrobe.PartCount]; // 服务端时装:每个部位真穿在衣柜上的那件(没穿是 null)
         private readonly AvatarSkip[] _onlineAvatarWhy = new AvatarSkip[AvatarWardrobe.PartCount];   // 服务端时装:每个部位没穿上的原因(S-4 诊断;穿上了或清单里没有该部位是 default,原因为 None)
+        private readonly uint[] _onlineAvatarClear = new uint[AvatarWardrobe.PartCount];             // 服务端时装:每个部位已处理到哪个清除装扮号(S-7;与 _onlineAvatarCode 一起是"不重判"的比对键)
+        private readonly AvatarCloneLook?[] _onlineAvatarClone = new AvatarCloneLook?[AvatarWardrobe.PartCount]; // S-7:容器自己读不出的部位,清除装扮这条线的结果(其余部位是 null)
+        private readonly ItemInfo[] _onlineAvatarDonor = new ItemInfo[AvatarWardrobe.PartCount];     // S-7:该部位现在穿着的是被克隆的那一件(不是清单里的容器)时,那一件的物品;否则 null
         private AvatarSkip _weaponWhy;                                                               // 按职业模式:服务端武器没穿上的原因(同上;只有 AlignJobWeapon 记,鬼剑士老路不记)
         private OnlineLookReport? _lookReport;
         private IAvatarLookRule _rule;                                                           // 按职业模式在城镇那一关之外多问的一关(G-1b,副本用);城镇的会话是 null,什么也不多问
@@ -163,6 +166,30 @@ namespace Dnf.Play
                     why.Add(_weaponWhy);
                 }
                 return why;
+            }
+        }
+
+        /// <summary>
+        /// "克隆时装"(S-7,假设 H 待真服验证:服务端的清除装扮号是被克隆那件时装的物品编号)这条线的结果(只读,每次调用现算一份新表):
+        /// 只含<b>容器自己没画出来</b>(脚本读不出,即 <see cref="OnlineLook.TryReadAvatar"/> 为假)的部位,按部位号升序,每个这样的部位一项:
+        /// 号码解析成什么(<see cref="AvatarCloneLook.State"/>)、解析成了的话被指向的那件有没有改画上(<see cref="AvatarCloneLook.Used"/>)、没画上卡在哪一关(<see cref="AvatarCloneLook.DonorReason"/>)。
+        /// 容器自己画得出来的部位不在表里(容器优先,号码不参与);容器读得出来、只是被副本规则或衣柜拒绝的部位也不在(那不是"克隆容器"的症状,不去改画别的)。
+        /// 被指向的那件画上了:该部位的 <see cref="LookWhy"/> 记录清空、<see cref="LookReport"/> 的 <see cref="OnlineLookReport.AvatarsShown"/> 照常把它算作已画;没画上:<see cref="LookWhy"/> 仍是容器自己的原因。
+        /// 没同步过、离线主角、没有时装或时装都读得出来时恒为空表。与 <see cref="LookReport"/> 同步更新;清单与号码都没变的部位不重判、记录原样保留。
+        /// </summary>
+        public IReadOnlyList<AvatarCloneLook> LookClone
+        {
+            get
+            {
+                var clone = new List<AvatarCloneLook>();
+                foreach (AvatarCloneLook? item in _onlineAvatarClone)
+                {
+                    if (item.HasValue)
+                    {
+                        clone.Add(item.Value);
+                    }
+                }
+                return clone;
             }
         }
 
@@ -410,6 +437,11 @@ namespace Dnf.Play
         /// 衣柜穿服务端下发的时装(<see cref="HeroProgress.OnlineAvatarItems"/>):清单没变(<see cref="HeroProgress.OnlineAvatarVersion"/>)什么也不做;
         /// 变了就按部位比对,换了的部位重读脚本,画不出来(<see cref="OnlineLook.TryReadAvatar"/>)的整件跳过(原来穿的脱掉),不在清单里的部位脱掉。
         /// 离线主角的清单恒为空,所以这里永远什么也不做。
+        /// <para>
+        /// S-7:比对键是(物品编号,清除装扮号)两个数——任何一个变了才重判,两个都没变不重判、诊断与克隆记录原样保留。
+        /// 容器自己画得出来就画容器(号码不参与);只有容器自己<b>读不出来</b>、且进度侧把号码解析成了同部位的装备(<see cref="AvatarCloneState.Resolved"/>)时,
+        /// 才对被指向的那一件做同样三关(读取 → 规则 → 穿上),过了就改画它(假设 H,待真服验证)。
+        /// </para>
         /// </summary>
         private void AlignOnlineAvatars()
         {
@@ -427,13 +459,24 @@ namespace Dnf.Play
                     wanted[info.Part] = info;
                 }
             }
+            var clones = new OnlineAvatarClone?[AvatarWardrobe.PartCount];
+            foreach (OnlineAvatarClone record in Progress.OnlineAvatarClones)
+            {
+                if ((uint)record.Part < (uint)clones.Length)
+                {
+                    clones[record.Part] = record;
+                }
+            }
             for (int part = 0; part < wanted.Length; part++)
             {
                 ItemInfo info = wanted[part];
                 if (info == null)
                 {
                     _onlineAvatarCode[part] = 0;
+                    _onlineAvatarClear[part] = 0;
                     _onlineAvatarWhy[part] = default;
+                    _onlineAvatarClone[part] = null;
+                    _onlineAvatarDonor[part] = null;
                     if (_onlineAvatarShown[part] != null)
                     {
                         _wardrobe.TakeOff(part);
@@ -441,11 +484,16 @@ namespace Dnf.Play
                     }
                     continue;
                 }
-                if (_onlineAvatarCode[part] == info.Code)
+                OnlineAvatarClone? clone = clones[part];
+                uint clear = clone.HasValue ? clone.Value.Code : 0u;
+                if (_onlineAvatarCode[part] == info.Code && _onlineAvatarClear[part] == clear)
                 {
-                    continue;                                                                 // 这个部位的物品没变:不重判,诊断记录原样保留
+                    continue;                                                                 // 这个部位的物品与清除装扮号都没变:不重判,诊断与克隆记录原样保留
                 }
                 _onlineAvatarCode[part] = info.Code;
+                _onlineAvatarClear[part] = clear;
+                _onlineAvatarClone[part] = null;
+                _onlineAvatarDonor[part] = null;
                 // 判定的先后与以前相同:读得出且衣柜穿得出 → 规则(只有副本有)→ 衣柜穿上;哪一关没过就记哪一关
                 AvatarSkip why;
                 if (OnlineLook.TryReadAvatar(_assets, _wardrobe, info.Path, part, out AvatarItem item))
@@ -468,6 +516,14 @@ namespace Dnf.Play
                 else
                 {
                     why = OnlineLook.DiagnoseAvatar(_assets, _wardrobe, info.Path, part);
+                    // 容器自己读不出来:看清除装扮号指向的那一件(假设 H)
+                    if (TryWearClone(part, clone, out AvatarCloneLook look))
+                    {
+                        _onlineAvatarClone[part] = look;
+                        _onlineAvatarWhy[part] = default;
+                        continue;
+                    }
+                    _onlineAvatarClone[part] = look;
                 }
                 _onlineAvatarWhy[part] = why;
                 if (_onlineAvatarShown[part] != null)
@@ -476,6 +532,55 @@ namespace Dnf.Play
                     _onlineAvatarShown[part] = null;
                 }
             }
+        }
+
+        /// <summary>
+        /// S-7:容器自己读不出来的部位 <paramref name="part"/>,看进度侧给的清除装扮记录 <paramref name="clone"/>(没有记录按"没有克隆"算):
+        /// 只有 <see cref="AvatarCloneState.Resolved"/> 才对被指向的那一件做同样三关——读取与过关(<see cref="OnlineLook.TryReadAvatar"/>)→ 规则(只有副本有)→ 衣柜穿上——
+        /// 全过就穿上它(<c>_onlineAvatarShown</c> 记这一件、<c>_onlineAvatarDonor</c> 记它的物品,算作已画)并返回 true。
+        /// 其余情况一件也不穿,结果(<paramref name="look"/>)里记下号码解析成什么、被指向的那件卡在哪一关;容器那一条线的诊断不受影响。
+        /// 读被指向的那件时出的任何异常都吞掉、记成 <see cref="AvatarSkipReason.ReadFailed"/>:它不能影响容器那一条线与穿戴。
+        /// </summary>
+        private bool TryWearClone(int part, OnlineAvatarClone? clone, out AvatarCloneLook look)
+        {
+            if (!clone.HasValue || clone.Value.State != AvatarCloneState.Resolved)
+            {
+                look = new AvatarCloneLook(part, clone.HasValue ? clone.Value.State : AvatarCloneState.NotCloned, false, AvatarSkipReason.None);
+                return false;
+            }
+            ItemInfo donor = clone.Value.Donor;
+            AvatarSkipReason reason;
+            try
+            {
+                if (OnlineLook.TryReadAvatar(_assets, _wardrobe, donor.Path, part, out AvatarItem item))
+                {
+                    if (_rule != null && !_rule.AllowsAvatar(item, part))
+                    {
+                        reason = AvatarSkipReason.RuleRejected;
+                    }
+                    else if (_wardrobe.Wear(item))
+                    {
+                        _onlineAvatarShown[part] = item;
+                        _onlineAvatarDonor[part] = donor;
+                        look = new AvatarCloneLook(part, AvatarCloneState.Resolved, true, AvatarSkipReason.None);
+                        return true;
+                    }
+                    else
+                    {
+                        reason = AvatarSkipReason.WearRefused;
+                    }
+                }
+                else
+                {
+                    reason = OnlineLook.DiagnoseAvatar(_assets, _wardrobe, donor.Path, part).Reason;
+                }
+            }
+            catch (Exception)
+            {
+                reason = AvatarSkipReason.ReadFailed;
+            }
+            look = new AvatarCloneLook(part, AvatarCloneState.Resolved, false, reason);
+            return false;
         }
 
         /// <summary>联网主角:把武器去向与时装件数记成 <see cref="LookReport"/>;离线主角不记。</summary>
@@ -533,6 +638,13 @@ namespace Dnf.Play
             foreach (ItemInfo item in Progress.OnlineAvatarItems)
             {
                 if (HeroLook.SameEquipPath(item.Path, path))
+                {
+                    return true;
+                }
+            }
+            foreach (ItemInfo item in _onlineAvatarDonor)                                      // S-7:改画的被克隆那件也是时装,不算属性
+            {
+                if (item != null && HeroLook.SameEquipPath(item.Path, path))
                 {
                     return true;
                 }

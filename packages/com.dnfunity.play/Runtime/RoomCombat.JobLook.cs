@@ -46,6 +46,14 @@ namespace Dnf.Play
         private static readonly IReadOnlyList<string> NoJobLookWhyLines = Array.AsReadOnly(new string[0]);
 
         /// <summary>
+        /// 服务端外观里"克隆时装"的日志行(S-7,<c>DNF_ONLINE stage=dungeon event=lookclone …</c>,只有部位与号码解析结果的枚举词,见 <see cref="JobCombatLook.CloneLogLines"/>):
+        /// 容器自己没画出来的每个部位一行。没有外观链(没开关、鬼剑士、离线)、外观链已失败、或没有这样的部位时是空表(不是 null)。宿主紧接着 <see cref="JobLookWhyLogLines"/> 逐行写。
+        /// </summary>
+        public IReadOnlyList<string> JobLookCloneLogLines => _look != null ? _look.CloneLogLines : NoJobLookCloneLines;
+
+        private static readonly IReadOnlyList<string> NoJobLookCloneLines = Array.AsReadOnly(new string[0]);
+
+        /// <summary>
         /// 装备或服务端外观变了:让外观链重新同步(主角换上新的武器与时装),按新武器重取跟武器走的常量,攻击面板的装备加成按"外观件算 0"重算,
         /// 再按 G-1c 的规则补占位(装备栏武器格空的枪手;这条支路绕开了老路里补占位的那一行,所以要自己补)。
         /// 返回 true 表示外观链接管了这次换装(外观链还在起作用,调用方不要再走老路);返回 false 表示没有外观链、或它在这一次出了错(主角已退回基础外观),

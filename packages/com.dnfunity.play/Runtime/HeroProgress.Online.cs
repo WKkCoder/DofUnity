@@ -125,7 +125,9 @@ namespace Dnf.Play
         }
 
         private readonly ItemInfo[] _onlineAvatarByPart = new ItemInfo[EquipmentParts.AuroraAvatar + 1];
+        private readonly uint[] _onlineAvatarClearByPart = new uint[EquipmentParts.AuroraAvatar + 1];
         private IReadOnlyList<ItemInfo> _onlineAvatarItems = Array.AsReadOnly(new ItemInfo[0]);
+        private IReadOnlyList<OnlineAvatarClone> _onlineAvatarClones = Array.AsReadOnly(new OnlineAvatarClone[0]);
 
         /// <summary>
         /// 服务端下发的、身上穿着的时装(槽 0 到 9,按部位号从小到大,认得出且部位对得上的件)。只管"外观",不进装备栏(<see cref="Worn"/>)、不影响属性;
@@ -133,7 +135,17 @@ namespace Dnf.Play
         /// </summary>
         public IReadOnlyList<ItemInfo> OnlineAvatarItems => _onlineAvatarItems;
 
-        /// <summary>服务端时装清单的变化次数(哪个部位穿哪件变了才加一;只是换了强化等级之类不算):宿主据此重新同步主角外观。</summary>
+        /// <summary>
+        /// 外观清单里每个时装槽的"清除装扮号"(服务端详细装备记录里每个时装槽带的 u32,<see cref="OnlineItemSlotEntry.ClearAvatarCode"/>)在物品目录里解析成什么(S-7),
+        /// 与 <see cref="OnlineAvatarItems"/> 一一对应、同样按部位号从小到大:进了清单的槽各一项,没进清单的槽(编号认不得、不是装备、部位对不上)没有。
+        /// 假设 H(未验证):这个号是被克隆那件时装的物品编号;容器自己画不出来时,<see cref="AvatarSession"/> 用 <see cref="AvatarCloneState.Resolved"/> 的那一件顶上。
+        /// 纯读:不影响 <see cref="OnlineItemSyncReport"/> 的任何计数(清除装扮号解析失败不算未知物品也不算槽位无效)。联网主角由 <see cref="ApplyOnlineItems"/> 写入,离线与没同步过时是空表。
+        /// </summary>
+        public IReadOnlyList<OnlineAvatarClone> OnlineAvatarClones => _onlineAvatarClones;
+
+        /// <summary>
+        /// 服务端时装清单的变化次数(哪个部位穿哪件变了、或哪个部位的"清除装扮号"变了才加一;只是换了强化等级之类不算):宿主据此重新同步主角外观。
+        /// </summary>
         public int OnlineAvatarVersion { get; private set; }
 
         /// <summary>
@@ -378,11 +390,13 @@ namespace Dnf.Play
 
         /// <summary>
         /// 把服务端的时装槽(0 到 9)记成外观清单:槽号越界、物品的部位与槽号对不上的算槽位无效,编号查不到或不是装备的算未知,都不记;
-        /// 同一槽给了多条时后一条为准。清单(按部位)与上一次不同才让 <see cref="OnlineAvatarVersion"/> 加一。返回记下的件数。
+        /// 同一槽给了多条时后一条为准(它带的"清除装扮号"也跟着它)。清单(按部位)与上一次不同、或某个部位的"清除装扮号"与上一次不同,才让 <see cref="OnlineAvatarVersion"/> 加一。
+        /// "清除装扮号"只记不数:解析失败不进 <paramref name="unknownItemCount"/>、<paramref name="invalidEquipSlotCount"/>(见 <see cref="OnlineAvatarClones"/>)。返回记下的件数。
         /// </summary>
         private int ApplyOnlineAvatars(IReadOnlyList<OnlineItemSlotEntry> entries, ref int unknownItemCount, ref int invalidEquipSlotCount)
         {
             var desired = new ItemInfo[_onlineAvatarByPart.Length];
+            var desiredClear = new uint[desired.Length];
             for (int i = 0; entries != null && i < entries.Count; i++)
             {
                 OnlineItemSlotEntry entry = entries[i];
@@ -408,6 +422,7 @@ namespace Dnf.Play
                     continue;
                 }
                 desired[part] = info;
+                desiredClear[part] = entry.ClearAvatarCode;
             }
             bool changed = false;
             var list = new List<ItemInfo>(desired.Length);
@@ -415,11 +430,14 @@ namespace Dnf.Play
             {
                 ItemInfo before = _onlineAvatarByPart[part];
                 ItemInfo next = desired[part];
-                if ((before == null) != (next == null) || (before != null && before.Code != next.Code))
+                uint clearBefore = _onlineAvatarClearByPart[part];
+                uint clearNext = next != null ? desiredClear[part] : 0u;
+                if ((before == null) != (next == null) || (before != null && before.Code != next.Code) || clearBefore != clearNext)
                 {
                     changed = true;
                 }
                 _onlineAvatarByPart[part] = next;
+                _onlineAvatarClearByPart[part] = clearNext;
                 if (next != null)
                 {
                     list.Add(next);
@@ -428,9 +446,40 @@ namespace Dnf.Play
             if (changed)
             {
                 _onlineAvatarItems = Array.AsReadOnly(list.ToArray());
+                var clones = new List<OnlineAvatarClone>(list.Count);
+                for (int part = 0; part < desired.Length; part++)
+                {
+                    if (desired[part] != null)
+                    {
+                        clones.Add(ResolveAvatarClone(part, _onlineAvatarClearByPart[part]));
+                    }
+                }
+                _onlineAvatarClones = Array.AsReadOnly(clones.ToArray());
                 OnlineAvatarVersion++;
             }
             return list.Count;
+        }
+
+        /// <summary>
+        /// 一个时装槽的"清除装扮号"解析成什么:0 与 0xFFFFFFFF 是没有克隆;号码有效但目录里查不到(包括比 int 最大值还大的)或查到的不是装备是解析不了;
+        /// 查到装备但部位不是这个槽是部位对不上;部位一致就是它(假设 H:被克隆那件时装的物品编号)。
+        /// </summary>
+        private OnlineAvatarClone ResolveAvatarClone(int part, uint code)
+        {
+            if (code == 0 || code == uint.MaxValue)
+            {
+                return new OnlineAvatarClone(part, code, AvatarCloneState.NotCloned, null);
+            }
+            ItemInfo donor = LookupOnlineItem(code);
+            if (donor == null || !donor.IsEquipment)
+            {
+                return new OnlineAvatarClone(part, code, AvatarCloneState.Unknown, null);
+            }
+            if (donor.Part != part)
+            {
+                return new OnlineAvatarClone(part, code, AvatarCloneState.WrongPart, null);
+            }
+            return new OnlineAvatarClone(part, code, AvatarCloneState.Resolved, donor);
         }
 
         private ItemInfo LookupOnlineItem(uint itemCode)
