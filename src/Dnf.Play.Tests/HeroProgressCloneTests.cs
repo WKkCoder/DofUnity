@@ -32,11 +32,11 @@ public class HeroProgressCloneTests
         uint potion = LookWorld.PotionCode;
 
         Apply(progress,
-            Entry(world, WardrobeFixture.Belt, 4242),                      // 部位 7:目录里没有 4242:Unknown(故意倒着给,记录要按部位排)
+            Entry(world, WardrobeFixture.Belt, 4242),                      // 部位 7:目录里没有 4242:Absent(故意倒着给,记录要按部位排)
             Entry(world, WardrobeFixture.Hat, 0),                          // 部位 0:没有克隆
             Entry(world, WardrobeFixture.CoatTwo, coatDonor),              // 部位 3:指向另一件上衣:Resolved
             Entry(world, WardrobeFixture.Pants, shoes),                    // 部位 4:指向的是鞋(部位 5):WrongPart
-            Entry(world, WardrobeFixture.Shoes, potion),                   // 部位 5:指向一瓶药水(查得到、不是装备):Unknown
+            Entry(world, WardrobeFixture.Shoes, potion),                   // 部位 5:指向一瓶药水(查得到、不是装备):NotEquipment
             Entry(world, WardrobeFixture.SkinWorn, uint.MaxValue));        // 部位 8:全 1:没有克隆
 
         IReadOnlyList<OnlineAvatarClone> clones = progress.OnlineAvatarClones;
@@ -46,7 +46,7 @@ public class HeroProgressCloneTests
             new[]
             {
                 AvatarCloneState.NotCloned, AvatarCloneState.Resolved, AvatarCloneState.WrongPart,
-                AvatarCloneState.Unknown, AvatarCloneState.Unknown, AvatarCloneState.NotCloned,
+                AvatarCloneState.NotEquipment, AvatarCloneState.Absent, AvatarCloneState.NotCloned,
             },
             clones.Select(c => c.State));
         Assert.Equal(new[] { 0u, coatDonor, shoes, potion, 4242u, uint.MaxValue }, clones.Select(c => c.Code));
@@ -63,10 +63,12 @@ public class HeroProgressCloneTests
     [Theory]
     [InlineData(0u, AvatarCloneState.NotCloned)]
     [InlineData(uint.MaxValue, AvatarCloneState.NotCloned)]
-    [InlineData(1u, AvatarCloneState.Unknown)]
-    [InlineData(2147483647u, AvatarCloneState.Unknown)]                         // 最大的 int:仍去目录查,查不到
-    [InlineData(2147483648u, AvatarCloneState.Unknown)]                         // 比 int 最大值大 1:不去查,直接算解析不了
-    [InlineData(4294967294u, AvatarCloneState.Unknown)]                         // 全 1 减 1:不是"没有"的写法
+    [InlineData(1u, AvatarCloneState.Absent)]
+    [InlineData(2147483647u, AvatarCloneState.Absent)]                          // 最大的 int:仍去目录查,查不到
+    [InlineData(2147483648u, AvatarCloneState.Absent)]                          // 比 int 最大值大 1:不去查,直接算目录里没有(不是"不是装备")
+    [InlineData(4294967294u, AvatarCloneState.Absent)]                          // 全 1 减 1:不是"没有"的写法
+    [InlineData((uint)LookWorld.PotionCode, AvatarCloneState.NotEquipment)]     // 目录里有:一瓶药水(可叠加物品),不是装备
+    [InlineData((uint)LookWorld.OddStackableCode, AvatarCloneState.NotEquipment)]   // 目录里有:带了装备类型标记的可叠加物品,仍不是装备
     public void TheBoundariesOfTheNumberAreClassifiedAsDocumented(uint clear, AvatarCloneState expected)
     {
         using var world = new LookWorld();
@@ -117,7 +119,7 @@ public class HeroProgressCloneTests
 
         Apply(progress, Entry(world, WardrobeFixture.Hat, LookWorld.OddStackableCode));
 
-        Assert.Equal(AvatarCloneState.Unknown, Assert.Single(progress.OnlineAvatarClones).State);
+        Assert.Equal(AvatarCloneState.NotEquipment, Assert.Single(progress.OnlineAvatarClones).State);
     }
 
     [Fact]
@@ -127,7 +129,7 @@ public class HeroProgressCloneTests
         ItemInfo coat = world.Info(WardrobeFixture.CoatOne);
 
         Assert.Same(coat, new OnlineAvatarClone(3, 7u, AvatarCloneState.Resolved, coat).Donor);
-        foreach (AvatarCloneState state in new[] { AvatarCloneState.NotCloned, AvatarCloneState.Unknown, AvatarCloneState.WrongPart })
+        foreach (AvatarCloneState state in new[] { AvatarCloneState.NotCloned, AvatarCloneState.Absent, AvatarCloneState.NotEquipment, AvatarCloneState.WrongPart })
         {
             Assert.Null(new OnlineAvatarClone(3, 7u, state, coat).Donor);               // 构造时就把非 Resolved 的 donor 丢掉:被指向的那件只在 Resolved 时有
         }
