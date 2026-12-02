@@ -79,7 +79,7 @@ public sealed class OnlineSettlementGapB2ModelTypesTests
         Assert.Equal(3, (int)SettlementFieldSource.Placeholder);
         Assert.Equal(4, Enum.GetValues<SettlementFieldSource>().Length);
 
-        // 提示种类的编号:手数 0..13,共 14 种,没有重号
+        // 提示种类的编号:手数 0..14,共 15 种,没有重号(14 = RevealingCard 是 S-6 末尾追加的,既有编号不动)
         var expected = new Dictionary<OnlineSettlementNoticeKind, int>
         {
             { OnlineSettlementNoticeKind.None, 0 },
@@ -96,6 +96,7 @@ public sealed class OnlineSettlementGapB2ModelTypesTests
             { OnlineSettlementNoticeKind.ServerReturnedToTown, 11 },
             { OnlineSettlementNoticeKind.SendFailed, 12 },
             { OnlineSettlementNoticeKind.Disconnected, 13 },
+            { OnlineSettlementNoticeKind.RevealingCard, 14 },
         };
         foreach (OnlineSettlementNoticeKind kind in Enum.GetValues<OnlineSettlementNoticeKind>())
         {

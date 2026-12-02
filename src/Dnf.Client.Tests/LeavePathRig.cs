@@ -517,6 +517,10 @@ internal sealed class LeavePathRig : IDisposable
         {
             settlementOptions.MenuCountdownMs = Options.MenuCountdownMs.Value;
         }
+        if (Options.CardRevealWaitMs.HasValue)
+        {
+            settlementOptions.CardRevealWaitMs = Options.CardRevealWaitMs.Value;
+        }
         SettlementController = new OnlineSettlementController(Flow, settlementOptions);
         SettlementController.Attach(DungeonController);
     }

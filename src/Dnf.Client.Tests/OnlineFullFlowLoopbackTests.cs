@@ -44,18 +44,26 @@ public sealed class OnlineFullFlowLoopbackTests
 
         private readonly bool _multiRoom;
         private readonly long _settlementTimeoutMs;
+        private readonly long? _cardRevealWaitMs;
         private readonly object _logLock = new object();
         private bool _gameStarted;
 
+        /// <param name="cardRevealWaitMs">
+        /// S-6:结算控制器 1/74 之后的翻牌等待(<c>OnlineSettlementOptions.CardRevealWaitMs</c>)。缺省 0 = S-6 之前的行为:
+        /// 这里的既有测试用<b>非严格</b>假服(不模拟翻牌等待),一条整局要经过多次结算(快乐路径 4 次),缺省 5000 毫秒会让它们各多花 5 秒、总共 20 秒,超出整局的墙钟上限。
+        /// 传 <c>null</c> = 控制器自己的缺省(5000);要和严格假服缺省(4000)搭配走整局的测试这样用。
+        /// </param>
         public E2eHarness(
             FakeChannelScenario scenario,
             OnlineAutoOptions autoOptions,
             bool serverUi = true,
             bool multiRoom = false,
-            long settlementTimeoutMs = 4000)
+            long settlementTimeoutMs = 4000,
+            long? cardRevealWaitMs = 0)
         {
             _multiRoom = multiRoom;
             _settlementTimeoutMs = settlementTimeoutMs;
+            _cardRevealWaitMs = cardRevealWaitMs;
             Stack = new LoopbackOnlineStack(scenario);
             Fixture = new HostedGatedRoomFixture();
 
@@ -202,7 +210,7 @@ public sealed class OnlineFullFlowLoopbackTests
                     ReturnPlace = new TownPlace(TownId, AreaId),
                 });
 
-            SettlementController = new OnlineSettlementController(Flow, new OnlineSettlementOptions
+            var settlementOptions = new OnlineSettlementOptions
             {
                 GetProgress = () => Progress,
                 GetSelfUniqueId = () => TownController.Profile?.ServerUniqueId,
@@ -215,7 +223,12 @@ public sealed class OnlineFullFlowLoopbackTests
                 EplpReplyTimeoutMs = 1500,
                 ReturnWaitTimeoutMs = 2500,
                 TownReturnWaitTimeoutMs = 1500,
-            });
+            };
+            if (_cardRevealWaitMs.HasValue)
+            {
+                settlementOptions.CardRevealWaitMs = _cardRevealWaitMs.Value;
+            }
+            SettlementController = new OnlineSettlementController(Flow, settlementOptions);
             SettlementController.Attach(DungeonController);
         }
 

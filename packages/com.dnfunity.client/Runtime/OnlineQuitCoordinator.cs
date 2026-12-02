@@ -70,7 +70,7 @@ namespace Dnf.Client
         /// <summary>结算控制器已经有一个选择在途(1/75 已发、或在等服务端回城):不能再选,也绝不重发。</summary>
         public bool SettlementChoicePending { get; }
 
-        /// <summary>结算控制器此刻接受"返回城镇"(菜单就绪或降级菜单、没有在途选择、没被服务端拒绝过;推进 1/72 到 1/74 期间是 false)。</summary>
+        /// <summary>结算控制器此刻接受"返回城镇"(菜单就绪或降级菜单、没有在途选择、没被服务端拒绝过;推进 1/72 到 1/74 期间与 1/74 之后的翻牌等待期间是 false)。</summary>
         public bool ReturnToTownEnabled { get; }
 
         /// <summary>从两个控制器读当前快照(两者都可以为 null)。</summary>

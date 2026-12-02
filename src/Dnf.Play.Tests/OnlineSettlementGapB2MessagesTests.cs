@@ -27,6 +27,8 @@ public sealed class OnlineSettlementGapB2MessagesTests
         (OnlineSettlementNoticeKind.ServerReturnedToTown, "服务端已将角色送回城镇", "RETURNED TO TOWN BY SERVER", ShellTone.Info),
         (OnlineSettlementNoticeKind.SendFailed, "结算命令发送失败，正在安全收尾", "SETTLEMENT SEND FAILED", ShellTone.Error),
         (OnlineSettlementNoticeKind.Disconnected, "与频道服务器的连接已断开", "CHANNEL CONNECTION LOST", ShellTone.Error),
+        // S-6:1/74 发完之后等服务端"翻牌完成"的提示:等待语气,不是错误(自动驱动按错误提示收场的名单里没有它)
+        (OnlineSettlementNoticeKind.RevealingCard, "正在翻牌结算,请稍候…", "REVEALING CARD...", ShellTone.Wait),
     };
 
     public static IEnumerable<object[]> TextRows()
@@ -54,7 +56,7 @@ public sealed class OnlineSettlementGapB2MessagesTests
 
         var all = Enum.GetValues<OnlineSettlementNoticeKind>().OrderBy(k => (int)k).ToList();
         Assert.Equal(all, tableKinds.OrderBy(k => (int)k).ToList());
-        Assert.Equal(14, all.Count); // 手数:None + 13 种提示
+        Assert.Equal(15, all.Count); // 手数:None + 14 种提示(S-6 末尾追加了 RevealingCard)
     }
 
     /// <summary>

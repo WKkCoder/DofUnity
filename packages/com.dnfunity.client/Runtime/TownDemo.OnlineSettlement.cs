@@ -50,6 +50,9 @@ namespace Dnf.Client
                 // S-1:结算里 1/75 没回应、发不出去或被拒之后,走统一离开过程(发 1/45、等回城判据、等到才落点);等不到就关连接回登录页并提示
                 UnifiedLeaveFallback = true,
                 OnLeaveUnconfirmed = () => _shell?.Flow?.NotifyDisconnected(ShellDisconnectCause.LeaveUnconfirmed),
+                // S-6:1/74 之后要等服务端"翻牌完成"才放开菜单(CardRevealWaitMs 取缺省 5 秒);真服运行时多写两行校准日志
+                // (翻牌结束时的 NOTI/14、NOTI/260 个数与首条到达毫秒,1/75 有结果时距菜单就绪/距发出的毫秒),与战斗校准日志同一条接线链
+                CalibrationLog = true,
             };
             _onlineSettlement = new OnlineSettlementController(_flow, options);
             _onlineSettlement.Attach(_onlineDungeon);
