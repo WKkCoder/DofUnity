@@ -164,6 +164,7 @@ dotnet src/Dnf.Cli/bin/Release/net10.0/dnf.dll gunner-check look
 | `-dnfonlineauto-townonly` | 只进城(缺省关):进城后停留 `-dnfonlineauto-townsec` 秒就成功收场,不选图、不进副本;与 `killlimit`/`startroomonly` 同用报 `BadCombo`。 |
 | `-dnfonlineauto-townsec <秒>` | 只进城的停留秒数(`0..300`,缺省 `3`;0 = 第一帧城镇就收场);须与 `townonly` 同用。 |
 | `-dnfonlineauto-townreselect` | 只进城:停留之后再走一次“回选角”(同系统菜单的入口),等回到选角界面算通过,不再按回车(这一段真服上没验证过);须与 `townonly` 同用。 |
+| `-dnfonlineauto-selectsec <秒>` | 选角界面停留(`0..60`,缺省关,0 与不给相同):光标移到要进的角色上之后,停留这么多秒再按回车,让真服上逐帧截图能截到选角画面;角色门先判(被拒绝立刻收场、不停留);只作用于第一次进选角(`townreselect` 回选角那次不停留);停留期间不按任何键;日志两行 `DNF_ONLINE_AUTO selectdwell=begin sec=<n>`(光标到位那一帧)与 `DNF_ONLINE_AUTO selectdwell=end`(按回车的同一帧、在回车之前);可与其它开关任意并用,值不是 `0..60` 的整数报 `BadSelectSeconds`;自己加了 `-dnfquitafter` 时要把停留秒数算进去(`tools/online-e2e-mac.sh` 不转发本参数)。 |
 | `-dnfdirport <端口>` | 仅开发构建生效(`1..65535`):覆盖频道目录服 TCP 端口(默认 `7001`),供本地回环假服务端使用。 |
 
     本地回环假服务端(`src/Dnf.NetFake`,纯合成凭据与 127.0.0.1 零端口,真 AES-GCM 网关 + AES-ECB/zlib 目录服 + 14 槽密码与 561 信封频道服,支持 `--fault none|auth_fail|select_refused|mid_disconnect|settle_incomplete|malformed_reply`)与 macOS 一键端到端脚本(`tools/online-e2e-mac.sh`):
