@@ -86,7 +86,9 @@ namespace Dnf.Client
                     }
                     else if (entry != null && IsAvatarEquipSlot(entry.Slot))
                     {
-                        avatarBySlot[entry.Slot] = ToSlotEntry(entry, isEquip: true);
+                        // 身上装备增量盖过同槽的详细记录:同物品沿用详细记录里的"清除装扮号"(增量形没有这个字段),换了物品清零
+                        avatarBySlot.TryGetValue(entry.Slot, out OnlineItemSlotEntry detailed);
+                        avatarBySlot[entry.Slot] = CarryClearAvatar(ToSlotEntry(entry, isEquip: true), detailed);
                     }
                 }
             }

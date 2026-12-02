@@ -135,6 +135,46 @@ public sealed class OnlineClearAvatarSyncTests
         Assert.Equal(ClearB, new OnlineItemSlotEntry(3, 12345, clearAvatarCode: ClearB).ClearAvatarCode);
     }
 
+    [Fact]
+    public void ABodyEquipUpdateInTheSnapshotKeepsTheDetailedRecordsNumberForTheSameItemAndDropsItForAnotherItem()
+    {
+        // 进城快照里既有自身视图的详细记录,也有进城期间收到的身上装备增量:增量盖过同槽详细记录时,
+        // 同物品(槽 0)沿用详细记录里的号,换物品(槽 3 换成外套)清零,只有增量的槽(槽 7)本来就没有号
+        ItemSyncSnapshot snapshot = Snapshot(
+            Frame(UserInfoViewParser.PacketId, SelfView(Detail(0, HatAvatarCode, ClearA), Detail(3, HatAvatarCode, ClearB))),
+            Frame(ItemUpdateParser.PacketId, BodyEquipUpdate(
+                Increment(0),
+                new SynthItemWire.ItemSpec { Slot = 3, ItemId = CoatCode, Data = 44 },
+                Increment(7))));
+        Assert.Equal(0, snapshot.FramesMalformed);
+
+        OnlineItemSyncData data = OnlineItemSyncAdapter.ToPlayData(snapshot);
+
+        Assert.Equal(new ushort[] { 0, 3, 7 }, data.WornAvatars.Select(e => e.Slot));
+        Assert.Equal(new[] { HatAvatarCode, CoatCode, HatAvatarCode }, data.WornAvatars.Select(e => (int)e.ItemCode));
+        Assert.Equal(new[] { ClearA, 0u, 0u }, ClearCodes(data));
+    }
+
+    [Fact]
+    public void TheSeedFollowsTheSameOverlayRuleAsTheStatelessProjection()
+    {
+        using var assets = new OnlineItemSyncAdapterTests.SyntheticBindAssets();
+        ItemSyncSnapshot initial = Snapshot(
+            Frame(UserInfoViewParser.PacketId, SelfView(Detail(0, HatAvatarCode, ClearA), Detail(3, HatAvatarCode, ClearB))),
+            Frame(ItemUpdateParser.PacketId, BodyEquipUpdate(
+                Increment(0),
+                new SynthItemWire.ItemSpec { Slot = 3, ItemId = CoatCode, Data = 44 },
+                Increment(7))));
+        using OnlineClientSession session = SessionProbe.NewUnconnected();
+        using var live = new OnlineItemLiveSync(session, initial, null, assets.Assets, new Kinds());
+
+        OnlineItemSyncData seeded = live.ProjectData();
+
+        Assert.Equal(new ushort[] { 0, 3, 7 }, seeded.WornAvatars.Select(e => e.Slot));
+        Assert.Equal(new[] { ClearA, 0u, 0u }, ClearCodes(seeded));
+        Assert.Equal(ClearCodes(OnlineItemSyncAdapter.ToPlayData(initial)), ClearCodes(seeded));
+    }
+
     // ------------------------------------------------------------------ CarryClearAvatar(同槽同物品沿用)
 
     [Fact]

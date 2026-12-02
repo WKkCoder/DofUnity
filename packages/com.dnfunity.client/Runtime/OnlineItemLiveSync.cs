@@ -274,7 +274,10 @@ namespace Dnf.Client
                     }
                     else if (entry != null && OnlineItemSyncAdapter.IsAvatarEquipSlot(entry.Slot))
                     {
-                        _avatarSlots[entry.Slot] = OnlineItemSyncAdapter.ToSlotEntry(entry, isEquip: true);
+                        // 与 ToPlayData 同口径:身上装备增量盖过同槽的详细记录时,同物品沿用详细记录里的"清除装扮号"
+                        _avatarSlots.TryGetValue(entry.Slot, out OnlineItemSlotEntry detailed);
+                        _avatarSlots[entry.Slot] = OnlineItemSyncAdapter.CarryClearAvatar(
+                            OnlineItemSyncAdapter.ToSlotEntry(entry, isEquip: true), detailed);
                     }
                 }
             }
