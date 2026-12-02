@@ -187,6 +187,8 @@ namespace Dnf.Net.Session
         /// 附加信息(i32,有符号,不做范围检查;<c>Inven_Item::get_add_info</c> 0x085b07f3,<c>put_int</c> 0x085b0805)。
         /// 创建物品时清图物品表的第二项(<c>get_clear_itemlist</c> 的第二项)被当作数量参数传入 <c>CItemList::create_item</c>(0x085b06cb)【观】,
         /// 所以对可叠加物品它是数量【推】;其余物品的含义同背包物品的"附加信息"字段。
+        /// 装备等不可叠加物品的这个字段不是数量(2026-12-02 真服 R-14 一次样本:装备条目的这个字段是一个 10 位的大整数;可叠加物品的数量含义仍未在实网上核对)。
+        /// 那次样本来自奖励槽位里的装备(<see cref="SettlementRewardInfo.ItemData"/>);任务清图物品这一路没有实网样本,按同一个取值函数(<c>get_add_info</c>)类推。
         /// </summary>
         public int Data { get; }
 
@@ -246,7 +248,10 @@ namespace Dnf.Net.Session
         /// <summary>物品编号(i32;只有状态 2 才有,其余为 0)。服务端写该槽位奖励结构里<b>第二件物品</b>的编号(<c>put_int</c> 0x085ad24f)【观】。</summary>
         public int ItemId { get; }
 
-        /// <summary>物品附加信息(i32;只有状态 2 才有,其余为 0)。第二件物品的 <c>get_add_info</c>(0x085ad25d,<c>put_int</c> 0x085ad26c)【观】;可叠加物品时是数量【推】。</summary>
+        /// <summary>
+        /// 物品附加信息(i32;只有状态 2 才有,其余为 0)。第二件物品的 <c>get_add_info</c>(0x085ad25d,<c>put_int</c> 0x085ad26c)【观】;可叠加物品时是数量【推】。
+        /// 装备等不可叠加物品的这个字段不是数量(2026-12-02 真服 R-14 一次样本:装备条目的这个字段是一个 10 位的大整数;可叠加物品的数量含义仍未在实网上核对)。
+        /// </summary>
         public int ItemData { get; }
     }
 }
