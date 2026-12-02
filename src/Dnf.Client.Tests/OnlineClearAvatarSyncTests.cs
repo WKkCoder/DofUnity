@@ -180,7 +180,7 @@ public sealed class OnlineClearAvatarSyncTests
     [Fact]
     public void CarryTakesThePreviousNumberOnlyForTheSameItemAndKeepsTheOtherFieldsOfTheNewEntry()
     {
-        var previous = new OnlineItemSlotEntry(3, 111, 1, 0, false, true, 0, 0, ClearA);
+        var previous = new OnlineItemSlotEntry(3, 111, 2, 0, false, true, 0, 0, ClearA);          // 前一条的数量故意与新记录不同(2 对 1),其余字段也都不同
         var sameItem = new OnlineItemSlotEntry(3, 111, 1, 5, true, false, 8, 6);
         var otherItem = new OnlineItemSlotEntry(3, 222, 1, 5, true, false, 8, 6);
 
@@ -188,7 +188,8 @@ public sealed class OnlineClearAvatarSyncTests
 
         Assert.Equal(ClearA, carried.ClearAvatarCode);
         Assert.Equal((ushort)3, carried.Slot);
-        Assert.Equal(5, carried.UpgradeLevel);                                           // 新记录的其余字段原样
+        Assert.Equal(1, carried.Count);                                                  // 新记录的其余字段原样
+        Assert.Equal(5, carried.UpgradeLevel);
         Assert.True(carried.IsAmplified);
         Assert.False(carried.IsIdentified);
         Assert.Equal(8u, carried.EnchantCode);

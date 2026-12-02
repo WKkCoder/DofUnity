@@ -120,6 +120,19 @@ public class HeroProgressCloneTests
         Assert.Equal(AvatarCloneState.Unknown, Assert.Single(progress.OnlineAvatarClones).State);
     }
 
+    [Fact]
+    public void ARecordKeepsTheDonorOnlyWhenItIsResolved()
+    {
+        using var world = new LookWorld();
+        ItemInfo coat = world.Info(WardrobeFixture.CoatOne);
+
+        Assert.Same(coat, new OnlineAvatarClone(3, 7u, AvatarCloneState.Resolved, coat).Donor);
+        foreach (AvatarCloneState state in new[] { AvatarCloneState.NotCloned, AvatarCloneState.Unknown, AvatarCloneState.WrongPart })
+        {
+            Assert.Null(new OnlineAvatarClone(3, 7u, state, coat).Donor);               // 构造时就把非 Resolved 的 donor 丢掉:被指向的那件只在 Resolved 时有
+        }
+    }
+
     // ------------------------------------------------------------------ 不进任何计数
 
     [Fact]

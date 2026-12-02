@@ -210,6 +210,33 @@ public class AvatarSessionCloneTests
         Assert.DoesNotContain(WardrobeFixture.CoatTwoArt.Path, rig.Paths());
     }
 
+    [Fact]
+    public void AReadableContainerTheWardrobeRefusesIsNotReplacedByTheItemItPointsToAndIsNotListed()
+    {
+        // 衣柜拒绝只出现在"读取时穿得出、真穿的时候穿不出"之间的空档里,生产里没有人会在这个空档里动衣柜(见 AvatarSessionLookWhyTests 里同类的 S-4 场景)。
+        // 这里用假规则造出空档:规则被问到容器时把容器自己的图层清空(AvatarItem.Layers 背后是个 List),随后的 Wear 就拒绝了;
+        // 被指向的那件是另一个对象,图层不受影响——所以只有"衣柜拒绝的容器也去试被指向的那件"这个错,才会让被指向的那件画上
+        string container = P(WardrobeFixture.CoatOne);
+        var rule = new Rule();
+        rule.OnAvatar = (item, part) =>
+        {
+            if (string.Equals(item.EquPath, WardrobeFixture.CoatOne.FullPath, StringComparison.OrdinalIgnoreCase))
+            {
+                ((IList<AvatarLayer>)item.Layers).Clear();
+            }
+        };
+        using var rig = new Rig(rule: rule);
+
+        rig.Apply(rig.World.Slot(WardrobeFixture.CoatOne, rig.World.Points(WardrobeFixture.CoatTwo)));
+
+        Assert.Equal(new[] { new AvatarSkip(3, AvatarSkipReason.WearRefused, 0) }, rig.Session.LookWhy);       // 层数是图层清空之后记的:0
+        Assert.Empty(rig.Session.LookClone);                                             // 读得出来的容器不是"克隆容器"的症状:不在表里
+        Assert.Equal(new[] { "avatar:3:" + container }, rule.Calls);                     // 规则只被问到容器,没有再去试被指向的那件
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 1, 0), rig.Session.LookReport);
+        Assert.Equal(BarePaths(), rig.Paths());
+        Assert.DoesNotContain(WardrobeFixture.CoatTwoArt.Path, rig.Paths());
+    }
+
     // ------------------------------------------------------------------ 号码不是"同部位的装备":照旧跳过
 
     [Fact]
@@ -452,6 +479,38 @@ public class AvatarSessionCloneTests
 
         Assert.Equal((500, 300), (raw.PhysicalAttack, raw.MagicalAttack));               // 对照:不滤的话被指向的那件的数值会混进来
         Assert.Equal((0, 0), (stats.PhysicalAttack, stats.MagicalAttack));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnceTheDonorIsNoLongerDrawnItsPathCountsAsAnOrdinaryOutfitItemAgain(bool partLeavesTheList)
+    {
+        // 被指向的那件恰好就是基础外观里的默认上衣:画着它时它是时装(属性不算);不再画它之后,默认上衣作为基础外观件回到外观里,属性照旧算。
+        // 钉住"改画了哪一件"的记录在两种情况下都被清掉:号码变了(重判)、部位退出了清单——没清的话,默认上衣的属性会一直被当成时装滤掉
+        using var rig = new Rig();
+        string defaultCoat = rig.World.Info(WardrobeFixture.CoatDefault).Path;
+
+        EquipmentStats Read(string path) => HeroLook.SameEquipPath(path, defaultCoat) ? new EquipmentStats(500, 300) : default;
+
+        rig.Apply(rig.World.Slot(CloneWorld.ContainerCoat, rig.World.Points(WardrobeFixture.CoatDefault)));
+        Assert.Equal(new[] { Look(3, AvatarCloneState.Resolved, used: true) }, rig.Session.LookClone);
+        EquipmentStats drawn = rig.Session.WornStats(Read, rig.Hero);
+        Assert.Equal((0, 0), (drawn.PhysicalAttack, drawn.MagicalAttack));               // 画着它:是时装
+
+        if (partLeavesTheList)
+        {
+            rig.Apply();                                                                 // 部位退出清单
+            Assert.Empty(rig.Session.LookClone);
+        }
+        else
+        {
+            rig.Apply(rig.World.Slot(CloneWorld.ContainerCoat, 0));                      // 号码清零:容器画不出来,被指向的那件脱下
+            Assert.Equal(new[] { Look(3, AvatarCloneState.NotCloned) }, rig.Session.LookClone);
+        }
+
+        EquipmentStats after = rig.Session.WornStats(Read, rig.Hero);
+        Assert.Equal((500, 300), (after.PhysicalAttack, after.MagicalAttack));           // 默认上衣回来了:普通外观件,属性照旧算
     }
 
     [Fact]

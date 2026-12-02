@@ -244,6 +244,32 @@ public sealed class JobCombatLookCloneTests
         }
     }
 
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void The_clone_lines_vanish_once_the_look_chain_fails_later(int job)
+    {
+        using var c = new CloneGunner(job);
+        GunnerShapedFixture fx = c.Fx;
+        HeroProgress progress = c.Hero(Entry(Coat, UnknownCode));
+        TownHero hero = fx.CreateHero();
+        JobCombatLook look = JobCombatLook.TryCreate(c.World.Assets, progress, JobCombatProfile.For(job), hero);
+        Assert.NotNull(look);
+        Assert.True(look.Active);
+        Assert.Equal(new[] { Clone + "part=3 clear=unknown" }, look.CloneLogLines);
+
+        // 灵气的图片被截断:同步时抛异常,外观链失败。上衣容器那一条(清单与号码都没变,不重判)的记录还留在里面那条城镇的链里,
+        // 但已失败的外观链不再写任何逐件的行(主角退回基础外观,joblook 那一行已经记了"全部跳过")
+        progress.ApplyOnlineItems(Sync(Array.Empty<OnlineItemSlotEntry>(), new[] { Entry(Coat, UnknownCode), Entry(fx.AuroraCorrupt) }));
+        look.Sync(hero);
+
+        Assert.False(look.Active);
+        Assert.Equal(new[] { new AvatarCloneLook(3, AvatarCloneState.Unknown, false, AvatarSkipReason.None) }, look.Session.LookClone);
+        Assert.NotNull(look.CloneLogLines);
+        Assert.Empty(look.CloneLogLines);
+        Assert.Empty(look.WhyLogLines);
+    }
+
     // ------------------------------------------------------------------ 跟着进度走
 
     [Theory]
