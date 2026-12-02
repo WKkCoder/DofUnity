@@ -82,11 +82,14 @@ internal sealed class LookWhyWorld : IDisposable
         Blocks = new[] { Has(WardrobeFixture.JobTag, 1, 5, (1110, "coat_a"), (1115, "coat_c"), (1120, "coat_d")) },
     };
 
-    /// <summary>皮肤:只有 [gunner] 块有变体 (0, 5)。迷你职业读它是"没有变体";枪手职业读它有变体,但皮肤图(枪手没有任何图片)读不出。</summary>
+    /// <summary>
+    /// 皮肤:只有 [gunner] 块有变体 (0, 5),块里还带一行图层(皮肤过关只看皮肤图,不看图层,但脚本里可以有;用来钉住"皮肤图读不出"这一项也记下读到的图层数)。
+    /// 迷你职业读它是"没有变体";枪手职业读它有变体,但皮肤图(枪手没有任何图片)读不出。
+    /// </summary>
     public static readonly RawEqu GunnerSkin = new()
     {
         Path = "avatar/skin/wskin_gunner.equ", Type = "[skin avatar]",
-        Blocks = new[] { Has("[gunner]", 0, 5) },
+        Blocks = new[] { Has("[gunner]", 0, 5, (1111, "skin_a")) },
     };
 
     /// <summary>皮肤:[gunner] 块没有变体(皮肤编号读成 0,枪手的 0 号皮肤图同样读不出)——"没有变体"与"皮肤图读不出"两关都不过,先报没有变体。</summary>
@@ -103,10 +106,13 @@ internal sealed class LookWhyWorld : IDisposable
         Blocks = new[] { Has("[gunner]", 3, 4, (3000, "swordb")) },
     };
 
-    /// <summary>武器:[tester] 块三个图层,只有第一个在图包里(sword0005b 在,0005c、0005d 不在):缺两个。</summary>
+    /// <summary>
+    /// 武器:[tester] 块三个图层,只有第一个在图包里(sword0005b 在,0005c、0005d 不在):缺两个。
+    /// 类型写成 <c>[Weapon]</c>(大小写不同,真数据里有这种写法):过关判据认它是武器(不分大小写),分类也必须认,不能报成"部位不符"。
+    /// </summary>
     public static readonly RawEqu WeaponThreeLayersTwoGone = new()
     {
-        Path = "weapon/sword/sw_threelayers.equ", Type = "[weapon]",
+        Path = "weapon/sword/sw_threelayers.equ", Type = "[Weapon]",
         Blocks = new[] { Has(WardrobeFixture.JobTag, 3, 5, (3000, "swordb"), (3100, "swordc"), (3200, "swordd")) },
     };
 

@@ -326,6 +326,26 @@ public class AvatarSessionLookWhyTests
     }
 
     [Fact]
+    public void AnUnchangedPartIsNotJudgedAgainWhenAnotherPartChangesSoTheRuleIsNotAskedAboutItAgain()
+    {
+        string hat = P(WardrobeFixture.Hat);
+        string coat = P(WardrobeFixture.CoatOne);
+        var rule = new Rule(path => path != hat);                                        // 帽子被规则拒绝,上衣放行
+        using var rig = new Rig(rule: rule);
+
+        Assert.Equal(new[] { new AvatarSkip(0, AvatarSkipReason.RuleRejected, 1) }, rig.Apply(null, WardrobeFixture.Hat, WardrobeFixture.CoatOne));
+        Assert.Equal(new[] { "avatar:0:" + hat, "avatar:3:" + coat }, rule.Calls);
+
+        // 清单变了(多一件脸),帽子(被拒)与上衣(穿着)的物品没变:规则只被问到新来的脸;帽子的记录原样保留,上衣还穿着
+        IReadOnlyList<AvatarSkip> why = rig.Apply(null, WardrobeFixture.Hat, WardrobeFixture.CoatOne, WardrobeFixture.Face);
+
+        Assert.Equal(new[] { new AvatarSkip(0, AvatarSkipReason.RuleRejected, 1) }, why);
+        Assert.Equal(new[] { "avatar:0:" + hat, "avatar:3:" + coat, "avatar:2:" + P(WardrobeFixture.Face) }, rule.Calls);
+        Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 3, 2), rig.Session.LookReport);
+        AssertConsistent(rig.Session);
+    }
+
+    [Fact]
     public void WearRefusedIsRecordedWhenEveryGatePassedButTheWardrobeStillRefuses()
     {
         // 衣柜拒绝只出现在"读取时穿得出、真穿的时候穿不出"之间的空档里,正常路径上这个空档里没有人动衣柜(DnfAssets 还缓存了读到的脚本与图),

@@ -161,8 +161,8 @@ public class OnlineLookDiagnoseTests
         Assert.Equal(AvatarSkipReason.NoVariation, Avatar(w, P(WardrobeFixture.HatOtherJob), 0).Reason);
         // 皮肤:没有变体 > 皮肤图读不出。枪手没有任何图片,枪手的 0 号皮肤图也读不出,两关都不过,先报没有变体
         Assert.Equal(new AvatarSkip(8, AvatarSkipReason.NoVariation), GunnerAvatar(w, LookWhyWorld.GunnerSkinNoVariation.FullPath, 8));
-        // 同一件有变体的皮肤,枪手衣柜读它就只剩皮肤图这一关
-        Assert.Equal(new AvatarSkip(8, AvatarSkipReason.MissingSkinImage, 0), GunnerAvatar(w, LookWhyWorld.GunnerSkin.FullPath, 8));
+        // 同一件有变体的皮肤,枪手衣柜读它就只剩皮肤图这一关(脚本里那一行图层读到 1 个:皮肤过关不看图层,但 Layers 照实记下读到的个数)
+        Assert.Equal(new AvatarSkip(8, AvatarSkipReason.MissingSkinImage, 1), GunnerAvatar(w, LookWhyWorld.GunnerSkin.FullPath, 8));
         // 皮肤:皮肤图读不出 > 没有图层(皮肤的图层数本来就是 0)
         Assert.Equal(AvatarSkipReason.MissingSkinImage, Avatar(w, P(WardrobeFixture.SkinNoImage), 8).Reason);
         // 没有图层 > 缺图:没有图层时没有图可缺
@@ -238,6 +238,19 @@ public class OnlineLookDiagnoseTests
         Assert.Equal(new AvatarSkip(Weapon, AvatarSkipReason.MissingImage, 2, 1), WeaponOf(w, P(LookFixture.WeaponHalfImage)));                     // 两个图层缺第二个
         Assert.Equal(new AvatarSkip(Weapon, AvatarSkipReason.MissingImage, 1, 1), WeaponOf(w, P(LookFixture.WeaponBrokenImage)));                   // 名字在图包里、内容不是 IMG:也算读不出
         Assert.Equal(new AvatarSkip(Weapon, AvatarSkipReason.MissingImage, 3, 2), WeaponOf(w, LookWhyWorld.WeaponThreeLayersTwoGone.FullPath));      // 三个图层缺两个:数全部
+    }
+
+    [Fact]
+    public void AWeaponWhoseTypeIsWrittenInOtherCaseIsStillAWeaponForTheClassification()
+    {
+        using var w = new LookWhyWorld();
+        string path = LookWhyWorld.WeaponThreeLayersTwoGone.FullPath;
+
+        // 前提:脚本里写的是 [Weapon](大写 W);过关判据不分大小写,它在本职业下三个图层缺两个,所以画不出来
+        Assert.Equal("[Weapon]", AvatarItem.Read(w.Assets, w.Class, path).EquipmentType);
+        Assert.False(OnlineLook.TryReadWeapon(w.Assets, w.Class, path, out _));
+        // 分类也必须认它是武器:卡在"缺图"这一关,不是"部位不符"
+        Assert.Equal(new AvatarSkip(Weapon, AvatarSkipReason.MissingImage, 3, 2), WeaponOf(w, path));
     }
 
     [Fact]
@@ -467,5 +480,44 @@ public class OnlineLookDiagnoseTests
 
         Assert.Same(before, w.Wardrobe.Current);
         Assert.Equal(layersBefore, w.Wardrobe.Current.Layers.Select(l => l.ImagePath).ToArray());
+    }
+
+    // ------------------------------------------------------------------ 永不抛异常、路径写法
+
+    [Fact]
+    public void DiagnosingNeverThrowsEvenWhenTheDataSourceIsGone()
+    {
+        var w = new LookWhyWorld();
+        string coat = P(WardrobeFixture.CoatNoImage);                                     // 这两件在世界造好时没读过,脚本没有进缓存
+        string weapon = P(LookFixture.WeaponNoImage);
+        w.Dispose();                                                                      // 关掉数据文件:之后再读没缓存过的脚本抛的是 ObjectDisposedException,不是格式错误
+
+        // 前提:这里确实抛了异常,并且不是穿戴那一支 catch (DnfFormatException) 接得住的那种
+        Exception thrown = Assert.ThrowsAny<Exception>(() => AvatarItem.Read(w.Assets, w.Class, coat));
+        Assert.False(thrown is DnfFormatException);
+
+        // 诊断不抛,记成读失败(部位号照实带上)
+        Assert.Equal(new AvatarSkip(3, AvatarSkipReason.ReadFailed), OnlineLook.DiagnoseAvatar(w.Assets, w.Wardrobe, coat, 3));
+        Assert.Equal(new AvatarSkip(Weapon, AvatarSkipReason.ReadFailed), OnlineLook.DiagnoseWeapon(w.Assets, w.Class, weapon));
+    }
+
+    [Fact]
+    public void BackslashPathsGiveTheSameAnswerAsSlashPathsForEveryItemPartAndWardrobe()
+    {
+        using var w = new LookWhyWorld();
+
+        foreach (string path in w.AllPaths())
+        {
+            string backslashed = path.Replace('/', '\\');
+            for (int part = 0; part < AvatarWardrobe.PartCount; part++)
+            {
+                Assert.Equal(Avatar(w, path, part), Avatar(w, backslashed, part));
+                Assert.Equal(GunnerAvatar(w, path, part), GunnerAvatar(w, backslashed, part));
+            }
+            Assert.Equal(WeaponOf(w, path), WeaponOf(w, backslashed));
+        }
+        // 不是空转:带职业列表的"没有变体"在反斜杠写法下列出的职业与斜杠写法一样
+        Assert.Equal(new[] { 0, 2, 5, 10 }, Avatar(w, LookWhyWorld.MultiCoat.FullPath.Replace('/', '\\'), 3).VariationJobs.ToArray());
+        Assert.Equal(new[] { 2 }, WeaponOf(w, LookWhyWorld.GunnerWeapon.FullPath.Replace('/', '\\')).VariationJobs.ToArray());
     }
 }

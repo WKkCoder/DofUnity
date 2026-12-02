@@ -257,16 +257,21 @@ public sealed class AvatarSkipHistogramTests
         h.Add(new AvatarSkip(-1, AvatarSkipReason.ReadFailed));
         h.Add(new AvatarSkip(AvatarWardrobe.PartCount, AvatarSkipReason.None));                // 10 号部位也是表外
         h.Add(new AvatarSkip(3, (AvatarSkipReason)99));                                         // 不认识的原因
+        h.Add(new AvatarSkip(3, (AvatarSkipReason)9));                                          // 刚好比最后一个已知原因(wear = 8)大 1:表宽之外的第一个值
+        h.Add(new AvatarSkip(3, (AvatarSkipReason)(-1)));                                       // 负的原因值
         h.Add(new AvatarSkip(3, AvatarSkipReason.None, 2));
 
-        Assert.Equal(5, h.Offered);
+        Assert.Equal(7, h.Offered);
         Assert.Equal(1, h.Counted);
         Assert.Equal(1, h.Count(3, AvatarSkipReason.None));
         Assert.Equal(0, h.Count(AvatarSkip.WeaponPart, AvatarSkipReason.MissingImage));
         Assert.Equal(0, h.Count(-1, AvatarSkipReason.ReadFailed));
+        Assert.Equal(0, h.Count(AvatarWardrobe.PartCount, AvatarSkipReason.None));
         Assert.Equal(0, h.Count(3, (AvatarSkipReason)99));
-        Assert.Contains("    另有 4 件部位或原因不认识,没有计入上表", h.Lines());
-        Assert.Contains("    诊断与 TryReadAvatar 的一致性:核对 5 件,不一致 0 件", h.Lines());
+        Assert.Equal(0, h.Count(3, (AvatarSkipReason)9));
+        Assert.Equal(0, h.Count(3, (AvatarSkipReason)(-1)));
+        Assert.Contains("    另有 6 件部位或原因不认识,没有计入上表", h.Lines());
+        Assert.Contains("    诊断与 TryReadAvatar 的一致性:核对 7 件,不一致 0 件", h.Lines());
         Assert.StartsWith("  整库原因直方图(时装部位 0 到 9 的全部装备 1 件,", h.Lines()[0]);
     }
 

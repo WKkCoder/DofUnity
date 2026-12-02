@@ -279,20 +279,38 @@ internal static class JobLookCheck
         // S-4:整库原因直方图。上面"能穿"是按本职业筛过的;真服下发的时装不一定在这个集合里,所以这里把时装部位 0 到 9 的全部装备都问一遍诊断
         // (OnlineLook.DiagnoseAvatar:每件卡在哪一关),按部位与原因数件数,"没有本职业块"的再按"哪些职业有块"分组。
         // 同时核对"诊断说画得出来 ⇔ OnlineLook.TryReadAvatar 读得出"整库一件也不会对不上。只有部位、原因词与件数,不打印名字与路径。
-        var libraryAvatars = new List<(int Part, string Path)>();
-        foreach (ItemInfo item in gear)
-        {
-            if (EquipmentParts.IsAvatar(item.Part) && item.Part < AvatarWardrobe.PartCount)
-            {
-                libraryAvatars.Add((item.Part, item.Path));
-            }
-        }
-        AvatarSkipHistogram why = AvatarSkipHistogram.Scan(assets, wardrobe, libraryAvatars);
+        AvatarSkipHistogram why = LibraryReasons(assets, wardrobe, gear);
         foreach (string line in why.Lines())
         {
             Console.WriteLine(line);
         }
-        tally.Check(why.Mismatches == 0, "职业 " + job + " 的时装诊断(DiagnoseAvatar)与 TryReadAvatar 在 " + why.Offered + " 件里有 " + why.Mismatches + " 件结论不一致");
+        string? mismatch = MismatchFailure(job, why);
+        tally.Check(mismatch == null, mismatch ?? string.Empty);
+    }
+
+    /// <summary>
+    /// 整库原因直方图的取数(S-4,从 <see cref="ScanItems"/> 里拆出来,好用合成数据直接测):<paramref name="gear"/> 里时装部位 0 到 9 的装备(武器与别的部位的装备不算,
+    /// 也不限这个职业能穿的)逐件问 <see cref="OnlineLook.DiagnoseAvatar"/> 卡在哪一关,并核对它与 <see cref="OnlineLook.TryReadAvatar"/> 的结论一致。
+    /// </summary>
+    internal static AvatarSkipHistogram LibraryReasons(DnfAssets assets, AvatarWardrobe wardrobe, IEnumerable<ItemInfo> gear)
+    {
+        var avatars = new List<(int Part, string Path)>();
+        foreach (ItemInfo item in gear)
+        {
+            if (EquipmentParts.IsAvatar(item.Part))
+            {
+                avatars.Add((item.Part, item.Path));
+            }
+        }
+        return AvatarSkipHistogram.Scan(assets, wardrobe, avatars);
+    }
+
+    /// <summary>诊断与 <see cref="OnlineLook.TryReadAvatar"/> 有对不上的件时的失败说明(只有职业号与件数);整库一致返回 null。</summary>
+    internal static string? MismatchFailure(int job, AvatarSkipHistogram why)
+    {
+        return why.Mismatches == 0
+            ? null
+            : "职业 " + job + " 的时装诊断(DiagnoseAvatar)与 TryReadAvatar 在 " + why.Offered + " 件里有 " + why.Mismatches + " 件结论不一致";
     }
 
     // ------------------------------------------------------------------ 枪手(2)与女枪手(5):基础外观 / 槽 0..9 各一件真实时装 / 一把武器 / 全套
