@@ -459,6 +459,7 @@ namespace Dnf.Client
         private bool _channelSubmitted;
         private bool _charSubmitted;
         private int _charCursor;
+        private long _selectDwellStartMs = -1;     // S-5 选角停留:光标第一次到位那一帧的时刻(驱动器的 elapsedMs,只记第一次);-1 = 还没起算
         private int _lastShellStageSerial = -1;
         private bool _enteredGameOnce;
         private bool _expectedTownReturn = true;
@@ -673,6 +674,24 @@ namespace Dnf.Client
                         {
                             StepCharCursorTowards(flow, target);
                             return;
+                        }
+                        // S-5 选角停留(-dnfonlineauto-selectsec N;没给或 0 = 不停留,下面照旧立刻按回车,日志一行不多):
+                        // 顺序固定——列表就绪(上面:不忙、条目非空) → 选目标 → 角色门(拒绝当场收场,不等) → 光标走到目标(每帧一步) →
+                        // 光标到位的那一帧起算停留(只记第一次;用驱动器自己的 elapsedMs,不读墙钟) → 已停留 >= N 秒才按回车。停留期间什么键都不按。
+                        // 恰好 N 秒那一帧就按,差 1 毫秒不按。外壳在停留中又变忙时整个分支被上面的 !flow.Busy 跳过:
+                        // 计时起点不动,闲下来的第一帧再判断到没到点。日志:begin 在到位帧写一次,end 与回车同一帧、写在回车之前。
+                        if (_options.SelectDwellMs > 0)
+                        {
+                            if (_selectDwellStartMs < 0)
+                            {
+                                _selectDwellStartMs = elapsedMs;
+                                _log?.Invoke("DNF_ONLINE_AUTO selectdwell=begin sec=" + _options.SelectSeconds.Value.ToString(CultureInfo.InvariantCulture));
+                            }
+                            if (elapsedMs - _selectDwellStartMs < _options.SelectDwellMs)
+                            {
+                                return;
+                            }
+                            _log?.Invoke("DNF_ONLINE_AUTO selectdwell=end");
                         }
                         _charSubmitted = true;
                         flow.Key(OnlineShellKey.Enter);
