@@ -311,6 +311,27 @@ public sealed class OnlineDungeonRunCapTests
     }
 
     [Fact]
+    public void A_bounded_request_after_the_run_ended_by_itself_is_refused()
+    {
+        // 保护:这一局自己打完、已经离开战斗阶段走向结算(战斗跑器还没清)之后,晚到的有界请求(击杀数 / 起始房)一律拒绝:
+        // 不换阶段、不记下请求的上限、不发 1/45,免得把正在走的结算收场拖成一次"有界离开"。
+        using var rig = new Rig4();
+        ServeSettlementDungeon(rig, 2);
+        rig.Ctrl.SettlementStarted += ready => ready.HoldForMenu = true;
+        EnterFightAt(rig);
+
+        KillAll(rig);
+        rig.PumpUntil(() => rig.Ctrl.Phase != OnlineDungeonFlowPhase.InDungeon);
+        OnlineDungeonFlowPhase phase = rig.Ctrl.Phase;
+
+        Assert.False(rig.Ctrl.RequestBoundedLeave(DungeonBound.KillLimit));
+        Assert.False(rig.Ctrl.RequestBoundedLeave(DungeonBound.StartRoomDone));
+        Assert.Equal(phase, rig.Ctrl.Phase);
+        Assert.Equal(DungeonBound.None, rig.Ctrl.RequestedBound);
+        Assert.Equal(0, GiveUpCommands(rig));
+    }
+
+    [Fact]
     public void A_disposed_controller_refuses_a_bounded_request()
     {
         var rig = new Rig4();
