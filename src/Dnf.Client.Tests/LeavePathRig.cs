@@ -69,6 +69,13 @@ internal sealed class LeavePathRigOptions
 
     public long EplpReplyTimeoutMs { get; set; } = 1500;
 
+    /// <summary>
+    /// S-6:结算控制器的翻牌等待(<c>OnlineSettlementOptions.CardRevealWaitMs</c>,毫秒)。缺省 0 = 旧行为(这个台的既有测试测离开路径、不测翻牌时序,
+    /// 真缺省 5000 毫秒会让每局结算在墙钟上多等 5 秒);null = 不碰控制器的这个选项,用它自己的缺省(真服读数)。
+    /// 搭配假服的 <c>Strict.CardRevealMs</c>(<see cref="LeavePathRig.StrictScenario"/> 缺省也是 0)一起设,才是"真服的两头"。
+    /// </summary>
+    public int? CardRevealWaitMs { get; set; } = 0;
+
     public long ReturnWaitTimeoutMs { get; set; } = 2500;
 
     public long TownReturnWaitTimeoutMs { get; set; } = 1500;
