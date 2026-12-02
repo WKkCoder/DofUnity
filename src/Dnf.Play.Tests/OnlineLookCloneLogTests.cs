@@ -19,9 +19,10 @@ public sealed class OnlineLookCloneLogTests
     private const string Town = "DNF_ONLINE stage=town event=lookclone ";
     private const string Dungeon = "DNF_ONLINE stage=dungeon event=lookclone ";
 
-    // 一行 lookclone 的白名单:部位只能是 0 到 9;词只能是五个之一;只有 skipped 带 why=<原因词>;全是枚举词与整数
+    // 一行 lookclone 的白名单:部位只能是 0 到 9;词只能是六个之一(S-9:原来的 unknown 拆成 absent 与 notequip;unknown 只留给"不认识的状态取值"的防御分支,
+    // 所以不在白名单里——已定义的状态绝不能落进防御分支);只有 skipped 带 why=<原因词>;全是枚举词与整数
     private static readonly Regex Allowed = new Regex(
-        @"^DNF_ONLINE stage=(?:town|dungeon) event=lookclone part=[0-9] clear=(?:zero|unknown|part|used"
+        @"^DNF_ONLINE stage=(?:town|dungeon) event=lookclone part=[0-9] clear=(?:zero|absent|notequip|part|used"
         + @"|skipped why=(?:none|read|part|novariation|nolayers|image|skinimage|rule|wear))$",
         RegexOptions.CultureInvariant);
 
@@ -32,7 +33,10 @@ public sealed class OnlineLookCloneLogTests
     {
         yield return new object[] { Look(0, AvatarCloneState.NotCloned), "part=0 clear=zero" };
         yield return new object[] { Look(9, AvatarCloneState.NotCloned), "part=9 clear=zero" };
-        yield return new object[] { Look(7, AvatarCloneState.Unknown), "part=7 clear=unknown" };
+        yield return new object[] { Look(7, AvatarCloneState.Absent), "part=7 clear=absent" };
+        yield return new object[] { Look(0, AvatarCloneState.Absent), "part=0 clear=absent" };
+        yield return new object[] { Look(5, AvatarCloneState.NotEquipment), "part=5 clear=notequip" };
+        yield return new object[] { Look(9, AvatarCloneState.NotEquipment), "part=9 clear=notequip" };
         yield return new object[] { Look(3, AvatarCloneState.WrongPart), "part=3 clear=part" };
         yield return new object[] { Look(3, AvatarCloneState.Resolved, used: true), "part=3 clear=used" };
         yield return new object[] { Look(8, AvatarCloneState.Resolved, used: true), "part=8 clear=used" };
@@ -68,6 +72,26 @@ public sealed class OnlineLookCloneLogTests
     {
         Assert.Equal(Town + "part=2 clear=unknown", OnlineTownLog.LookClone(Look(2, (AvatarCloneState)99)));
         Assert.Equal(Town + "part=2 clear=unknown", OnlineTownLog.LookClone(Look(2, (AvatarCloneState)(-1), used: true)));
+        Assert.Equal(Town + "part=2 clear=unknown", OnlineTownLog.LookClone(Look(2, (AvatarCloneState)5)));           // 紧跟在最大的已定义值(4)后面的那个数也是未定义
+    }
+
+    [Fact]
+    public void EveryDefinedStateHasItsOwnWordAndNoneOfThemFallsIntoTheUnknownBranch()
+    {
+        // S-9:枚举里已经没有 Unknown;每个已定义的状态都有自己的词,互不相同,也没有一个落进"不认识"的防御词
+        var words = new Dictionary<AvatarCloneState, string>();
+        foreach (AvatarCloneState state in Enum.GetValues(typeof(AvatarCloneState)))
+        {
+            string line = OnlineTownLog.LookClone(Look(1, state));
+            Assert.DoesNotContain("clear=unknown", line);
+            words[state] = line;
+        }
+
+        Assert.Equal(5, words.Count);
+        Assert.Equal(5, words.Values.Distinct().Count());
+        Assert.False(Enum.IsDefined(typeof(AvatarCloneState), "Unknown"));                    // 成员已删,不是改了个名字
+        Assert.Equal(new[] { "NotCloned", "Absent", "WrongPart", "Resolved", "NotEquipment" }, Enum.GetNames(typeof(AvatarCloneState)));
+        Assert.Equal(new[] { 0, 1, 2, 3, 4 }, Enum.GetValues(typeof(AvatarCloneState)).Cast<AvatarCloneState>().Select(s => (int)s).ToArray());
     }
 
     // ------------------------------------------------------------------ 成组写出
@@ -77,7 +101,7 @@ public sealed class OnlineLookCloneLogTests
     {
         var clones = new[]
         {
-            Look(7, AvatarCloneState.Unknown),
+            Look(7, AvatarCloneState.Absent),
             Look(0, AvatarCloneState.Resolved, used: true),
             Look(4, AvatarCloneState.Resolved, used: false, donorReason: AvatarSkipReason.RuleRejected),
         };
@@ -85,7 +109,7 @@ public sealed class OnlineLookCloneLogTests
         Assert.Equal(
             new[]
             {
-                Town + "part=7 clear=unknown",
+                Town + "part=7 clear=absent",
                 Town + "part=0 clear=used",
                 Town + "part=4 clear=skipped why=rule",
             },
@@ -93,7 +117,7 @@ public sealed class OnlineLookCloneLogTests
         Assert.Equal(
             new[]
             {
-                Dungeon + "part=7 clear=unknown",
+                Dungeon + "part=7 clear=absent",
                 Dungeon + "part=0 clear=used",
                 Dungeon + "part=4 clear=skipped why=rule",
             },
@@ -133,7 +157,7 @@ public sealed class OnlineLookCloneLogTests
     {
         var report = new OnlineLookReport(2, OnlineWeaponLook.Shown, 10, 1);             // 真服那一行:枪手,武器画出来了,下发 10 件时装只画出 1 件
         var why = new[] { new AvatarSkip(0, AvatarSkipReason.NoVariation), new AvatarSkip(3, AvatarSkipReason.MissingImage, 1, 1) };
-        var clones = new[] { Look(0, AvatarCloneState.NotCloned), Look(3, AvatarCloneState.Unknown) };
+        var clones = new[] { Look(0, AvatarCloneState.NotCloned), Look(3, AvatarCloneState.Absent) };
 
         IReadOnlyList<string> lines = OnlineTownLog.LookLines(report, why, clones);
 
@@ -144,7 +168,7 @@ public sealed class OnlineLookCloneLogTests
                 "DNF_ONLINE stage=town event=lookwhy part=0 reason=novariation varjobs=none",
                 "DNF_ONLINE stage=town event=lookwhy part=3 reason=image layers=1 missing=1",
                 Town + "part=0 clear=zero",
-                Town + "part=3 clear=unknown",
+                Town + "part=3 clear=absent",
             },
             lines);
         Assert.Equal(OnlineTownLog.LookLines(report, why), lines.Take(3));              // 两个参数的老写法 = 新写法的前三行
@@ -226,10 +250,39 @@ public sealed class OnlineLookCloneLogTests
                 "DNF_ONLINE stage=town event=lookclone part=0 clear=skipped why=novariation",
                 "DNF_ONLINE stage=town event=lookclone part=3 clear=used",
                 "DNF_ONLINE stage=town event=lookclone part=4 clear=zero",
-                "DNF_ONLINE stage=town event=lookclone part=5 clear=unknown",
+                "DNF_ONLINE stage=town event=lookclone part=5 clear=absent",
                 "DNF_ONLINE stage=town event=lookclone part=7 clear=part",
             },
             s.Lines());
+    }
+
+    /// <summary>S-9:号码在目录里查到了、但是一瓶药水(不是装备)写 <c>notequip</c>;目录里没有的(包括大于 int 最大值的)写 <c>absent</c>;两个词不混。</summary>
+    [Fact]
+    public void ARealSessionWritesNotequipForAStackableAndAbsentForANumberTheCatalogLacks()
+    {
+        using var s = new Scenario();
+        s.Apply(
+            s.World.Slot(CloneWorld.ContainerPants, (uint)int.MaxValue + 1u),                      // 部位 4:比 int 最大值还大,不去查,算没有
+            s.World.Slot(CloneWorld.ContainerShoes, (uint)LookWorld.PotionCode),                   // 部位 5:目录里有,是一瓶药水
+            s.World.Slot(CloneWorld.ContainerBelt, CloneWorld.UnknownCode));                       // 部位 7:目录里没有
+
+        IReadOnlyList<string> lines = OnlineTownLog.LookCloneLines(s.Session.LookClone);
+
+        Assert.Equal(
+            new[]
+            {
+                "DNF_ONLINE stage=town event=lookclone part=4 clear=absent",
+                "DNF_ONLINE stage=town event=lookclone part=5 clear=notequip",
+                "DNF_ONLINE stage=town event=lookclone part=7 clear=absent",
+            },
+            lines);
+        foreach (string line in lines)
+        {
+            Assert.Matches(Allowed, line);
+            Assert.DoesNotContain(LookWorld.PotionCode.ToString(), line);                          // 号码本身一个数字都不写
+            Assert.DoesNotContain(CloneWorld.UnknownCode.ToString(), line);
+            Assert.DoesNotContain(((uint)int.MaxValue + 1u).ToString(), line);
+        }
     }
 
     [Fact]

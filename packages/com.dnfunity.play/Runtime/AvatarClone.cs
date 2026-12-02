@@ -9,20 +9,30 @@ namespace Dnf.Play
 {
     /// <summary>
     /// 一个时装槽的"清除装扮号"(假设 H:被克隆那件时装的物品编号)在物品目录里解析成什么。只在末尾追加,已有的取值不改。
+    /// S-9:原来的 <c>Unknown</c>("号码有效但解析不了")拆成了 <see cref="Absent"/> 与 <see cref="NotEquipment"/> 两个状态,<c>Unknown</c> 不再保留
+    /// (枚举从不落盘、不上线,没有外部使用者;它的数值 1 给了占大多数的 <see cref="Absent"/>,<see cref="NotEquipment"/> 追加在末尾)。
     /// </summary>
     public enum AvatarCloneState
     {
         /// <summary>没有克隆:号码是 0 或全 1(0xFFFFFFFF,"没有"的两种写法)。日志词 <c>zero</c>。</summary>
         NotCloned = 0,
 
-        /// <summary>号码有效,但解析不了:目录里查不到这个编号(包括比 <see cref="int.MaxValue"/> 还大的),或查到的不是装备。日志词 <c>unknown</c>。</summary>
-        Unknown = 1,
+        /// <summary>
+        /// 号码有效,但目录里查不到这个编号:没登记、或登记了但脚本读不出(<see cref="ItemCatalog.Get"/> 返回 null);包括比 <see cref="int.MaxValue"/> 还大的
+        /// (那种号码不去查,直接算查不到)。日志词 <c>absent</c>。若假设 H 不成立,"全是 absent"多半说明这个号不在物品编号这个空间里。
+        /// </summary>
+        Absent = 1,
 
         /// <summary>查到了装备,但它的部位不是这个槽(拿别的部位的件来填这个槽,不画)。日志词 <c>part</c>。</summary>
         WrongPart = 2,
 
         /// <summary>查到了装备,部位与槽号一致:就是它(<see cref="OnlineAvatarClone.Donor"/>);能不能画出来要看它自己的脚本与图片。</summary>
         Resolved = 3,
+
+        /// <summary>
+        /// 号码在目录里查到了物品,但它不是装备(例如可叠加物品)。日志词 <c>notequip</c>。若假设 H 不成立,"全是 notequip"多半说明这个号是物品编号、但不是时装的编号。
+        /// </summary>
+        NotEquipment = 4,
     }
 
     /// <summary>

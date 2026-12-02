@@ -14,7 +14,7 @@ namespace Dnf.Client.Tests;
 /// → <see cref="HeroProgress.ApplyOnlineItems"/>(<see cref="HeroProgress.OnlineAvatarClones"/>)→ <see cref="AvatarSession.ForJob(DnfAssets, HeroProgress, JobLook, Func{AvatarOutfit})"/>
 /// → <see cref="OnlineTownLog.LookLines(OnlineLookReport, IEnumerable{AvatarSkip}, IEnumerable{AvatarCloneLook})"/>,
 /// 钉住:克隆容器(只有装备类型、没有动画职业块的透明底座)的清除装扮号指向上衣时,主角穿上那件上衣,城镇日志写 <c>lookclone part=3 clear=used</c>;
-/// 没有号的容器写 <c>zero</c>、号指向目录里没有的东西写 <c>unknown</c>;线上只有"增量形"(没有清除装扮字段)时一律是 <c>zero</c>。
+/// 没有号的容器写 <c>zero</c>、号指向目录里没有的东西写 <c>absent</c>(S-9 起,原来的 <c>unknown</c> 拆成 <c>absent</c> 与 <c>notequip</c>);线上只有"增量形"(没有清除装扮字段)时一律是 <c>zero</c>。
 /// 物品、号码、路径全是合成数据里编的,与真实数据和真实账号无关。联网整局的副本一侧见 <see cref="OnlineJobLookLoopbackTests"/> 的 S-7 部分
 /// (那里的装备数据直接应用到联网主角:假服务端的编码器总是把清除装扮号写成 0)。
 /// </summary>
@@ -97,7 +97,7 @@ public sealed class OnlineCloneLookEndToEndTests
 
         // 进度里:上衣容器解析成"被指向的那件",另两个分别是没有号、查不到
         Assert.Equal(
-            new[] { AvatarCloneState.NotCloned, AvatarCloneState.Resolved, AvatarCloneState.Unknown },
+            new[] { AvatarCloneState.NotCloned, AvatarCloneState.Resolved, AvatarCloneState.Absent },
             progress.OnlineAvatarClones.Select(c => c.State).ToArray());
         Assert.Equal(new[] { 0, 3, 6 }, progress.OnlineAvatarClones.Select(c => c.Part).ToArray());
 
@@ -112,7 +112,7 @@ public sealed class OnlineCloneLookEndToEndTests
                 TownWhy + "part=6 reason=novariation varjobs=none",
                 TownClone + "part=0 clear=zero",
                 TownClone + "part=3 clear=used",
-                TownClone + "part=6 clear=unknown",
+                TownClone + "part=6 clear=absent",
             },
             lines);
 

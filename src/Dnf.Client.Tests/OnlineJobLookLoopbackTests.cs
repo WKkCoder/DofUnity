@@ -717,7 +717,7 @@ public sealed class OnlineJobLookLoopbackTests
         return new[]
         {
             "DNF_ONLINE stage=dungeon event=lookclone part=3 clear=used",
-            "DNF_ONLINE stage=dungeon event=lookclone part=6 clear=unknown",
+            "DNF_ONLINE stage=dungeon event=lookclone part=6 clear=absent",
             "DNF_ONLINE stage=dungeon event=lookclone part=7 clear=skipped why=rule",
         };
     }

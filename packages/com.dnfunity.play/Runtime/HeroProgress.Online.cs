@@ -461,8 +461,8 @@ namespace Dnf.Play
         }
 
         /// <summary>
-        /// 一个时装槽的"清除装扮号"解析成什么:0 与 0xFFFFFFFF 是没有克隆;号码有效但目录里查不到(包括比 int 最大值还大的)或查到的不是装备是解析不了;
-        /// 查到装备但部位不是这个槽是部位对不上;部位一致就是它(假设 H:被克隆那件时装的物品编号)。
+        /// 一个时装槽的"清除装扮号"解析成什么:0 与 0xFFFFFFFF 是没有克隆;号码有效但目录里查不到(包括比 int 最大值还大的)是 <see cref="AvatarCloneState.Absent"/>;
+        /// 查到了但不是装备是 <see cref="AvatarCloneState.NotEquipment"/>;查到装备但部位不是这个槽是部位对不上;部位一致就是它(假设 H:被克隆那件时装的物品编号)。
         /// </summary>
         private OnlineAvatarClone ResolveAvatarClone(int part, uint code)
         {
@@ -471,9 +471,13 @@ namespace Dnf.Play
                 return new OnlineAvatarClone(part, code, AvatarCloneState.NotCloned, null);
             }
             ItemInfo donor = LookupOnlineItem(code);
-            if (donor == null || !donor.IsEquipment)
+            if (donor == null)
             {
-                return new OnlineAvatarClone(part, code, AvatarCloneState.Unknown, null);
+                return new OnlineAvatarClone(part, code, AvatarCloneState.Absent, null);
+            }
+            if (!donor.IsEquipment)
+            {
+                return new OnlineAvatarClone(part, code, AvatarCloneState.NotEquipment, null);
             }
             if (donor.Part != part)
             {
