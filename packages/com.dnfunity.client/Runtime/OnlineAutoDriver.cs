@@ -38,6 +38,12 @@ namespace Dnf.Client
         /// <summary>只进城停留秒数可设的最大值(S-2)。</summary>
         public const int MaxTownSeconds = 300;
 
+        /// <summary>选角界面停留秒数可设的最小值(0 = 不停留,S-5)。</summary>
+        public const int MinSelectSeconds = 0;
+
+        /// <summary>选角界面停留秒数可设的最大值(S-5)。远小于服务端 300 秒一次的心跳间隔,也远小于外壳 60 秒的请求超时(那个只管在途请求)。</summary>
+        public const int MaxSelectSeconds = 60;
+
         private readonly SettlementChoice[] _settlementChoices;
 
         public OnlineAutoOptions(
@@ -52,7 +58,8 @@ namespace Dnf.Client
             bool startRoomOnly = false,
             bool townOnly = false,
             int? townSeconds = null,
-            bool townReselect = false)
+            bool townReselect = false,
+            int? selectSeconds = null)
         {
             if (characterSlot < 0)
             {
@@ -82,6 +89,10 @@ namespace Dnf.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(townSeconds), townSeconds, "只进城停留秒数必须在 0..300");
             }
+            if (selectSeconds.HasValue && (selectSeconds.Value < MinSelectSeconds || selectSeconds.Value > MaxSelectSeconds))
+            {
+                throw new ArgumentOutOfRangeException(nameof(selectSeconds), selectSeconds, "选角停留秒数必须在 0..60");
+            }
             if (!townOnly && (townSeconds.HasValue || townReselect))
             {
                 throw new ArgumentException("停留秒数与回选角只能和只进城同用", nameof(townOnly));
@@ -101,6 +112,7 @@ namespace Dnf.Client
             TownOnly = townOnly;
             TownSeconds = townSeconds;
             TownReselect = townReselect;
+            SelectSeconds = selectSeconds;
             if (settlementChoices == null || settlementChoices.Count == 0)
             {
                 _settlementChoices = new[] { SettlementChoice.ReturnToTown };
@@ -156,6 +168,15 @@ namespace Dnf.Client
         /// <summary>只进城:停留结束后经"回选角"入口回到选角界面再成功收场(不再选角、不再按回车)。只在 <see cref="TownOnly"/> 时能设。</summary>
         public bool TownReselect { get; }
 
+        /// <summary>
+        /// 选角界面停留的秒数(0..60,S-5;<c>-dnfonlineauto-selectsec</c>);null = 没给,与 0 一样不停留。
+        /// 目标角色的光标已经就位之后再停这么久才按回车,让一次真服登录顺带留下选角画面的截图。与所有别的开关(只进城、角色门、回选角……)都能并用。
+        /// </summary>
+        public int? SelectSeconds { get; }
+
+        /// <summary>选角界面的停留时长(毫秒);没给时为 0(不停留)。</summary>
+        public long SelectDwellMs => (SelectSeconds ?? 0) * 1000L;
+
         public override string ToString()
         {
             string text = "OnlineAutoOptions(char=" + CharacterSlot
@@ -190,6 +211,10 @@ namespace Dnf.Client
             if (TownReselect)
             {
                 text += ",townReselect=true";
+            }
+            if (SelectSeconds.HasValue)
+            {
+                text += ",selectSec=" + SelectSeconds.Value.ToString(CultureInfo.InvariantCulture);
             }
             return text + ")";
         }
@@ -228,6 +253,7 @@ namespace Dnf.Client
             bool townOnly = false;
             int? townSeconds = null;
             bool townReselect = false;
+            int? selectSeconds = null;
 
             for (int i = 0; i < args.Count; i++)
             {
@@ -319,6 +345,15 @@ namespace Dnf.Client
                     case "-dnfonlineauto-townreselect":
                         townReselect = true;
                         break;
+                    case "-dnfonlineauto-selectsec":
+                        if (next == null || !TryParseNonNegativeInt(next, out int dwell) || dwell < MinSelectSeconds || dwell > MaxSelectSeconds)
+                        {
+                            error = "BadSelectSeconds";
+                            return false;
+                        }
+                        selectSeconds = dwell;
+                        i++;
+                        break;
                 }
             }
 
@@ -341,7 +376,7 @@ namespace Dnf.Client
             }
 
             options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec, maxLevel, requireSlayer, killLimit, startRoomOnly,
-                townOnly, townSeconds, townReselect);
+                townOnly, townSeconds, townReselect, selectSeconds);
             return true;
         }
 
