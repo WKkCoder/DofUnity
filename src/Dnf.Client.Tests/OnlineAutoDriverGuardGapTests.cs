@@ -1122,6 +1122,7 @@ public sealed class OnlineAutoDriverGuardGapTests
         { OnlineSettlementNoticeKind.ServerReturnedToTown, false },
         { OnlineSettlementNoticeKind.SendFailed, true },
         { OnlineSettlementNoticeKind.Disconnected, true },
+        { OnlineSettlementNoticeKind.RevealingCard, false },   // S-6:翻牌等待的提示是等待语气、不是错误,自动驱动不当失败
     };
 
     [Theory]

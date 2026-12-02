@@ -455,6 +455,9 @@ internal static class OnlineSettlementGapAKit
 
             var options = new OnlineSettlementOptions
             {
+                // S-6:这个台把结算的各段时间压到几百毫秒,测精确到毫秒的边界与日志序列;1/74 之后的翻牌等待(缺省 5000)比它整条时间线还长,
+                // 所以这里显式取 0(= S-6 之前的行为,倒计时在 1/74 发送完成的那一拍起);翻牌等待本身由 SettlementCardReveal*Tests 在同一个台上显式设值来测。
+                CardRevealWaitMs = 0,
                 MenuCountdownMs = 5000,
                 AdvanceReplyTimeoutMs = 300,
                 EplpReplyTimeoutMs = 300,
@@ -608,6 +611,9 @@ internal static class OnlineSettlementGapAKit
 
             var settleOpts = new OnlineSettlementOptions
             {
+                // S-6:这个台把结算的各段时间压到几百毫秒,测精确到毫秒的边界与日志序列;1/74 之后的翻牌等待(缺省 5000)比它整条时间线还长,
+                // 所以这里显式取 0(= S-6 之前的行为,倒计时在 1/74 发送完成的那一拍起);翻牌等待本身由 SettlementCardReveal*Tests 在同一个台上显式设值来测。
+                CardRevealWaitMs = 0,
                 MenuCountdownMs = 5000,
                 AdvanceReplyTimeoutMs = 300,
                 EplpReplyTimeoutMs = 300,

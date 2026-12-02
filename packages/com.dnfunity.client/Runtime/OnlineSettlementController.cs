@@ -20,6 +20,12 @@ namespace Dnf.Client
         MenuDegraded = 5,
         WaitingEplpReply = 6,
         WaitingServerReturn = 7,
+
+        /// <summary>
+        /// 1/74(选牌)已发完、正等服务端"翻牌完成"(S-6):菜单照常画、全部菜单项禁用、倒计时还没起;玩家的选择排队,到点才执行。
+        /// 真服读数(R-12,2026-12-02):1/74 之后服务端还要走约 4 秒的翻牌计时才受理 1/75,更早到的 1/75 被静默忽略。
+        /// </summary>
+        RevealingCard = 8,
     }
 
     /// <summary><see cref="OnlineSettlementController"/> 的可调配置项。</summary>
@@ -39,11 +45,32 @@ namespace Dnf.Client
         /// <summary>统一离开过程里,回退发出 1/45 之后等回城判据的短窗口(与进副本控制器的缺省短窗口一致:5 秒)。</summary>
         public const long DefaultLeaveShortWindowMs = 5_000;
 
+        /// <summary>
+        /// 1/74(选牌)发送完成之后、放开菜单与 1/75 之前等"翻牌完成"的缺省毫秒数(S-6)。
+        /// 真服读数(R-12,2026-12-02):1/74 的回复之后约 3.9 秒才推 NOTI/14 ×2 与 NOTI/260,在那之前发的 1/75 被服务端静默忽略;
+        /// 服务端翻牌定时器约 4 秒,取 5 秒留约 1 秒余量,日后有更多读数再收紧。
+        /// </summary>
+        public const long DefaultCardRevealWaitMs = 5_000;
+
         public long MenuCountdownMs { get; set; } = DefaultMenuCountdownMs;
         public long AdvanceReplyTimeoutMs { get; set; } = DefaultAdvanceReplyTimeoutMs;
         public long EplpReplyTimeoutMs { get; set; } = DefaultEplpReplyTimeoutMs;
         public long ReturnWaitTimeoutMs { get; set; } = DefaultReturnWaitTimeoutMs;
         public long TownReturnWaitTimeoutMs { get; set; } = DefaultTownReturnWaitTimeoutMs;
+
+        /// <summary>
+        /// 1/74 发送完成之后等"翻牌完成"的毫秒数(S-6),缺省 <see cref="DefaultCardRevealWaitMs"/>。
+        /// 等待期间(阶段 <see cref="OnlineSettlementPhase.RevealingCard"/>)菜单照常画但全部禁用,玩家的第一次选择排队、到点同一拍执行;到点才进入菜单就绪并启动菜单倒计时。
+        /// 非正数 = 不等:1/74 发完就进入菜单就绪、倒计时同一刻起,与 S-6 之前逐字节一致(既有的、测时序的测试夹具显式取 0)。
+        /// 只作用于"1/74 已发出并发送完成"这一条路;没发 1/74(<c>card_skip</c>)与降级菜单不受影响。
+        /// </summary>
+        public long CardRevealWaitMs { get; set; } = DefaultCardRevealWaitMs;
+
+        /// <summary>
+        /// 校准日志开关(S-6),缺省 false = 一行都不写(日志与以前逐字节一样)。打开后多写两类 <c>calib</c> 行(格式见 <see cref="OnlineSettlementLog.CalibReveal"/> 与 <see cref="OnlineSettlementLog.CalibEplp"/>):
+        /// 翻牌结束时的等待配置与翻牌期间收到的 NOTI/14、NOTI/260 个数,以及 1/75 有结果时距菜单就绪、距 1/75 发出的毫秒。纯观测,不改任何决策;只含枚举词、计数与毫秒。
+        /// </summary>
+        public bool CalibrationLog { get; set; }
 
         /// <summary>
         /// 统一离开副本过程(S-1)开关,缺省关(既有的结算测试钉着旧的本地回退序列;宿主与联网端到端夹具显式打开)。
@@ -85,6 +112,9 @@ namespace Dnf.Client
     /// <list type="bullet">
     /// <item>订阅 <see cref="OnlineDungeonFlowController.SettlementStarted"/>,将 <c>HoldForMenu</c> 置为 true 并挂接 <see cref="HostedRoomRun.HudOverlay"/> 画两层黑幕、营地、原版菜单与服务端战果;</item>
     /// <item>自动按序发送 <c>1/72</c> → <c>1/73</c> → <c>1/74</c>(占位决定:选第一个有权槽位,mode=0;无有权槽时不发 1/74);同一条命令绝不自动重发;</item>
+    /// <item>1/74 发送完成之后进入翻牌等待(<see cref="OnlineSettlementPhase.RevealingCard"/>,时长 <see cref="OnlineSettlementOptions.CardRevealWaitMs"/>):
+    /// 真服(R-12 读数,2026-12-02)在 1/74 之后还要走约 4 秒的翻牌计时才受理 1/75,更早到的 1/75 被服务端静默忽略(不回任何帧、不报错);
+    /// "翻牌结束之后受理 1/75"是据此的推断,待下一次真服整局(R-13)验证。等待期间菜单禁用、玩家的第一次选择排队;到点才放开菜单、起菜单倒计时并执行排队的选择;</item>
     /// <item>响应玩家选择(再次挑战 / 选择其他副本 / 返回城镇;快速组队与神秘商店禁用)或在 &lt;60 秒倒计时到点前默认发 <c>1/75 (1, 2)</c>;</item>
     /// <item>正确区分 <c>(1, 75)</c> 成功 <c>[1, flag, cmd]</c> 与失败 <c>[0, err, cmd]</c>(错误码 8 / 0x85 / 1 / 其他分别提示);</item>
     /// <item>识别服务端回城信号(<c>0/2</c> 或 <c>0/23 + 0/24</c>,含服务端主动回城),按 <c>0/23</c> 村/区/坐标或进副本前城镇区落位,并复位全部状态保证连续多次再来一次零泄漏。</item>
@@ -98,6 +128,12 @@ namespace Dnf.Client
 
         /// <summary>1/74 SELECT_CARD 选牌模式固定取 0(常规普通翻牌区;非付费特权区 1)。</summary>
         public const byte DefaultSelectCardMode = 0;
+
+        /// <summary>NOTI(类 0)包号 14:真服 R-12 读数里,1/74 之后约 4 秒到的"翻牌完成"推送之一(两条);载荷内容未读,校准只数个数。</summary>
+        public const int RevealNoti14PacketId = 14;
+
+        /// <summary>NOTI(类 0)包号 260:同上,1/74 之后约 4 秒到的"翻牌完成"推送之二(一条);载荷内容未读,校准只数个数。</summary>
+        public const int RevealNoti260PacketId = 260;
 
         private readonly struct InboundFrame
         {
@@ -157,6 +193,18 @@ namespace Dnf.Client
         private UserAreaNotice _returnUserArea;
         private ushort? _selfUniqueId;
 
+        // 翻牌等待(S-6):1/74 发送完成的那一拍(逻辑时钟)起算;-1 = 没有在翻牌(也是"1/75 已有结果,不再数推送"的标记)。
+        private long _revealStartedAtMs = -1;
+        // 翻牌期间玩家的第一次有效选择(只记第一次,到点同一拍执行);None = 没有。
+        private SettlementChoice _queuedChoice = SettlementChoice.None;
+        // 校准(S-6):自 1/74 发送完成起、到 1/75 有结果为止,收到的 NOTI/14 与 NOTI/260 个数,以及第一条(两类不分)距 1/74 发送完成的毫秒数(-1 = 还没有)。
+        private int _noti14Count;
+        private int _noti260Count;
+        private long _firstPushMs = -1;
+        // 校准(S-6):菜单变成可选的那一刻(倒计时起点)与 1/75 发出的那一刻(逻辑时钟;-1 = 未知)。
+        private long _menuReadyAtMs = -1;
+        private long _eplpSentAtMs = -1;
+
         private bool _hasNowMs;
         private long _lastNowMs;
         private long _stepStartedAtMs = -1;
@@ -198,6 +246,15 @@ namespace Dnf.Client
         public bool ServerInitiatedReturn => _serverInitiatedReturn;
         public int RetryCycleCount => _retryCycleCount;
         public TownPlace? PreDungeonPlace => _preDungeonPlace;
+
+        /// <summary>校准(S-6):自 1/74 发送完成起(到 1/75 有结果为止)收到的 NOTI/14 个数;不在翻牌流程里是 0。</summary>
+        public int CardRevealNoti14Count => _noti14Count;
+
+        /// <summary>校准(S-6):自 1/74 发送完成起(到 1/75 有结果为止)收到的 NOTI/260 个数;不在翻牌流程里是 0。</summary>
+        public int CardRevealNoti260Count => _noti260Count;
+
+        /// <summary>校准(S-6):第一条 NOTI/14 或 NOTI/260 距 1/74 发送完成的毫秒数(逻辑时钟,按轮询那一拍算);还没有是 -1。</summary>
+        public long CardRevealFirstPushMs => _firstPushMs;
 
         /// <summary>返回严格短于服务端 60 秒回城定时器的客户端菜单倒计时(毫秒)。</summary>
         public static long EffectiveMenuCountdownMs(long configured)
@@ -286,7 +343,7 @@ namespace Dnf.Client
             }
         }
 
-        /// <summary>某菜单行当前是否可选(快速组队永远禁用;结算通知超时仅开放返回城镇;推进/等待期间全部禁用;已被 1/75 拒绝过的项禁用)。</summary>
+        /// <summary>某菜单行当前是否可选(快速组队永远禁用;结算通知超时仅开放返回城镇;推进/等待期间含翻牌等待(<see cref="OnlineSettlementPhase.RevealingCard"/>)全部禁用;已被 1/75 拒绝过的项禁用)。</summary>
         public bool IsChoiceEnabled(SettlementChoice choice)
         {
             if (!IsActive || !SettlementArt.IsEnabled(choice) || _pendingChoice != SettlementChoice.None)
@@ -578,6 +635,14 @@ namespace Dnf.Client
                     }
                     break;
 
+                case OnlineSettlementPhase.RevealingCard:
+                    // 翻牌等待(S-6):从 1/74 发送完成那一拍算起,等满(含边界:恰好满)才放开菜单、起倒计时、执行排队的选择
+                    if (nowMs - _revealStartedAtMs >= _options.CardRevealWaitMs)
+                    {
+                        EndCardReveal(nowMs);
+                    }
+                    break;
+
                 case OnlineSettlementPhase.MenuReady:
                 case OnlineSettlementPhase.MenuDegraded:
                     if (_countdownStarted)
@@ -597,6 +662,7 @@ namespace Dnf.Client
                     if (nowMs - _stepStartedAtMs >= EffectiveTimeout(_options.EplpReplyTimeoutMs, OnlineSettlementOptions.DefaultEplpReplyTimeoutMs))
                     {
                         WriteLog(OnlineSettlementLog.Fail("eplp_timeout", step: _sentCommand?.ToString()));
+                        FinishEplpCalibration("timeout", nowMs);
                         _notice = new OnlineSettlementNotice(OnlineSettlementNoticeKind.EplpTimeout);
                         if (_options.UnifiedLeaveFallback)
                         {
@@ -668,6 +734,11 @@ namespace Dnf.Client
 
         private bool TryChooseInternal(SettlementChoice choice, string source)
         {
+            if (_phase == OnlineSettlementPhase.RevealingCard)
+            {
+                // 翻牌等待期间菜单是禁用的,但玩家的选择不丢:排队,到点同一拍由 EndCardReveal 执行(S-6)
+                return TryQueueChoice(choice);
+            }
             if (!IsChoiceEnabled(choice))
             {
                 return false;
@@ -724,6 +795,7 @@ namespace Dnf.Client
             _sentCommand = cmd;
             _phase = OnlineSettlementPhase.WaitingEplpReply;
             _stepStartedAtMs = _hasNowMs ? _lastNowMs : -1;
+            _eplpSentAtMs = _stepStartedAtMs;
             _notice = new OnlineSettlementNotice(OnlineSettlementNoticeKind.WaitingReturn);
             byte[] payload = SettlementMenuPayloads.BuildEplpCommand(SettlementMenuPayloads.EplpFlagExecute, cmd);
             StartSend(SettlementMenuPayloads.EplpCommandPacketId, payload);
@@ -853,10 +925,64 @@ namespace Dnf.Client
             else if (_phase == OnlineSettlementPhase.SendingSelectCard)
             {
                 WriteLog(OnlineSettlementLog.Advance("select_card", "ok"));
-                _phase = OnlineSettlementPhase.MenuReady;
-                _notice = null;
-                StartCountdownNow(nowMs);
+                BeginCardReveal(nowMs);
             }
+            return true;
+        }
+
+        /// <summary>
+        /// 1/74 发送完成(S-6):服务端此时还要走约 4 秒的翻牌计时才受理 1/75(真服 R-12 读数),所以不再直接放开菜单,而是进翻牌等待:
+        /// 记起点、清校准计数、挂"翻牌中"提示;等待时长 <see cref="OnlineSettlementOptions.CardRevealWaitMs"/> 非正数就不等,
+        /// 同一拍直接走 <see cref="EndCardReveal"/>(与 S-6 之前一样:菜单就绪、倒计时同一刻起、提示清空)。
+        /// </summary>
+        private void BeginCardReveal(long nowMs)
+        {
+            _revealStartedAtMs = nowMs;
+            _queuedChoice = SettlementChoice.None;
+            _noti14Count = 0;
+            _noti260Count = 0;
+            _firstPushMs = -1;
+            if (_options.CardRevealWaitMs <= 0)
+            {
+                EndCardReveal(nowMs);
+                return;
+            }
+            _phase = OnlineSettlementPhase.RevealingCard;
+            _notice = new OnlineSettlementNotice(OnlineSettlementNoticeKind.RevealingCard);
+        }
+
+        /// <summary>
+        /// 翻牌等待结束(S-6):菜单就绪、清提示、此刻才启动菜单倒计时;打开 <see cref="OnlineSettlementOptions.CalibrationLog"/> 时写一行 <c>calib reveal</c>;
+        /// 最后同一拍执行玩家在等待期间排队的第一次选择(来源词 <c>queued</c>;没有排队就什么也不做)。
+        /// </summary>
+        private void EndCardReveal(long nowMs)
+        {
+            _phase = OnlineSettlementPhase.MenuReady;
+            _notice = null;
+            StartCountdownNow(nowMs);
+            if (_options.CalibrationLog)
+            {
+                WriteLog(OnlineSettlementLog.CalibReveal(_options.CardRevealWaitMs, _noti14Count, _noti260Count, _firstPushMs));
+            }
+            SettlementChoice queued = _queuedChoice;
+            _queuedChoice = SettlementChoice.None;
+            if (queued != SettlementChoice.None)
+            {
+                TryChooseInternal(queued, "queued");
+            }
+        }
+
+        /// <summary>
+        /// 翻牌期间玩家的选择(S-6):排队而不是丢弃,只记第一次有效的(快速组队等禁用项不排,后来的选择忽略)。
+        /// 返回 true 表示这次选择被记下(宿主据此当作"已处理");到点由 <see cref="EndCardReveal"/> 同一拍执行。
+        /// </summary>
+        private bool TryQueueChoice(SettlementChoice choice)
+        {
+            if (_queuedChoice != SettlementChoice.None || !SettlementArt.IsEnabled(choice))
+            {
+                return false;
+            }
+            _queuedChoice = choice;
             return true;
         }
 
@@ -866,7 +992,7 @@ namespace Dnf.Client
             {
                 if (frame.PacketClass == PacketClass.Noti)
                 {
-                    HandleNotificationFrame(frame.PacketId, frame.Payload);
+                    HandleNotificationFrame(frame.PacketId, frame.Payload, nowMs);
                 }
                 else if (frame.PacketClass == PacketClass.Cmd)
                 {
@@ -879,7 +1005,7 @@ namespace Dnf.Client
             }
         }
 
-        private void HandleNotificationFrame(int packetId, byte[] payload)
+        private void HandleNotificationFrame(int packetId, byte[] payload, long nowMs)
         {
             if (packetId == UserInfoParser.PacketId)
             {
@@ -915,6 +1041,34 @@ namespace Dnf.Client
             {
                 // 0/24 AREA_USERS:与 0/23 成对确认回城完成(E-422)
                 _gotAreaUsers = true;
+                return;
+            }
+
+            if (packetId == RevealNoti14PacketId || packetId == RevealNoti260PacketId)
+            {
+                // 只计数(S-6 校准):1/74 之后真服约 4 秒到的"翻牌完成"推送(R-12 读数:NOTI/14 两条、NOTI/260 一条,载荷内容未读)。
+                // 自 1/74 发送完成起到 1/75 有结果为止才数;不改阶段、不放行菜单、不影响任何决策。
+                CountRevealPush(packetId, nowMs);
+            }
+        }
+
+        private void CountRevealPush(int packetId, long nowMs)
+        {
+            if (_revealStartedAtMs < 0)
+            {
+                return;
+            }
+            if (packetId == RevealNoti14PacketId)
+            {
+                _noti14Count++;
+            }
+            else
+            {
+                _noti260Count++;
+            }
+            if (_firstPushMs < 0)
+            {
+                _firstPushMs = Math.Max(0, nowMs - _revealStartedAtMs);
             }
         }
 
@@ -981,6 +1135,7 @@ namespace Dnf.Client
                         // flag == 2 仅为 UI 光标同步回显,不是执行确认
                         return;
                     }
+                    FinishEplpCalibration("ok", nowMs);
                     _phase = OnlineSettlementPhase.WaitingServerReturn;
                     _stepStartedAtMs = nowMs;
                     _returnWaitLimitMs = _pendingChoice == SettlementChoice.ReturnToTown
@@ -992,6 +1147,7 @@ namespace Dnf.Client
                     // 失败回复字节序为 [0, errorCode, command]:按错误码 8 / 0x85 / 1 / 其他分别提示
                     OnlineSettlementNoticeKind noticeKind = ClassifyEplpError(reply.ErrorCode);
                     WriteLog(OnlineSettlementLog.Fail("eplp_rejected", code: reply.ErrorCode, step: _sentCommand.Value.ToString()));
+                    FinishEplpCalibration("rejected", nowMs);
                     _notice = new OnlineSettlementNotice(noticeKind, reply.ErrorCode);
                     _rejectedChoicesMask |= 1 << (int)_pendingChoice;
 
@@ -1145,6 +1301,26 @@ namespace Dnf.Client
             _countdownStarted = true;
             _countdownDeadlineMs = nowMs + limit;
             _remainingCountdownMs = limit;
+            _menuReadyAtMs = nowMs;   // 校准(S-6):菜单变成可选的那一刻就是倒计时的起点
+        }
+
+        /// <summary>
+        /// 1/75 有了结果(S-6;成功回复、失败回复、超时):不再数翻牌推送;打开 <see cref="OnlineSettlementOptions.CalibrationLog"/> 时写一行 <c>calib eplp</c>
+        /// (<paramref name="reply"/> 取 <c>ok</c>、<c>rejected</c>、<c>timeout</c>;距菜单就绪与距 1/75 发出的毫秒,起点未知按 0)。纯观测。
+        /// </summary>
+        private void FinishEplpCalibration(string reply, long nowMs)
+        {
+            _revealStartedAtMs = -1;
+            if (!_options.CalibrationLog)
+            {
+                return;
+            }
+            WriteLog(OnlineSettlementLog.CalibEplp(reply, SinceMs(_menuReadyAtMs, nowMs), SinceMs(_eplpSentAtMs, nowMs)));
+        }
+
+        private static long SinceMs(long anchorMs, long nowMs)
+        {
+            return anchorMs < 0 ? 0 : Math.Max(0, nowMs - anchorMs);
         }
 
         private void HandleDisconnect()
@@ -1350,6 +1526,14 @@ namespace Dnf.Client
             _countdownStarted = false;
             _countdownDeadlineMs = 0;
             _remainingCountdownMs = 0;
+            // 翻牌等待与校准(S-6):排队的选择、起点、推送计数、菜单就绪与 1/75 发出的时刻都随这一局收尾复位,不漏到下一局
+            _revealStartedAtMs = -1;
+            _queuedChoice = SettlementChoice.None;
+            _noti14Count = 0;
+            _noti260Count = 0;
+            _firstPushMs = -1;
+            _menuReadyAtMs = -1;
+            _eplpSentAtMs = -1;
             Interlocked.Exchange(ref _disconnectedFlag, 0);
         }
 

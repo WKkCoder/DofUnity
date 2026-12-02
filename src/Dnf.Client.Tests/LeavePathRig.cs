@@ -69,6 +69,13 @@ internal sealed class LeavePathRigOptions
 
     public long EplpReplyTimeoutMs { get; set; } = 1500;
 
+    /// <summary>
+    /// S-6:结算控制器的翻牌等待(<c>OnlineSettlementOptions.CardRevealWaitMs</c>,毫秒)。缺省 0 = 旧行为(这个台的既有测试测离开路径、不测翻牌时序,
+    /// 真缺省 5000 毫秒会让每局结算在墙钟上多等 5 秒);null = 不碰控制器的这个选项,用它自己的缺省(真服读数)。
+    /// 搭配假服的 <c>Strict.CardRevealMs</c>(<see cref="LeavePathRig.StrictScenario"/> 缺省也是 0)一起设,才是"真服的两头"。
+    /// </summary>
+    public int? CardRevealWaitMs { get; set; } = 0;
+
     public long ReturnWaitTimeoutMs { get; set; } = 2500;
 
     public long TownReturnWaitTimeoutMs { get; set; } = 1500;
@@ -158,7 +165,12 @@ internal sealed class LeavePathRig : IDisposable
     /// <summary>选择屏用的副本权限表:1/16 被服务端拒绝过的副本会在这里被标成"本局内不可进入"(选择屏灰显),测试要再点一次进图时先清掉标记。</summary>
     public OnlineDungeonPermissionTable PermissionTable { get; private set; }
 
-    /// <summary>开着严格模式的剧本;<paramref name="configure"/> 里再调整假服旋钮(静默、拒绝、房间表)。</summary>
+    /// <summary>
+    /// 开着严格模式的剧本;<paramref name="configure"/> 里再调整假服旋钮(静默、拒绝、房间表)。
+    /// S-6:假服的翻牌等待(<see cref="FakeStrictOptions.CardRevealMs"/>,严格缺省 4000 毫秒)在这里<b>缺省置 0(旧行为)</b>——
+    /// 这个台的既有测试测的是离开路径,不是翻牌时序,真缺省会让每一局结算在墙钟上多等好几秒;
+    /// 要测翻牌时序的测试在 <paramref name="configure"/> 里自己设(例如 <c>s.Strict.CardRevealMs = FakeStrictOptions.DefaultCardRevealMs</c>)。
+    /// </summary>
     public static FakeChannelScenario StrictScenario(Action<FakeChannelScenario> configure = null)
     {
         var scenario = new FakeChannelScenario
@@ -167,6 +179,7 @@ internal sealed class LeavePathRig : IDisposable
             ReturnSignal = FakeReturnSignalMode.AreaPair,
         };
         scenario.Strict.Enabled = true;
+        scenario.Strict.CardRevealMs = 0;
         configure?.Invoke(scenario);
         return scenario;
     }
@@ -503,6 +516,10 @@ internal sealed class LeavePathRig : IDisposable
         if (Options.MenuCountdownMs.HasValue)
         {
             settlementOptions.MenuCountdownMs = Options.MenuCountdownMs.Value;
+        }
+        if (Options.CardRevealWaitMs.HasValue)
+        {
+            settlementOptions.CardRevealWaitMs = Options.CardRevealWaitMs.Value;
         }
         SettlementController = new OnlineSettlementController(Flow, settlementOptions);
         SettlementController.Attach(DungeonController);

@@ -28,6 +28,12 @@ namespace Dnf.Net.Session
     /// 进入 <c>EPLPState == 2</c> 后必须发送 <c>1/75</c> 才能立即执行回城/再来一次/选其他副本，否则要干等 60 秒超时（<c>1/135 BACK_2_VILLAGE</c> 在 <c>EPLPState != 0</c> 时会被服务端直接拒绝）。
     /// </para>
     /// <para>
+    /// 更正（真服 R-12 读数，2026-12-02；此前"发完 <c>1/74</c> 即进入 <c>EPLPState == 2</c>"的说法不对）：发完 <c>1/74</c> 之后服务端还要再走约 4 秒的翻牌计时才受理 <c>1/75</c>，
+    /// 翻牌完成时才推 <c>NOTI/14</c> 两条与 <c>NOTI/260</c> 一条（载荷内容未读）；翻牌计时结束之前到的 <c>1/75</c> 被服务端<b>静默忽略</b>——不回任何帧（既不是成功回复也不是 <c>[0, err, cmd]</c> 失败回复），
+    /// 客户端只能干等到自己的回复超时。"翻牌计时结束之后 <c>1/75</c> 被受理"是据此的推断，尚未在真服验证（待 R-13）。
+    /// 客户端因此在 <c>1/74</c> 发送完成之后等满翻牌时间再放开菜单与 <c>1/75</c>（见 <c>OnlineSettlementOptions.CardRevealWaitMs</c>）。
+    /// </para>
+    /// <para>
     /// 服务端依据：<c>Dispatcher_Score_Scroll_State::dispatch_sig</c>（0x081ff344）、<c>Dispatcher_Card_Select_Right_State::dispatch_sig</c>（0x081ff504）、
     /// <c>Dispatcher_Select_Card::dispatch_sig</c>（0x081ff7de）、<c>Dispatcher_EPLPCommand::dispatch_sig</c>（0x081feedc）、
     /// <c>_BroadCastPacket</c>、<c>_SendEPLPError</c>（0x081fed4c）与 <c>CParty::ReturnToVillage</c>（0x085aca60）。

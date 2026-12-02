@@ -164,6 +164,9 @@ namespace Dnf.Play
         ServerReturnedToTown = 11,
         SendFailed = 12,
         Disconnected = 13,
+
+        /// <summary>1/74(选牌)已发完,正等服务端"翻牌完成"才放开菜单(S-6;真服读数见 <c>OnlineSettlementController</c> 的类注释)。不是错误。</summary>
+        RevealingCard = 14,
     }
 
     /// <summary>联网结算阶段的非阻塞提示状态。</summary>
@@ -188,6 +191,7 @@ namespace Dnf.Play
                 {
                     case OnlineSettlementNoticeKind.Advancing:
                     case OnlineSettlementNoticeKind.WaitingReturn:
+                    case OnlineSettlementNoticeKind.RevealingCard:
                         return ShellTone.Wait;
                     case OnlineSettlementNoticeKind.CardSelectSkipped:
                     case OnlineSettlementNoticeKind.ServerReturnedToTown:
@@ -234,6 +238,8 @@ namespace Dnf.Play
                     return hasFonts ? "结算命令发送失败，正在安全收尾" : "SETTLEMENT SEND FAILED";
                 case OnlineSettlementNoticeKind.Disconnected:
                     return hasFonts ? "与频道服务器的连接已断开" : "CHANNEL CONNECTION LOST";
+                case OnlineSettlementNoticeKind.RevealingCard:
+                    return hasFonts ? "正在翻牌结算,请稍候…" : "REVEALING CARD...";
                 default:
                     return string.Empty;
             }
@@ -881,7 +887,36 @@ namespace Dnf.Play
             return Prefix + " event=leave reason=" + Token(reason) + " confirmed=" + Token(confirmed) + " belief=" + Token(belief);
         }
 
+        /// <summary>校准行(S-6;<c>OnlineSettlementOptions.CalibrationLog</c> 打开才写)的统一前缀:<see cref="Prefix"/> 加 <c> calib</c>。校准行没有 <c>event=</c> 字段,e2e 校验器不把它当失败也不当阶段事件。</summary>
+        public const string CalibPrefix = Prefix + " calib";
+
+        /// <summary>
+        /// 翻牌等待结束(进入菜单就绪的那一拍)的校准行:<c>DNF_ONLINE stage=settle calib reveal wait_ms=&lt;配置的等待毫秒,非正数记 0&gt; noti14=&lt;个数&gt; noti260=&lt;个数&gt; first_push_ms=&lt;毫秒|none&gt;</c>。
+        /// <c>noti14</c>、<c>noti260</c> 是自 1/74 发送完成起收到的 NOTI/14、NOTI/260 个数;<c>first_push_ms</c> 是第一条(两类不分)距 1/74 发送完成的毫秒,
+        /// 还没收到(负数)写 <c>none</c>。只含计数与毫秒,不含任何载荷内容。
+        /// </summary>
+        public static string CalibReveal(long waitMs, int noti14, int noti260, long firstPushMs)
+        {
+            return CalibPrefix + " reveal wait_ms=" + N(waitMs < 0 ? 0 : waitMs)
+                + " noti14=" + N(noti14)
+                + " noti260=" + N(noti260)
+                + " first_push_ms=" + (firstPushMs < 0 ? "none" : N(firstPushMs));
+        }
+
+        /// <summary>
+        /// 1/75 有了结果的校准行:<c>DNF_ONLINE stage=settle calib eplp reply=&lt;ok|rejected|timeout&gt; since_menu_ms=&lt;距菜单就绪&gt; since_send_ms=&lt;距 1/75 发出&gt;</c>。
+        /// <c>reply</c> 是回复的枚举词(成功回复 <c>ok</c>、失败回复 <c>rejected</c>、没等到 <c>timeout</c>),毫秒不为负。
+        /// </summary>
+        public static string CalibEplp(string reply, long sinceMenuMs, long sinceSendMs)
+        {
+            return CalibPrefix + " eplp reply=" + Token(reply)
+                + " since_menu_ms=" + N(sinceMenuMs < 0 ? 0 : sinceMenuMs)
+                + " since_send_ms=" + N(sinceSendMs < 0 ? 0 : sinceSendMs);
+        }
+
         private static string N(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+        private static string N(long value) => value.ToString(CultureInfo.InvariantCulture);
 
         private static string Token(string value) => string.IsNullOrEmpty(value) ? "unknown" : value;
     }

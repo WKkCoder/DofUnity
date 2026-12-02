@@ -410,7 +410,9 @@ public sealed class FakeFixtureCommandLineTests
         Assert.Contains("这两个只在严格模式生效)  [--job <0..10>]", usage);
         // 新增选项只出现在既有用法之后
         Assert.True(usage.IndexOf("[--job", StringComparison.Ordinal) > usage.IndexOf("这两个只在严格模式生效", StringComparison.Ordinal));
-        Assert.EndsWith("只能与 --skill 一起给)", usage);
+        // S-6:夹具选项的说明原样在,翻牌等待旋钮只追加在整行最后(原先这里断言整行以"只能与 --skill 一起给)"结尾)
+        Assert.Contains("只能与 --skill 一起给)  [--card-reveal-ms <0..60000>]  (", usage);
+        Assert.EndsWith("缺省 4000,0 = 不等;只在严格模式生效)", usage);
     }
 
     private static string[] Concat(params string[][] parts)

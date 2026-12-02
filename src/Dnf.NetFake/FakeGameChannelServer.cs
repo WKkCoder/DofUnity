@@ -667,8 +667,39 @@ public sealed class FakeGameChannelServer : IDisposable
                 }
                 return Verdict.Process;
 
+            case 74: // 选牌:翻牌等待旋钮打开(缺省 4000 毫秒)时起翻牌定时器,到点之前到的 1/75 被静默忽略(R-12 读数,见 FakeStrictOptions.CardRevealMs)
+                {
+                    int generation = 0;
+                    bool armed = false;
+                    lock (conn.Gate)
+                    {
+                        if (_strict.CardRevealMs > 0 && !conn.Closed && conn.RevealTimer == null)
+                        {
+                            generation = ++conn.RevealGeneration;
+                            conn.RevealTimer = _scheduler.Schedule(TimeSpan.FromMilliseconds(_strict.CardRevealMs), () => OnRevealDone(conn, generation));
+                            armed = true;
+                        }
+                    }
+                    if (armed)
+                    {
+                        LogEvent(conn, "card_reveal_armed");
+                    }
+                    return Verdict.Process;      // 照旧走默认分发:没有应答(真服 1/74 的应答内容没读通,不照形状造)
+                }
+
             case 75: // 结算菜单命令:执行回城、重来或选其他副本(不含神秘商店)时,服务端把人放回城镇(E-421)
                 {
+                    bool early;
+                    lock (conn.Gate)
+                    {
+                        early = conn.RevealTimer != null;
+                    }
+                    if (early)
+                    {
+                        // 翻牌还没结束:不回包、不改状态、不推回城信号(真服的读数,R-12);这条检查在拒绝旋钮之前
+                        LogEvent(conn, "eplp_ignored_early");
+                        return Verdict.Ignore;
+                    }
                     byte flag = cmd.Payload.Length >= 1 ? cmd.Payload[0] : SettlementMenuPayloads.EplpFlagExecute;
                     byte rawCmd = cmd.Payload.Length >= 2 ? cmd.Payload[1] : (byte)EplpCommand.ReturnToTown;
                     EplpCommand eplp = rawCmd <= SettlementMenuPayloads.MaxEplpCommand ? (EplpCommand)rawCmd : EplpCommand.ReturnToTown;
@@ -848,10 +879,14 @@ public sealed class FakeGameChannelServer : IDisposable
         height = _strict.MazeHeight ?? Math.Max(h, 1);
     }
 
-    /// <summary>用户离开副本(放弃、结算回城、被踢):副本不再有效,装载超时取消。返回要记的"定时器被丢弃"事件名(没有挂着的定时器返回 null)。</summary>
+    /// <summary>
+    /// 用户离开副本(放弃、结算回城、被踢):副本不再有效,装载超时与翻牌定时器取消。返回要记的"装载定时器被丢弃"事件名(没有挂着的定时器返回 null;
+    /// 翻牌定时器被丢弃不另记事件)。
+    /// </summary>
     private static string LeaveDungeonLocked(Conn conn)
     {
         conn.DungeonActive = false;
+        CancelRevealLocked(conn);
         string dropped = null;
         if (conn.LoadTimer != null)
         {
@@ -859,6 +894,37 @@ public sealed class FakeGameChannelServer : IDisposable
             CancelLoadTimerLocked(conn);
         }
         return dropped;
+    }
+
+    private static void CancelRevealLocked(Conn conn)
+    {
+        conn.RevealGeneration++;
+        IDisposable timer = conn.RevealTimer;
+        conn.RevealTimer = null;
+        if (timer != null)
+        {
+            try { timer.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>翻牌等待到点:此后到的 1/75 照常受理(翻牌结束时真服推的 0/14 与 0/260 假服不推,见 <see cref="FakeStrictOptions.CardRevealMs"/>)。</summary>
+    private void OnRevealDone(Conn conn, int generation)
+    {
+        try
+        {
+            lock (conn.Gate)
+            {
+                if (conn.Closed || generation != conn.RevealGeneration || conn.RevealTimer == null)
+                {
+                    return;
+                }
+                CancelRevealLocked(conn);
+            }
+            LogEvent(conn, "card_reveal_done");
+        }
+        catch
+        {
+        }
     }
 
     private static void CancelLoadTimerLocked(Conn conn)
@@ -911,6 +977,7 @@ public sealed class FakeGameChannelServer : IDisposable
                 conn.UserState = FakeUserState.Town;
                 conn.DungeonActive = false;
                 CancelLoadTimerLocked(conn);
+                CancelRevealLocked(conn);
             }
             LogEvent(conn, atStart ? "load_timeout_kick_start_room" : "load_timeout_kick_after_move", from);
             RunBackground(() => conn.SendReturnSequenceAsync());
@@ -1004,6 +1071,7 @@ public sealed class FakeGameChannelServer : IDisposable
         {
             conn.Closed = true;
             CancelLoadTimerLocked(conn);
+            CancelRevealLocked(conn);
             conn.KeepaliveGeneration++;
             IDisposable keepalive = conn.KeepaliveTimer;
             conn.KeepaliveTimer = null;
@@ -1136,6 +1204,8 @@ public sealed class FakeGameChannelServer : IDisposable
         public IDisposable LoadTimer;
         public bool LoadTimerAtStart;
         public int LoadGeneration;
+        public IDisposable RevealTimer;      // 翻牌等待定时器:挂着 = 1/74 之后翻牌还没结束,此时的 1/75 被静默忽略
+        public int RevealGeneration;
         public IDisposable KeepaliveTimer;
         public int KeepaliveGeneration;
         public int MissedPings;

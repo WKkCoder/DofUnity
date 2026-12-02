@@ -44,18 +44,32 @@ public sealed class OnlineFullFlowLoopbackTests
 
         private readonly bool _multiRoom;
         private readonly long _settlementTimeoutMs;
+        private readonly long? _cardRevealWaitMs;
+        private readonly bool _calibrationLog;
         private readonly object _logLock = new object();
         private bool _gameStarted;
 
+        /// <param name="cardRevealWaitMs">
+        /// S-6:结算控制器 1/74 之后的翻牌等待(<c>OnlineSettlementOptions.CardRevealWaitMs</c>)。缺省 0 = S-6 之前的行为:
+        /// 这里的既有测试用<b>非严格</b>假服(不模拟翻牌等待),一条整局要经过多次结算(快乐路径 4 次),缺省 5000 毫秒会让它们各多花 5 秒、总共 20 秒,超出整局的墙钟上限。
+        /// 传 <c>null</c> = 控制器自己的缺省(5000);要和严格假服缺省(4000)搭配走整局的测试这样用。
+        /// </param>
+        /// <param name="calibrationLog">
+        /// S-6:是否打开结算控制器的校准日志(<c>OnlineSettlementOptions.CalibrationLog</c>,宿主在 TownDemo 里打开;缺省关,既有测试的日志序列不变)。
+        /// </param>
         public E2eHarness(
             FakeChannelScenario scenario,
             OnlineAutoOptions autoOptions,
             bool serverUi = true,
             bool multiRoom = false,
-            long settlementTimeoutMs = 4000)
+            long settlementTimeoutMs = 4000,
+            long? cardRevealWaitMs = 0,
+            bool calibrationLog = false)
         {
             _multiRoom = multiRoom;
             _settlementTimeoutMs = settlementTimeoutMs;
+            _cardRevealWaitMs = cardRevealWaitMs;
+            _calibrationLog = calibrationLog;
             Stack = new LoopbackOnlineStack(scenario);
             Fixture = new HostedGatedRoomFixture();
 
@@ -202,7 +216,7 @@ public sealed class OnlineFullFlowLoopbackTests
                     ReturnPlace = new TownPlace(TownId, AreaId),
                 });
 
-            SettlementController = new OnlineSettlementController(Flow, new OnlineSettlementOptions
+            var settlementOptions = new OnlineSettlementOptions
             {
                 GetProgress = () => Progress,
                 GetSelfUniqueId = () => TownController.Profile?.ServerUniqueId,
@@ -215,7 +229,13 @@ public sealed class OnlineFullFlowLoopbackTests
                 EplpReplyTimeoutMs = 1500,
                 ReturnWaitTimeoutMs = 2500,
                 TownReturnWaitTimeoutMs = 1500,
-            });
+            };
+            if (_cardRevealWaitMs.HasValue)
+            {
+                settlementOptions.CardRevealWaitMs = _cardRevealWaitMs.Value;
+            }
+            settlementOptions.CalibrationLog = _calibrationLog;
+            SettlementController = new OnlineSettlementController(Flow, settlementOptions);
             SettlementController.Attach(DungeonController);
         }
 
@@ -533,5 +553,137 @@ public sealed class OnlineFullFlowLoopbackTests
         string[] logs = h.SnapshotLogs();
         Assert.Contains("DNF_ONLINE stage=settle event=fail reason=advance_72_malformed step=72", logs);
         Assert.StartsWith("DNF_ONLINE result=fail stage=settle elapsedMs=", h.Driver.ResultLine);
+    }
+
+    // ----------------------------------------------------------------------------------------------
+    // S-6:严格假服的翻牌等待(缺省 4000 毫秒)+ 控制器自己的缺省翻牌等待(5000 毫秒),整局在真实时钟与真回环 TCP 上走完,
+    // 不靠把任何一头的等待设成 0。上面的既有用例用的是不模拟翻牌的非严格假服,控制器取 0(理由见 E2eHarness 的构造参数说明)。
+    // ----------------------------------------------------------------------------------------------
+
+    private static readonly System.Text.RegularExpressions.Regex EplpCalibLine = new System.Text.RegularExpressions.Regex(
+        @"^DNF_ONLINE stage=settle calib eplp reply=ok since_menu_ms=(\d+) since_send_ms=(\d+)$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static FakeChannelScenario StrictRealDefaultsScenario()
+    {
+        var scenario = new FakeChannelScenario
+        {
+            Fault = FakeFaultMode.None,
+            ReturnSignal = FakeReturnSignalMode.AreaPair,
+        };
+        scenario.Strict.Enabled = true;   // 翻牌等待旋钮一概不碰:取严格缺省
+        return scenario;
+    }
+
+    private static void AssertStrictRevealEvents(E2eHarness h, int settlements)
+    {
+        Assert.Equal(settlements, h.Stack.Channel.StrictEventCount("card_reveal_armed"));
+        Assert.Equal(settlements, h.Stack.Channel.StrictEventCount("card_reveal_done"));
+        Assert.Equal(0, h.Stack.Channel.StrictEventCount("eplp_ignored_early"));
+    }
+
+    private static void AssertCalibLines(string[] onlineLogs, int settlements)
+    {
+        // 假服不推 NOTI/14、NOTI/260:每局的翻牌行都是 noti14=0 noti260=0 first_push_ms=none;1/75 行是 ok,
+        // 菜单就绪总在 1/75 发出之前或同一拍(自动驱动在菜单就绪后的第一个轮询就选),且回复没超时(小于场景台的 1500 毫秒回复上限)。
+        string[] reveal = onlineLogs.Where(l => l.StartsWith("DNF_ONLINE stage=settle calib reveal ", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(
+            Enumerable.Repeat("DNF_ONLINE stage=settle calib reveal wait_ms=5000 noti14=0 noti260=0 first_push_ms=none", settlements).ToArray(),
+            reveal);
+
+        string[] eplp = onlineLogs.Where(l => l.StartsWith("DNF_ONLINE stage=settle calib eplp ", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(settlements, eplp.Length);
+        foreach (string line in eplp)
+        {
+            System.Text.RegularExpressions.Match m = EplpCalibLine.Match(line);
+            Assert.True(m.Success, line);
+            long sinceMenu = long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            long sinceSend = long.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(sinceSend <= sinceMenu, line);
+            Assert.True(sinceMenu < 1500, line);
+        }
+    }
+
+    [Fact]
+    public void Strict_fake_full_flow_with_the_real_defaults_waits_for_the_card_reveal_and_the_1_75_is_accepted()
+    {
+        // 保护:整局(登录 → 选角 → 进城 → 进副本 → 结算 → 回城)用严格假服(翻牌等待取严格缺省 4000 毫秒、没有改旋钮)和控制器的缺省选项(翻牌等待 5000):
+        // 控制器等够翻牌时间才放开菜单,自动驱动选返回城镇,1/75 被假服受理(没有"过早忽略")、回城信号来自 1/75 之后,没有 1/45 回退,整局成功。
+        // 服务端收到的命令序列与非严格的快乐路径单局完全一样(1,8,4 + 15,16,42,42,49,72,73,74,75),每条恰一次。
+        FakeChannelScenario scenario = StrictRealDefaultsScenario();
+        Assert.Equal(4000, FakeStrictOptions.DefaultCardRevealMs);
+        Assert.Equal(FakeStrictOptions.DefaultCardRevealMs, scenario.Strict.CardRevealMs);
+        var options = new OnlineAutoOptions(
+            characterSlot: 0,
+            dungeonId: DungeonAId,
+            dungeonMode: 0,
+            settlementChoices: new[] { SettlementChoice.ReturnToTown });
+
+        using var h = new E2eHarness(scenario, options, serverUi: false, multiRoom: false, cardRevealWaitMs: null, calibrationLog: true);
+        h.RunUntilFinished(timeoutMs: 60_000);
+
+        Assert.True(h.Driver.Succeeded, "logs: " + string.Join(" | ", h.SnapshotLogs()));
+        Assert.Equal(0, h.Driver.ExitCode);
+        Assert.Equal(1, h.Driver.CompletedSettlements);
+        Assert.Equal(GameStage.Town, h.Flow.Stage);
+        AssertStrictRevealEvents(h, settlements: 1);
+
+        ushort[] ids = h.Stack.ReceivedCommands
+            .Where(c => !(c.PacketClass == PacketClass.Cmd && c.PacketId == 0))
+            .Select(c => c.PacketId)
+            .ToArray();
+        Assert.Equal(new ushort[] { 1, 8, 4, 15, 16, 42, 42, 49, 72, 73, 74, 75 }, ids);
+        FakeReceivedCommand eplp = h.Stack.ReceivedCommands.Single(c => c.PacketClass == PacketClass.Cmd && c.PacketId == 75);
+        Assert.Equal(new byte[] { 1, 2 }, eplp.Payload.Take(2).ToArray());
+
+        string[] onlineLogs = h.SnapshotLogs().Where(l => l.StartsWith("DNF_ONLINE ", StringComparison.Ordinal)).ToArray();
+        Assert.DoesNotContain(onlineLogs, l => l.Contains("event=fail", StringComparison.Ordinal));
+        Assert.Equal(1, onlineLogs.Count(l => l.StartsWith("DNF_ONLINE stage=settle event=town reason=confirmed ", StringComparison.Ordinal)));
+        Assert.Equal(1, onlineLogs.Count(l => l == "DNF_ONLINE stage=settle event=choose choice=ReturnToTown source=player"));
+        Assert.StartsWith("DNF_ONLINE result=ok stage=done elapsedMs=", onlineLogs[onlineLogs.Length - 1]);
+        AssertCalibLines(onlineLogs, settlements: 1);
+    }
+
+    [Fact]
+    public void Strict_fake_full_flow_with_the_real_defaults_waits_for_every_settlement_of_a_retry_run()
+    {
+        // 保护:再来一次:第一局选"再次挑战"(1/75 = [1, 0])、第二局选返回城镇;两局各有一次翻牌等待(严格假服 2 次 armed / 2 次 done),
+        // 1/75 一次也没被"过早忽略",各局的校准计数独立(两条翻牌行都是全零 none);服务端命令序列是 1,8,4 加两遍 15,16,42,42,49,72,73,74,75。
+        FakeChannelScenario scenario = StrictRealDefaultsScenario();
+        var options = new OnlineAutoOptions(
+            characterSlot: 0,
+            dungeonId: DungeonAId,
+            dungeonMode: 0,
+            settlementChoices: new[] { SettlementChoice.Retry, SettlementChoice.ReturnToTown });
+
+        using var h = new E2eHarness(scenario, options, serverUi: false, multiRoom: false, cardRevealWaitMs: null, calibrationLog: true);
+        h.RunUntilFinished(timeoutMs: 90_000);
+
+        Assert.True(h.Driver.Succeeded, "logs: " + string.Join(" | ", h.SnapshotLogs()));
+        Assert.Equal(0, h.Driver.ExitCode);
+        Assert.Equal(2, h.Driver.CompletedSettlements);
+        Assert.Equal(1, h.Driver.RetryCycles);
+        Assert.Equal(GameStage.Town, h.Flow.Stage);
+        AssertStrictRevealEvents(h, settlements: 2);
+
+        var expected = new List<ushort> { 1, 8, 4 };
+        for (int run = 0; run < 2; run++)
+        {
+            expected.AddRange(new ushort[] { 15, 16, 42, 42, 49, 72, 73, 74, 75 });
+        }
+        ushort[] ids = h.Stack.ReceivedCommands
+            .Where(c => !(c.PacketClass == PacketClass.Cmd && c.PacketId == 0))
+            .Select(c => c.PacketId)
+            .ToArray();
+        Assert.Equal(expected.ToArray(), ids);
+        FakeReceivedCommand[] eplps = h.Stack.ReceivedCommands.Where(c => c.PacketClass == PacketClass.Cmd && c.PacketId == 75).ToArray();
+        Assert.Equal(new byte[] { 1, 0 }, eplps[0].Payload.Take(2).ToArray());
+        Assert.Equal(new byte[] { 1, 2 }, eplps[1].Payload.Take(2).ToArray());
+
+        string[] onlineLogs = h.SnapshotLogs().Where(l => l.StartsWith("DNF_ONLINE ", StringComparison.Ordinal)).ToArray();
+        Assert.DoesNotContain(onlineLogs, l => l.Contains("event=fail", StringComparison.Ordinal));
+        Assert.Contains("DNF_ONLINE stage=settle event=retry status=reenter cycle=1", onlineLogs);
+        Assert.StartsWith("DNF_ONLINE result=ok stage=done elapsedMs=", onlineLogs[onlineLogs.Length - 1]);
+        AssertCalibLines(onlineLogs, settlements: 2);
     }
 }
