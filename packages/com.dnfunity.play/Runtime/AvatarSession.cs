@@ -553,8 +553,8 @@ namespace Dnf.Play
             }
         }
 
-        /// <summary>S-9:两张克隆记录表(逐部位)内容有没有差别:某个部位"有没有这一项"不同,或都有但 <see cref="AvatarCloneLook"/> 的内容不同,就是变了。</summary>
-        private static bool CloneTableChanged(AvatarCloneLook?[] before, AvatarCloneLook?[] after)
+        /// <summary>S-9:两张克隆记录表(逐部位)内容有没有差别:某个部位"有没有这一项"不同,或都有但 <see cref="AvatarCloneLook"/> 的内容不同,就是变了。(internal:测试逐部位直接验它。)</summary>
+        internal static bool CloneTableChanged(AvatarCloneLook?[] before, AvatarCloneLook?[] after)
         {
             for (int part = 0; part < after.Length; part++)
             {
