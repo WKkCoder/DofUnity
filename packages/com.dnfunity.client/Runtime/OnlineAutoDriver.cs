@@ -41,7 +41,7 @@ namespace Dnf.Client
         /// <summary>选角界面停留秒数可设的最小值(0 = 不停留,S-5)。</summary>
         public const int MinSelectSeconds = 0;
 
-        /// <summary>选角界面停留秒数可设的最大值(S-5)。远小于服务端 300 秒一次的心跳间隔,也远小于外壳 60 秒的请求超时(那个只管在途请求)。</summary>
+        /// <summary>选角界面停留秒数可设的最大值(S-5)。远小于服务端 300 秒一次的心跳间隔;外壳 60 秒的请求超时只管在途请求,空闲的选角页不触发它,所以停满 60 秒也碰不到。</summary>
         public const int MaxSelectSeconds = 60;
 
         private readonly SettlementChoice[] _settlementChoices;
