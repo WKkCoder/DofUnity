@@ -520,6 +520,30 @@ public sealed class OnlineAutoDriverTownOnlyTests
     }
 
     [Fact]
+    public void The_stage_code_is_reselect_on_every_frame_the_flow_sits_in_the_character_select_after_the_request()
+    {
+        // 保护:回选角请求之后,游戏流程每次停在选角阶段的那一帧,阶段码都是 reselect——不只请求的那一帧(StepTownOnly 里写的那一次)。
+        // 流程中途绕回过城镇(阶段码被城镇那一帧改成 town)再回到选角,阶段码要跟着回到 reselect;失败收场的阶段码(result=fail stage=…)读的就是它。
+        var rig = new TownRig(TownOnly(seconds: 2, reselect: true)) { HostPumpsReselect = false };
+        rig.RunToTown();
+        long t0 = rig.Now;
+        rig.At(t0 + 2000);
+        Assert.Equal(GameStage.CharacterSelect, rig.Game.Stage);
+        Assert.Equal("reselect", rig.Driver.Stage);
+
+        rig.Game.EnterTown("back");
+        rig.At(t0 + 3000);
+        Assert.Equal(GameStage.Town, rig.Game.Stage);
+        Assert.Equal("town", rig.Driver.Stage);
+
+        rig.Game.EnterCharacterSelect("again");
+        rig.At(t0 + 4000);
+        Assert.Equal(GameStage.CharacterSelect, rig.Game.Stage);
+        Assert.Equal("reselect", rig.Driver.Stage);
+        Assert.False(rig.Driver.Finished);
+    }
+
+    [Fact]
     public void The_wait_limit_is_also_enforced_from_the_game_step_when_only_the_game_side_is_driven()
     {
         // 保护:StepShell 与 StepGame 每次进来都先查等待上限,哪一边还在被宿主调用都能到点。
