@@ -20,7 +20,8 @@ namespace Dnf.Play
             bool isAmplified = false,
             bool isIdentified = true,
             uint enchantCode = 0,
-            int gradeValue = 0)
+            int gradeValue = 0,
+            uint clearAvatarCode = 0)
         {
             Slot = slot;
             ItemCode = itemCode;
@@ -30,6 +31,7 @@ namespace Dnf.Play
             IsIdentified = isIdentified;
             EnchantCode = enchantCode;
             GradeValue = gradeValue;
+            ClearAvatarCode = clearAvatarCode;
         }
 
         public ushort Slot { get; }
@@ -40,6 +42,14 @@ namespace Dnf.Play
         public bool IsIdentified { get; }
         public uint EnchantCode { get; }
         public int GradeValue { get; }
+
+        /// <summary>
+        /// 服务端时装槽记录里的"清除装扮号"(线上 u32,只有自己的详细装备记录带,别的形状没有这个字段,那时恒为 0);0 与 0xFFFFFFFF 都表示"没有"。
+        /// 假设 H(待真服验证):它是"被克隆的那件时装的物品编号"(与背包物品同一个编号空间)——时装槽里的物品是个透明的克隆底座,真正的外观是它指向的那件。
+        /// 本类型只搬运这个数,不解释;解释在 <see cref="HeroProgress.OnlineAvatarClones"/> 与 <see cref="AvatarSession.LookClone"/>。
+        /// 不是装扮槽的条目(背包、装备栏)恒为 0。
+        /// </summary>
+        public uint ClearAvatarCode { get; }
     }
 
     /// <summary>

@@ -388,7 +388,10 @@ namespace Dnf.Client
                         }
                         else if (op.Entry != null)
                         {
-                            _avatarSlots[op.Slot] = OnlineItemSyncAdapter.ToSlotEntry(op.Entry, isEquip: true);
+                            // 增量形没有"清除装扮号"字段:同槽同物品沿用之前记下的号,换了物品就是 0(见 CarryClearAvatar)
+                            _avatarSlots.TryGetValue(op.Slot, out OnlineItemSlotEntry previous);
+                            _avatarSlots[op.Slot] = OnlineItemSyncAdapter.CarryClearAvatar(
+                                OnlineItemSyncAdapter.ToSlotEntry(op.Entry, isEquip: true), previous);
                         }
                         continue;
                     }
