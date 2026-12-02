@@ -470,19 +470,95 @@ namespace Dnf.Play
         }
 
         /// <summary>
+        /// "克隆时装"这条线上一个部位的日志行(S-7,假设 H 待真服验证):<c>DNF_ONLINE stage=town event=lookclone part=&lt;0..9&gt; clear=&lt;词&gt;</c>。
+        /// 词:<c>zero</c>(号码是 0 或全 1,没有克隆)、<c>unknown</c>(号码在目录里解析不了:查不到或查到的不是装备)、<c>part</c>(查到了装备但部位对不上这个槽)、
+        /// <c>used</c>(号码指向的那件已经改画上了)、<c>skipped</c>(解析成了、但被指向的那件没画上;后面追加 <c> why=&lt;词&gt;</c>,词表同 <see cref="AvatarSkip.ReasonToken"/>)。
+        /// 只有枚举词与整数,<b>不含清除装扮号、物品编号、路径、层名、名字</b>;不含 <c> event=fail</c>、<c> result=fail </c>、<c>Exception:</c>、<c>Exception at</c>(联网验收脚本的日志校验把它们当失败)。
+        /// </summary>
+        public static string LookClone(AvatarCloneLook clone)
+        {
+            return LookCloneLine("town", clone);
+        }
+
+        /// <summary>
+        /// 一次对账里"容器自己没画出来"的每个部位各一行(<see cref="LookClone(AvatarCloneLook)"/>),顺序照给的(会话给的是部位号升序,至多 10 行);
+        /// 给 null 或空表就是空表(一行都不写)。宿主在写完 <see cref="Look"/> 与 <c>lookwhy</c> 之后逐行写,触发条件与 <see cref="Look"/> 相同。
+        /// </summary>
+        public static IReadOnlyList<string> LookCloneLines(IEnumerable<AvatarCloneLook> clones)
+        {
+            return LookCloneLines("town", clones);
+        }
+
+        /// <summary>副本一侧的同一种日志行(S-7):<c>DNF_ONLINE stage=dungeon event=lookclone part=… clear=…</c>,成组写法同 <see cref="LookCloneLines(IEnumerable{AvatarCloneLook})"/>,只是行首是 <c>stage=dungeon</c>;宿主在写完 <c>event=joblook</c> 与 <c>lookwhy</c> 之后逐行写。</summary>
+        public static IReadOnlyList<string> DungeonLookCloneLines(IEnumerable<AvatarCloneLook> clones)
+        {
+            return LookCloneLines("dungeon", clones);
+        }
+
+        /// <summary>
         /// 外观对账变了之后要写的全部日志行:先是 <see cref="Look"/> 那一行(与以前逐字相同),再是 <see cref="LookWhyLines(IEnumerable{AvatarSkip})"/> 的每一行;
         /// 没有跳过就只有 <see cref="Look"/> 一行。宿主(城镇的 <c>LogOnlineLookIfChanged</c>)逐行写。
         /// </summary>
         public static IReadOnlyList<string> LookLines(OnlineLookReport report, IEnumerable<AvatarSkip> why)
         {
+            return LookLines(report, why, null);
+        }
+
+        /// <summary>
+        /// 同上,最后再加"克隆时装"的 <c>lookclone</c> 行(<see cref="LookCloneLines(IEnumerable{AvatarCloneLook})"/>,每个容器没画出来的部位一行);
+        /// <paramref name="clones"/> 是 null 或空表时与两个参数的写法逐字相同(既有的日志一个字不变)。
+        /// </summary>
+        public static IReadOnlyList<string> LookLines(OnlineLookReport report, IEnumerable<AvatarSkip> why, IEnumerable<AvatarCloneLook> clones)
+        {
             var lines = new List<string> { Look(report) };
             lines.AddRange(LookWhyLines("town", why));
+            lines.AddRange(LookCloneLines("town", clones));
             return lines;
         }
 
         private static string LookWhyLine(string stage, AvatarSkip skip)
         {
             return "DNF_ONLINE stage=" + stage + " event=lookwhy " + skip.ToString();
+        }
+
+        private static string LookCloneLine(string stage, AvatarCloneLook clone)
+        {
+            string word;
+            switch (clone.State)
+            {
+                case AvatarCloneState.NotCloned:
+                    word = "zero";
+                    break;
+                case AvatarCloneState.WrongPart:
+                    word = "part";
+                    break;
+                case AvatarCloneState.Resolved:
+                    word = clone.Used ? "used" : "skipped";
+                    break;
+                default:
+                    word = "unknown";                                                         // Unknown;不认识的取值也写 unknown
+                    break;
+            }
+            string line = "DNF_ONLINE stage=" + stage + " event=lookclone part=" + clone.Part.ToString(CultureInfo.InvariantCulture) + " clear=" + word;
+            if (clone.State == AvatarCloneState.Resolved && !clone.Used)
+            {
+                line += " why=" + AvatarSkip.ReasonToken(clone.DonorReason);
+            }
+            return line;
+        }
+
+        private static IReadOnlyList<string> LookCloneLines(string stage, IEnumerable<AvatarCloneLook> clones)
+        {
+            var lines = new List<string>();
+            if (clones == null)
+            {
+                return lines;
+            }
+            foreach (AvatarCloneLook clone in clones)
+            {
+                lines.Add(LookCloneLine(stage, clone));
+            }
+            return lines;
         }
 
         private static IReadOnlyList<string> LookWhyLines(string stage, IEnumerable<AvatarSkip> why)
