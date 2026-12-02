@@ -38,6 +38,12 @@ namespace Dnf.Client
         /// <summary>只进城停留秒数可设的最大值(S-2)。</summary>
         public const int MaxTownSeconds = 300;
 
+        /// <summary>选角界面停留秒数可设的最小值(0 = 不停留,S-5)。</summary>
+        public const int MinSelectSeconds = 0;
+
+        /// <summary>选角界面停留秒数可设的最大值(S-5)。远小于服务端 300 秒一次的心跳间隔;外壳 60 秒的请求超时只管在途请求,空闲的选角页不触发它,所以停满 60 秒也碰不到。</summary>
+        public const int MaxSelectSeconds = 60;
+
         private readonly SettlementChoice[] _settlementChoices;
 
         public OnlineAutoOptions(
@@ -52,7 +58,8 @@ namespace Dnf.Client
             bool startRoomOnly = false,
             bool townOnly = false,
             int? townSeconds = null,
-            bool townReselect = false)
+            bool townReselect = false,
+            int? selectSeconds = null)
         {
             if (characterSlot < 0)
             {
@@ -82,6 +89,10 @@ namespace Dnf.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(townSeconds), townSeconds, "只进城停留秒数必须在 0..300");
             }
+            if (selectSeconds.HasValue && (selectSeconds.Value < MinSelectSeconds || selectSeconds.Value > MaxSelectSeconds))
+            {
+                throw new ArgumentOutOfRangeException(nameof(selectSeconds), selectSeconds, "选角停留秒数必须在 0..60");
+            }
             if (!townOnly && (townSeconds.HasValue || townReselect))
             {
                 throw new ArgumentException("停留秒数与回选角只能和只进城同用", nameof(townOnly));
@@ -101,6 +112,7 @@ namespace Dnf.Client
             TownOnly = townOnly;
             TownSeconds = townSeconds;
             TownReselect = townReselect;
+            SelectSeconds = selectSeconds;
             if (settlementChoices == null || settlementChoices.Count == 0)
             {
                 _settlementChoices = new[] { SettlementChoice.ReturnToTown };
@@ -156,6 +168,15 @@ namespace Dnf.Client
         /// <summary>只进城:停留结束后经"回选角"入口回到选角界面再成功收场(不再选角、不再按回车)。只在 <see cref="TownOnly"/> 时能设。</summary>
         public bool TownReselect { get; }
 
+        /// <summary>
+        /// 选角界面停留的秒数(0..60,S-5;<c>-dnfonlineauto-selectsec</c>);null = 没给,与 0 一样不停留。
+        /// 目标角色的光标已经就位之后再停这么久才按回车,让一次真服登录顺带留下选角画面的截图。与所有别的开关(只进城、角色门、回选角……)都能并用。
+        /// </summary>
+        public int? SelectSeconds { get; }
+
+        /// <summary>选角界面的停留时长(毫秒);没给时为 0(不停留)。</summary>
+        public long SelectDwellMs => (SelectSeconds ?? 0) * 1000L;
+
         public override string ToString()
         {
             string text = "OnlineAutoOptions(char=" + CharacterSlot
@@ -190,6 +211,10 @@ namespace Dnf.Client
             if (TownReselect)
             {
                 text += ",townReselect=true";
+            }
+            if (SelectSeconds.HasValue)
+            {
+                text += ",selectSec=" + SelectSeconds.Value.ToString(CultureInfo.InvariantCulture);
             }
             return text + ")";
         }
@@ -228,6 +253,7 @@ namespace Dnf.Client
             bool townOnly = false;
             int? townSeconds = null;
             bool townReselect = false;
+            int? selectSeconds = null;
 
             for (int i = 0; i < args.Count; i++)
             {
@@ -319,6 +345,15 @@ namespace Dnf.Client
                     case "-dnfonlineauto-townreselect":
                         townReselect = true;
                         break;
+                    case "-dnfonlineauto-selectsec":
+                        if (next == null || !TryParseNonNegativeInt(next, out int dwell) || dwell < MinSelectSeconds || dwell > MaxSelectSeconds)
+                        {
+                            error = "BadSelectSeconds";
+                            return false;
+                        }
+                        selectSeconds = dwell;
+                        i++;
+                        break;
                 }
             }
 
@@ -341,7 +376,7 @@ namespace Dnf.Client
             }
 
             options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec, maxLevel, requireSlayer, killLimit, startRoomOnly,
-                townOnly, townSeconds, townReselect);
+                townOnly, townSeconds, townReselect, selectSeconds);
             return true;
         }
 
@@ -424,6 +459,7 @@ namespace Dnf.Client
         private bool _channelSubmitted;
         private bool _charSubmitted;
         private int _charCursor;
+        private long _selectDwellStartMs = -1;     // S-5 选角停留:光标第一次到位那一帧的时刻(驱动器的 elapsedMs,只记第一次);-1 = 还没起算
         private int _lastShellStageSerial = -1;
         private bool _enteredGameOnce;
         private bool _expectedTownReturn = true;
@@ -638,6 +674,24 @@ namespace Dnf.Client
                         {
                             StepCharCursorTowards(flow, target);
                             return;
+                        }
+                        // S-5 选角停留(-dnfonlineauto-selectsec N;没给或 0 = 不停留,下面照旧立刻按回车,日志一行不多):
+                        // 顺序固定——列表就绪(上面:不忙、条目非空) → 选目标 → 角色门(拒绝当场收场,不等) → 光标走到目标(每帧一步) →
+                        // 光标到位的那一帧起算停留(只记第一次;用驱动器自己的 elapsedMs,不读墙钟) → 已停留 >= N 秒才按回车。停留期间什么键都不按。
+                        // 恰好 N 秒那一帧就按,差 1 毫秒不按。外壳在停留中又变忙时整个分支被上面的 !flow.Busy 跳过:
+                        // 计时起点不动,闲下来的第一帧再判断到没到点。日志:begin 在到位帧写一次,end 与回车同一帧、写在回车之前。
+                        if (_options.SelectDwellMs > 0)
+                        {
+                            if (_selectDwellStartMs < 0)
+                            {
+                                _selectDwellStartMs = elapsedMs;
+                                _log?.Invoke("DNF_ONLINE_AUTO selectdwell=begin sec=" + _options.SelectSeconds.Value.ToString(CultureInfo.InvariantCulture));
+                            }
+                            if (elapsedMs - _selectDwellStartMs < _options.SelectDwellMs)
+                            {
+                                return;
+                            }
+                            _log?.Invoke("DNF_ONLINE_AUTO selectdwell=end");
                         }
                         _charSubmitted = true;
                         flow.Key(OnlineShellKey.Enter);
