@@ -51,6 +51,21 @@ public sealed class FakeStrictOptions
     /// </summary>
     public bool WithholdReturnString { get; set; }
 
+    /// <summary>"翻牌等待"的严格缺省(毫秒):真服首次完整联网跑(R-12)里,1/74 回包之后约 3.9 秒翻牌才结束,取整到 4000。</summary>
+    public const int DefaultCardRevealMs = 4000;
+
+    /// <summary>
+    /// "翻牌等待"旋钮(毫秒;缺省 <see cref="DefaultCardRevealMs"/>;只在严格模式生效;0 = 不等,保持这个旋钮出现之前的行为)。
+    /// 依据:真服首次完整联网跑(R-12,2026-12-02)的读数——选牌 1/74 发出后 49 毫秒到的结算菜单命令 1/75,服务端<b>完全不理</b>
+    /// (不回包、不改状态、不推回城信号);1/74 回包之后约 3.9 秒,服务端才推出翻牌结束的两条 0/14 与一条 0/260 通知。
+    /// "翻牌结束之后 1/75 被受理"是按 E-421 读码的 4 秒翻牌定时器推断的,真服上还没有实测。
+    /// 设了(&gt;0)之后,严格假服收到 1/74 就起一个定时器,到点之前到的 1/75 被静默忽略(事件 <c>eplp_ignored_early</c>),到点之后照旧受理;
+    /// 定时器挂着时再来的 1/74 不重起(先到的算);离开副本(放弃回城、结算回城、被踢)与连接收尾都会取消它。
+    /// <b>没收到过 1/74 就到的 1/75</b>(无翻牌资格、客户端不发 1/74 的路径)不受影响,照旧立即受理——真服在这条路径上另有 30 秒级的计时器,假服不模拟。
+    /// 假服<b>不</b>回 1/74 的应答、也不推翻牌结束的那三条通知:真服那几帧只读到帧长(1/74 应答整帧 47 字节),内容没有读通,不照形状造。
+    /// </summary>
+    public int CardRevealMs { get; set; } = DefaultCardRevealMs;
+
     /// <summary>环境变量取值是否表示"开"(只认 <c>1</c>)。</summary>
     public static bool IsEnabledByEnvironmentValue(string value)
     {
