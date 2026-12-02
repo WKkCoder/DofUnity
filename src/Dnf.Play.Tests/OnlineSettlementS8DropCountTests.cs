@@ -251,6 +251,27 @@ public sealed class OnlineSettlementS8DropCountTests
         Assert.Equal(new[] { 4, 4 }, withoutResolver.Drops.Select(d => d.Count).ToArray());
     }
 
+    // 保护的行为:最小的正数物品号 1 照样去问查询器(物品号 ≤ 0 才不问,守卫的边界在 0 与 1 之间),两处来源都是。
+    // 期望值手算:查询器只认 1(可叠加),任务清图物品 1 与奖励槽位物品 1 的附加信息各 7 → 数量 7、7,查询器被问两次(各一次,物品号都是 1)。
+    [Fact]
+    public void The_smallest_positive_item_id_is_still_asked_for_both_sources()
+    {
+        var calls = new List<int>();
+        Func<int, bool?> onlyOne = id =>
+        {
+            calls.Add(id);
+            return id == 1 ? true : (bool?)null;
+        };
+
+        OnlineSettlementSummary summary = Build(
+            quest: new[] { Kit.Quest(1, 7) },
+            slots: new[] { Kit.Slot(2, 0, 1, 7) },
+            isStackable: onlyOne);
+
+        Assert.Equal(new[] { 1, 1 }, calls);
+        Assert.Equal(new[] { 7, 7 }, summary.Drops.Select(d => d.Count).ToArray());
+    }
+
     // 保护的行为:每个有物品的掉落恰好问一次,次序与掉落列表一致(任务清图物品在前,奖励槽位物品在后);
     // 没有物品的奖励槽位不问;没有奖励段(Data(null))时一次都不问。期望值手算:[Belt, Gem] + [Stone] → 调用序列 [Belt, Gem, Stone]。
     [Fact]

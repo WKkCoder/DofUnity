@@ -33,7 +33,7 @@ public sealed class OnlineSettlementS8StackableResolverTests
     /// <summary>
     /// 临时目录里的迷你资源包:Script.pvf(合成字符串表 + 令牌脚本)与空的 ImagePacks2。
     /// 装备列表五项:0、Belt、Ring、LostEquipment(无脚本)、PlainEquipment(脚本是纯文本);
-    /// 可叠加物品列表六项:-1、-4(同一脚本)、Gem、Stone、LostStackable(无脚本)、PlainStackable(脚本是纯文本)。
+    /// 可叠加物品列表七项:-1、-4(同一脚本)、1(最小的正数)、Gem、Stone、LostStackable(无脚本)、PlainStackable(脚本是纯文本)。
     /// 能读出来的脚本都只有一个最小的 <c>[grade]</c> 标签。
     /// </summary>
     private sealed class ItemAssets : IDisposable
@@ -67,12 +67,14 @@ public sealed class OnlineSettlementS8StackableResolverTests
             {
                 (IntType, -1), (StrType, Intern("s8/minus.stk")),
                 (IntType, -4), (StrType, Intern("s8/minus.stk")),
+                (IntType, 1), (StrType, Intern("s8/one.stk")),
                 (IntType, Gem), (StrType, Intern("s8/gem.stk")),
                 (IntType, Stone), (StrType, Intern("s8/stone.stk")),
                 (IntType, LostStackable), (StrType, Intern("s8/lost.stk")),
                 (IntType, PlainStackable), (StrType, Intern("s8/plain.stk")),
             });
             AddMinimal("stackable/s8/minus.stk");
+            AddMinimal("stackable/s8/one.stk");
             AddMinimal("stackable/s8/gem.stk");
             AddMinimal("stackable/s8/stone.stk");
             _scripts.Add(("stackable/s8/plain.stk", Encoding.ASCII.GetBytes("plain text, not a token stream")));
@@ -161,6 +163,7 @@ public sealed class OnlineSettlementS8StackableResolverTests
         Assert.True(catalog.Get(Ring)?.IsEquipment);
         Assert.True(catalog.Get(Gem)?.IsStackable);
         Assert.True(catalog.Get(Stone)?.IsStackable);
+        Assert.True(catalog.Get(1)?.IsStackable);
         Assert.Null(catalog.Get(LostEquipment));
         Assert.Null(catalog.Get(PlainEquipment));
         Assert.Null(catalog.Get(LostStackable));
@@ -174,6 +177,7 @@ public sealed class OnlineSettlementS8StackableResolverTests
             Assert.False(resolve(Ring));
             Assert.True(resolve(Gem));
             Assert.True(resolve(Stone));
+            Assert.True(resolve(1));                 // 最小的正数照样去查(守卫的边界在 0 与 1 之间)
             Assert.Null(resolve(LostEquipment));
             Assert.Null(resolve(PlainEquipment));
             Assert.Null(resolve(LostStackable));
@@ -202,9 +206,9 @@ public sealed class OnlineSettlementS8StackableResolverTests
         Assert.Null(resolve(-4));
         Assert.Null(resolve(int.MinValue));
 
-        // 先查一个正数(目录建好、缓存有了内容)之后,0 与负数仍然是 null;最小的正数 1 没列,也是 null(守卫另一侧的边界)
+        // 先查一个正数(目录建好、缓存有了内容)之后,0 与负数仍然是 null;最小的正数 1(列了、可叠加)有答案(守卫另一侧的边界)
         Assert.True(resolve(Gem));
-        Assert.Null(resolve(1));
+        Assert.True(resolve(1));
         Assert.Null(resolve(0));
         Assert.Null(resolve(-1));
         Assert.Null(resolve(-4));
