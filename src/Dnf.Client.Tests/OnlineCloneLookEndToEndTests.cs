@@ -1,3 +1,4 @@
+using System.Text;
 using Dnf.Game;
 using Dnf.Net.Frame;
 using Dnf.Net.Session;
@@ -144,6 +145,151 @@ public sealed class OnlineCloneLookEndToEndTests
             },
             lines);
         Assert.DoesNotContain(fx.CoatA.EquPath.ToLowerInvariant(), items);
+    }
+
+    // ------------------------------------------------------------------ S-9:种子在前、详细视图在后
+
+    /// <summary>角色列表里选中角色的紧凑装备记录(进城前就有,不带清除装扮号)做成的联网主角档案:外观的起点(种子)。</summary>
+    private static OnlineHeroProfile SeedProfile(int job, params OnlineCharacterEquip[] compact)
+    {
+        var entry = new OnlineCharacterEntry(9301, Encoding.UTF8.GetBytes("Hero900"), 0, (byte)job, 0, 20, 0, 0, compact, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        return OnlineHeroProfile.FromEntry(entry, 0);
+    }
+
+    private static OnlineCharacterEquip Compact(GunnerCloneKit.Box box) => new OnlineCharacterEquip((byte)box.Part, (uint)box.Code, 0, 0, 0, 0);
+
+    /// <summary>以紧凑记录起步的联网主角进度(同步包还没到;物品目录是带容器的那份)。</summary>
+    private static HeroProgress SeededProgress(GunnerShapedFixture fx, int job, params OnlineCharacterEquip[] compact)
+    {
+        HeroProgress progress = HeroProgress.CreateOnline(GunnerCloneKit.BuildGameData(fx), null, SeedProfile(job, compact));
+        Assert.NotNull(progress);
+        progress.RestrictCombatWeapon(_ => false);
+        return progress;
+    }
+
+    /// <summary>线上字节 → 已有的联网主角进度(自身视图、增量都走这一条)。</summary>
+    private static void ApplyFrames(GunnerShapedFixture fx, HeroProgress progress, params DecodedFrame[] frames)
+    {
+        ItemSyncSnapshot snapshot = ItemSyncParser.Parse(frames, new Kinds(fx));
+        Assert.Equal(0, snapshot.FramesMalformed);
+        progress.ApplyOnlineItems(OnlineItemSyncAdapter.ToPlayData(snapshot));
+    }
+
+    private static byte[] SelfView(params SynthItemWire.ItemSpec[] details) =>
+        SynthItemWire.SelfViewPacket(1, 0, 0, Array.Empty<byte>(), 0, Array.Empty<byte>(), details);
+
+    /// <summary>
+    /// 进城的头一组日志来自角色列表的紧凑记录(种子阶段,没有清除装扮号):上衣容器写 <c>clear=zero</c>。之后自己的详细装备视图到了、带了一个目录里没有的号,
+    /// 外观与服务端数据的对账一个字都没变(下发 1 件、画上 0 件),而克隆记录变了——宿主判定对象(<see cref="OnlineLookLogPoller"/>,<c>TownDemo.OnlineTown</c> 每帧调的就是它)
+    /// 这时只补写一行 <c>clear=absent</c>,不重复 look 与 lookwhy;之后同一份视图再来、再问都不写。S-9 以前这一行不会写,日志里只剩过期的 <c>zero</c>。
+    /// </summary>
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void When_the_seed_comes_first_and_the_detailed_view_later_the_poller_writes_zero_then_appends_absent(int job)
+    {
+        using GunnerShapedFixture fx = RoomDataFor(job);
+        HeroProgress progress = SeededProgress(fx, job, Compact(GunnerCloneKit.Coat));
+        AvatarSession town = AvatarSession.ForJob(fx.Assets, progress, JobLook.For(job));
+        Assert.True(town.Ready);
+        TownHero hero = fx.CreateHero();
+        var poller = new OnlineLookLogPoller();
+
+        // 种子阶段:同步一次,第一组
+        town.Sync(hero);
+        Assert.Equal(
+            new[]
+            {
+                TownLook + "job=" + job + " weapon=none avatars=1 shown=0 skipped=1",
+                TownWhy + "part=3 reason=novariation varjobs=none",
+                TownClone + "part=3 clear=zero",
+            },
+            poller.Poll(town));
+        Assert.Empty(poller.Poll(town));
+        OnlineLookReport? seedReport = town.LookReport;
+        Assert.Equal(new[] { AvatarCloneState.NotCloned }, progress.OnlineAvatarClones.Select(c => c.State).ToArray());
+
+        // 详细视图到了:同一个上衣容器,带着目录里没有的号
+        byte[] detailed = SelfView(Detail(3, GunnerCloneKit.Coat.Code, GunnerCloneKit.UnknownCode));
+        ApplyFrames(fx, progress, Frame(UserInfoViewParser.PacketId, detailed));
+        town.Sync(hero);
+
+        Assert.Equal(seedReport, town.LookReport);                                          // 对账没变
+        Assert.Equal(new[] { AvatarCloneState.Absent }, progress.OnlineAvatarClones.Select(c => c.State).ToArray());
+        Assert.Equal(new[] { TownClone + "part=3 clear=absent" }, poller.Poll(town));      // 只补写这一行
+        Assert.Empty(poller.Poll(town));
+
+        // 同一份详细视图再来一遍:什么也不变,什么也不写
+        ApplyFrames(fx, progress, Frame(UserInfoViewParser.PacketId, detailed));
+        town.Sync(hero);
+        Assert.Empty(poller.Poll(town));
+    }
+
+    /// <summary>补写的是整张当前表:两个容器里只有一个的记录变了,没变的那个(没有号,<c>zero</c>)也跟着再写一遍,每个部位一行。</summary>
+    [Fact]
+    public void The_appended_lines_are_the_whole_current_table_including_the_part_that_did_not_change()
+    {
+        const int job = JobCombatProfile.GunnerJob;
+        using GunnerShapedFixture fx = RoomDataFor(job);
+        HeroProgress progress = SeededProgress(fx, job, Compact(GunnerCloneKit.Cap), Compact(GunnerCloneKit.Coat));
+        AvatarSession town = AvatarSession.ForJob(fx.Assets, progress, JobLook.For(job));
+        TownHero hero = fx.CreateHero();
+        var poller = new OnlineLookLogPoller();
+
+        town.Sync(hero);
+        Assert.Equal(
+            new[]
+            {
+                TownLook + "job=" + job + " weapon=none avatars=2 shown=0 skipped=2",
+                TownWhy + "part=0 reason=novariation varjobs=none",
+                TownWhy + "part=3 reason=novariation varjobs=none",
+                TownClone + "part=0 clear=zero",
+                TownClone + "part=3 clear=zero",
+            },
+            poller.Poll(town));
+
+        ApplyFrames(fx, progress, Frame(UserInfoViewParser.PacketId, SelfView(
+            Detail(0, GunnerCloneKit.Cap.Code, 0),                                          // 帽子容器:详细视图里仍然没有号
+            Detail(3, GunnerCloneKit.Coat.Code, GunnerCloneKit.UnknownCode))));             // 上衣容器:号有了,目录里没有
+        town.Sync(hero);
+
+        Assert.Equal(
+            new[]
+            {
+                TownClone + "part=0 clear=zero",
+                TownClone + "part=3 clear=absent",
+            },
+            poller.Poll(town));
+        Assert.Empty(poller.Poll(town));
+    }
+
+    /// <summary>详细视图里的号指向一件画得出来的上衣:主角穿上它,对账变了(画上 1 件),所以写整组(look、没有 lookwhy、lookclone <c>used</c>),而且之后不再补写。</summary>
+    [Fact]
+    public void When_the_detailed_view_points_the_container_at_a_drawable_item_the_report_changes_and_the_whole_group_is_written_once()
+    {
+        const int job = JobCombatProfile.GunnerJob;
+        using GunnerShapedFixture fx = RoomDataFor(job);
+        HeroProgress progress = SeededProgress(fx, job, Compact(GunnerCloneKit.Coat));
+        AvatarSession town = AvatarSession.ForJob(fx.Assets, progress, JobLook.For(job));
+        TownHero hero = fx.CreateHero();
+        var poller = new OnlineLookLogPoller();
+        town.Sync(hero);
+        Assert.Equal(3, poller.Poll(town).Count);                                           // 种子阶段的第一组
+
+        ApplyFrames(fx, progress, Frame(UserInfoViewParser.PacketId, SelfView(Detail(3, GunnerCloneKit.Coat.Code, fx.CoatA.Code))));
+        town.Sync(hero);
+
+        IReadOnlyList<string> lines = poller.Poll(town);
+        Assert.Equal(
+            new[]
+            {
+                TownLook + "job=" + job + " weapon=none avatars=1 shown=1 skipped=0",
+                TownClone + "part=3 clear=used",
+            },
+            lines);
+        Assert.Equal(OnlineTownLog.LookLines(town.LookReport.Value, town.LookWhy, town.LookClone), lines);   // 与宿主原来直接写的三参数老写法逐字节相同
+        Assert.Empty(poller.Poll(town));
+        Assert.Contains(fx.CoatA.EquPath.ToLowerInvariant(), hero.Outfit.Items.Select(i => i.EquPath.ToLowerInvariant()).ToArray());
     }
 
     [Fact]
