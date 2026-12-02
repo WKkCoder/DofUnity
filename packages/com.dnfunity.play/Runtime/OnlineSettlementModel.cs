@@ -836,6 +836,42 @@ namespace Dnf.Play
         }
 
         /// <summary>
+        /// 构造带按编号缓存的“物品编号 → 是否可叠加”查询器(S-8):<c>true</c> = 可叠加物品(<see cref="ItemInfo.IsStackable"/>),<c>false</c> = 装备等不可叠加物品,
+        /// <c>null</c> = 未知(物品号 ≤ 0、不在物品表里、脚本读不出来);没有资源包时返回 null。
+        /// 结算掉落行的数量只对可叠加物品取服务端的“附加信息”(见 <see cref="OnlineSettlementSummaryBuilder.Build"/>)。
+        /// 物品目录(<see cref="ItemCatalog"/>)与 <see cref="CreateItemNameResolver"/> 各自懒建、互不共用:共用就要改既有查询器(它的缓存与目录有测试用反射钉着),
+        /// 代价只是有掉落的结算里目录多读一次列表(第一次查正数物品号时才建,没有掉落时零成本)。
+        /// </summary>
+        public static Func<int, bool?> CreateItemStackableResolver(DnfAssets assets)
+        {
+            if (assets == null)
+            {
+                return null;
+            }
+            ItemCatalog catalog = null;
+            var cache = new Dictionary<int, bool?>();
+            return itemId =>
+            {
+                if (itemId <= 0)
+                {
+                    return null;
+                }
+                if (cache.TryGetValue(itemId, out bool? cached))
+                {
+                    return cached;
+                }
+                if (catalog == null)
+                {
+                    catalog = new ItemCatalog(new GameData(new PvfScriptSource(assets.Pvf)));
+                }
+                ItemInfo info = catalog.Get(itemId);
+                bool? stackable = info != null ? (bool?)info.IsStackable : null;
+                cache[itemId] = stackable;
+                return stackable;
+            };
+        }
+
+        /// <summary>
         /// 按服务端有把握的已知经验增量(<see cref="OnlineSettlementSummary.ConfidentExpGrant"/> = BaseExp + RankBonusExp)刷新内存中的联网主角进度;
         /// 不写离线存档、不同步物品或金币、不把 16 项经验块全部相加。每次结算至多调用一次。
         /// </summary>
