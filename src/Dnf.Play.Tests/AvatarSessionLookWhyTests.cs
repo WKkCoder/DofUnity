@@ -365,7 +365,7 @@ public class AvatarSessionLookWhyTests
     }
 
     [Fact]
-    public void TheNonJobSessionRecordsAvatarReasonsToo_ButNeverAWeaponRecordBecauseItNeverSkipsTheWeapon()
+    public void TheNonJobSessionRecordsAvatarReasonsToo_ButNeverAWeaponRecord()
     {
         using var world = new LookWorld();
         HeroProgress progress = world.NewOnlineHero(0);
@@ -379,7 +379,7 @@ public class AvatarSessionLookWhyTests
             new[] { world.Slot(WardrobeFixture.CoatNoImage), world.Slot(WardrobeFixture.Hat) }));
         session.Sync(hero);
 
-        // 鬼剑士老路:时装走同一套对账,记录原因;武器按老办法"读得出脚本就换上",不跳过,所以没有武器项
+        // 鬼剑士老路:时装走同一套对账,记录原因;武器按老办法"读得出脚本就换上、读不出就保持原样"(AlignWeapon),不记原因,所以表里没有武器项
         Assert.Equal(new[] { new AvatarSkip(3, AvatarSkipReason.MissingImage, 1, 1) }, session.LookWhy);
         Assert.Equal(1, session.LookReport.Value.AvatarsSkipped);
     }
