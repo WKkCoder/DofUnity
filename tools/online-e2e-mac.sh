@@ -1382,6 +1382,26 @@ PY
     append "DNF_FRAME dir=in cls=0 id=1 len=15 env=ok t=1"
   st_bad "P24 对照：DNF_FRAMEX 开头（前缀后没有空格）的行不算 DNF_FRAME 行，带异常字样照样判失败" "日志包含未处理异常或失败标记" 60000 1 1 \
     append "DNF_FRAMEX dir=in cls=0 id=1 len=15 env=ok t=1 Foo.BarException: x"
+  # ---- S-6：结算校准行（DNF_ONLINE stage=settle calib reveal … / calib eplp …，控制器打开 CalibrationLog 时写）----
+  # 它们没有 event= 字段，只带数字与固定词：既不是失败（失败只认 " event=fail" 与 " result=fail "）、也不是阶段日志（阶段首次出现只认 "stage=<名> event=<名>"）、
+  # 也不是重试证据（只认 "stage=settle event=retry status=reenter cycle=" 开头的行）。校验器对它们既不挑剔，也不被它们蒙混过关。
+  st_ok "P25 校准行（calib reveal 与 calib eplp）夹在结算段里放行：既不是失败也不是阶段日志" "DNF_E2E_CHECK ok stages=9 retries=1 elapsedMs=8420" 60000 1 1 \
+    after "step=score_scroll status=ok" "DNF_ONLINE stage=settle calib reveal wait_ms=5000 noti14=2 noti260=1 first_push_ms=3950" \
+    after "choice=ReturnToTown source=player" "DNF_ONLINE stage=settle calib eplp reply=ok since_menu_ms=118 since_send_ms=50"
+  st_ok "P26 校准行的另几种形状（全零与 first_push_ms=none、reply=rejected、reply=timeout）同样放行" "DNF_E2E_CHECK ok stages=9 retries=1 elapsedMs=8420" 60000 1 1 \
+    after "step=score_scroll status=ok" "DNF_ONLINE stage=settle calib reveal wait_ms=0 noti14=0 noti260=0 first_push_ms=none" \
+    after "choice=Retry source=player" "DNF_ONLINE stage=settle calib eplp reply=rejected since_menu_ms=100 since_send_ms=32" \
+    after "choice=ReturnToTown source=player" "DNF_ONLINE stage=settle calib eplp reply=timeout since_menu_ms=368 since_send_ms=300"
+  st_bad "P27 对照：校准行不是阶段日志——去掉真正的 settle 事件行、只剩校准行，照样判缺 settle 阶段" "缺少必需阶段: settle" 60000 0 1 \
+    after "step=score_scroll status=ok" "DNF_ONLINE stage=settle calib reveal wait_ms=5000 noti14=2 noti260=1 first_push_ms=3950" \
+    after "choice=ReturnToTown source=player" "DNF_ONLINE stage=settle calib eplp reply=ok since_menu_ms=118 since_send_ms=50" \
+    drop "stage=settle event="
+  st_bad "P28 对照：校准行不是重试证据——去掉真正的重试行、只剩校准行，期望 1 次重试照样判不足" "重试循环次数不足: 期望至少 1, 实际 0" 60000 1 1 \
+    after "step=score_scroll status=ok" "DNF_ONLINE stage=settle calib reveal wait_ms=5000 noti14=2 noti260=1 first_push_ms=3950" \
+    drop "event=retry"
+  st_bad "P29 对照：真正的失败行照样判失败（与 calib eplp reply=timeout 并排也不被冲淡）" "日志出现失败事件 (1 条): DNF_ONLINE stage=settle event=fail reason=eplp_timeout step=ReturnToTown" 60000 1 1 \
+    after "choice=ReturnToTown source=player" "DNF_ONLINE stage=settle event=fail reason=eplp_timeout step=ReturnToTown" \
+    after "event=fail reason=eplp_timeout" "DNF_ONLINE stage=settle calib eplp reply=timeout since_menu_ms=368 since_send_ms=300"
 
   # ---- 负对照：异常与失败标记（原因行恒为同一句）----
   local m_exc="日志包含未处理异常或失败标记"
