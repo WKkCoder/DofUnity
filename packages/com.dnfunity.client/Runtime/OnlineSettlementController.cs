@@ -96,6 +96,15 @@ namespace Dnf.Client
         public WorldTexts Texts { get; set; }
         public TownAtlas Atlas { get; set; }
         public Func<int, string> ItemNameResolver { get; set; }
+
+        /// <summary>
+        /// 掉落物品"是否可叠加"的查询器(S-8;物品号 → true 可叠加 / false 不可叠加 / null 查不到)。结算页掉落行的数量据此决定:
+        /// 服务端给的是"附加信息",只有可叠加物品它才是数量,装备等不可叠加物品的数量恒为 1(R-14 真服:装备的附加信息是个大整数,不是数量)。
+        /// 没给就用 <see cref="Assets"/> 造一个(<see cref="OnlineSettlementHeroHelpers.CreateItemStackableResolver"/>,与默认的物品名查询器同一条思路);
+        /// 连资源也没有就没有查询器,保持"附加信息大于 0 就当数量"的旧行为(测试里的简化宿主)。
+        /// </summary>
+        public Func<int, bool?> ItemStackableResolver { get; set; }
+
         public Func<HeroProgress> GetProgress { get; set; }
         public Func<ushort?> GetSelfUniqueId { get; set; }
         public Func<int?> GetPartySlot { get; set; }
@@ -152,6 +161,7 @@ namespace Dnf.Client
         private readonly GameFlow _flow;
         private readonly OnlineSettlementOptions _options;
         private readonly Func<int, string> _itemNameResolver;
+        private readonly Func<int, bool?> _itemStackableResolver;
         private readonly OverlayArt _art;
         private readonly ConcurrentQueue<InboundFrame> _inbound = new ConcurrentQueue<InboundFrame>();
 
@@ -228,6 +238,8 @@ namespace Dnf.Client
             _art = _options.Art ?? new OverlayArt();
             _itemNameResolver = _options.ItemNameResolver
                 ?? OnlineSettlementHeroHelpers.CreateItemNameResolver(_options.Assets, _options.Texts ?? WorldTexts.Shared);
+            _itemStackableResolver = _options.ItemStackableResolver
+                ?? OnlineSettlementHeroHelpers.CreateItemStackableResolver(_options.Assets);
             if (_flow.Stage == GameStage.Town && _flow.Place.HasValue)
             {
                 _preDungeonPlace = _flow.Place.Value;
@@ -433,7 +445,7 @@ namespace Dnf.Client
                     PartySlot = _options.GetPartySlot?.Invoke(),
                 };
 
-                _summary = OnlineSettlementSummaryBuilder.Build(ready.Data, localCtx, _itemNameResolver);
+                _summary = OnlineSettlementSummaryBuilder.Build(ready.Data, localCtx, _itemNameResolver, _itemStackableResolver);
                 WriteLog(OnlineSettlementLog.Show(
                     _summary.IsTimedOut,
                     _summary.ResultParseState,
