@@ -441,6 +441,67 @@ namespace Dnf.Play
             return "DNF_ONLINE stage=town event=look " + report.ToString();
         }
 
+        /// <summary>
+        /// 外观对账里一件没画出来的服务端时装或武器"为什么"的日志行(S-4):<c>DNF_ONLINE stage=town event=lookwhy part=&lt;0..9|weapon&gt; reason=&lt;词&gt;</c>,
+        /// 再按原因追加字段(见 <see cref="AvatarSkip.ToString"/>:<c>image</c>、<c>nolayers</c> 追加图层数与缺图数,<c>part</c> 追加脚本的实际部位,<c>novariation</c> 追加有变体的职业号)。
+        /// 只有枚举词与整数,不含物品编号、路径、层名、名字;不含 <c> event=fail</c>、<c> result=fail </c>、<c>Exception:</c>、<c>Exception at</c>(联网验收脚本的日志校验把它们当失败)。
+        /// </summary>
+        public static string LookWhy(AvatarSkip skip)
+        {
+            return LookWhyLine("town", skip);
+        }
+
+        /// <summary>
+        /// 一次对账里每件没画出来的服务端时装与武器各一行(<see cref="LookWhy(AvatarSkip)"/>),顺序照给的(会话给的是部位号升序、武器最后,至多 11 行);
+        /// 原因是 <see cref="AvatarSkipReason.None"/>(没跳过)的不写;没有跳过就是空表(一行都不写)。宿主在写完 <see cref="Look"/> 之后逐行写,触发条件与 <see cref="Look"/> 相同。
+        /// </summary>
+        public static IReadOnlyList<string> LookWhyLines(IEnumerable<AvatarSkip> why)
+        {
+            return LookWhyLines("town", why);
+        }
+
+        /// <summary>
+        /// 副本一侧的同一种日志行(S-4):<c>DNF_ONLINE stage=dungeon event=lookwhy part=… reason=…</c>,成组写法与取舍规则同 <see cref="LookWhyLines(IEnumerable{AvatarSkip})"/>
+        /// (没跳过的不写、给 null 是空表),只是行首是 <c>stage=dungeon</c>;宿主在写完 <c>event=joblook</c> 之后逐行写。
+        /// </summary>
+        public static IReadOnlyList<string> DungeonLookWhyLines(IEnumerable<AvatarSkip> why)
+        {
+            return LookWhyLines("dungeon", why);
+        }
+
+        /// <summary>
+        /// 外观对账变了之后要写的全部日志行:先是 <see cref="Look"/> 那一行(与以前逐字相同),再是 <see cref="LookWhyLines(IEnumerable{AvatarSkip})"/> 的每一行;
+        /// 没有跳过就只有 <see cref="Look"/> 一行。宿主(城镇的 <c>LogOnlineLookIfChanged</c>)逐行写。
+        /// </summary>
+        public static IReadOnlyList<string> LookLines(OnlineLookReport report, IEnumerable<AvatarSkip> why)
+        {
+            var lines = new List<string> { Look(report) };
+            lines.AddRange(LookWhyLines("town", why));
+            return lines;
+        }
+
+        private static string LookWhyLine(string stage, AvatarSkip skip)
+        {
+            return "DNF_ONLINE stage=" + stage + " event=lookwhy " + skip.ToString();
+        }
+
+        private static IReadOnlyList<string> LookWhyLines(string stage, IEnumerable<AvatarSkip> why)
+        {
+            var lines = new List<string>();
+            if (why == null)
+            {
+                return lines;
+            }
+            foreach (AvatarSkip skip in why)
+            {
+                if (skip.Reason != AvatarSkipReason.None)
+                {
+                    lines.Add(LookWhyLine(stage, skip));
+                }
+            }
+            return lines;
+        }
+
         /// <summary>主角没能按服务端职业显示外观(退回鬼剑士外观)的日志行:<paramref name="reason"/> 是 unsupported_job、base_unavailable 一类的枚举词。</summary>
         public static string LookUnavailable(int job, string reason)
         {

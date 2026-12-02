@@ -54,6 +54,8 @@ namespace Dnf.Play
         private int _avatarSeen;                                                                 // 已对账的 Progress.OnlineAvatarVersion
         private readonly int[] _onlineAvatarCode = new int[AvatarWardrobe.PartCount];            // 服务端时装:每个部位已处理到哪件(物品编号,0 是没有;画不出来的也记着,不重复读)
         private readonly AvatarItem[] _onlineAvatarShown = new AvatarItem[AvatarWardrobe.PartCount]; // 服务端时装:每个部位真穿在衣柜上的那件(没穿是 null)
+        private readonly AvatarSkip[] _onlineAvatarWhy = new AvatarSkip[AvatarWardrobe.PartCount];   // 服务端时装:每个部位没穿上的原因(S-4 诊断;穿上了或清单里没有该部位是 default,原因为 None)
+        private AvatarSkip _weaponWhy;                                                               // 按职业模式:服务端武器没穿上的原因(同上;只有 AlignJobWeapon 记,鬼剑士老路不记)
         private OnlineLookReport? _lookReport;
         private IAvatarLookRule _rule;                                                           // 按职业模式在城镇那一关之外多问的一关(G-1b,副本用);城镇的会话是 null,什么也不多问
 
@@ -136,6 +138,33 @@ namespace Dnf.Play
         /// 联网主角最近一次 <see cref="Sync"/> 之后外观与服务端数据的对账(武器去向、时装件数与跳过数,只有计数);离线主角与还没 Sync 过时为 null。
         /// </summary>
         public OnlineLookReport? LookReport => _lookReport;
+
+        /// <summary>
+        /// 服务端武器与时装"为什么没穿上"的诊断(S-4,只读,每次调用现算一份新表):每个没穿上的部位一项(<see cref="AvatarSkip"/>),按部位号升序、武器(部位 10)排在最后,
+        /// 只含原因不是 <see cref="AvatarSkipReason.None"/> 的。穿上了、清单里没有该部位的不在表里;没同步过、离线主角、不是按职业显示的会话(鬼剑士老路)恒为空表
+        /// (武器那一项只有按职业模式的 <c>AlignJobWeapon</c> 记)。时装的原因是读取层(<see cref="OnlineLook.DiagnoseAvatar"/>)之外再加两关:
+        /// 副本规则不让穿(<see cref="AvatarSkipReason.RuleRejected"/>)与衣柜拒绝(<see cref="AvatarSkipReason.WearRefused"/>)。
+        /// 与 <see cref="LookReport"/> 同步更新、同一个判定,不参与"画不画得出来"。
+        /// </summary>
+        public IReadOnlyList<AvatarSkip> LookWhy
+        {
+            get
+            {
+                var why = new List<AvatarSkip>();
+                foreach (AvatarSkip skip in _onlineAvatarWhy)
+                {
+                    if (skip.Reason != AvatarSkipReason.None)
+                    {
+                        why.Add(skip);
+                    }
+                }
+                if (_weaponWhy.Reason != AvatarSkipReason.None)
+                {
+                    why.Add(_weaponWhy);
+                }
+                return why;
+            }
+        }
 
         /// <summary>这个会话是不是按服务端职业显示外观(<see cref="ForJob"/> 造的)。</summary>
         public bool IsJobLook => _look != null;
@@ -339,6 +368,7 @@ namespace Dnf.Play
             if (want == null)
             {
                 _rejectedWeapon = null;
+                _weaponWhy = default;
                 if (have != null)
                 {
                     _wardrobe.SetWeapon(null);
@@ -347,20 +377,32 @@ namespace Dnf.Play
             }
             if (HeroLook.SameEquipPath(want, have) || HeroLook.SameEquipPath(want, _rejectedWeapon))
             {
-                return;
+                return;                                                                       // 已经是这把,或这把刚判过画不出来:什么也不动,诊断记录原样保留
             }
-            if (OnlineLook.TryReadWeapon(_assets, _wardrobe.Base.Class, want, out AvatarItem weapon) && (_rule == null || _rule.AllowsWeapon(weapon)))
+            AvatarSkip why;
+            if (OnlineLook.TryReadWeapon(_assets, _wardrobe.Base.Class, want, out AvatarItem weapon))
             {
-                _rejectedWeapon = null;
-                _wardrobe.SetWeapon(weapon);
+                if (_rule != null && !_rule.AllowsWeapon(weapon))
+                {
+                    why = new AvatarSkip(AvatarSkip.WeaponPart, AvatarSkipReason.RuleRejected, weapon.Layers.Count);
+                }
+                else
+                {
+                    _rejectedWeapon = null;
+                    _weaponWhy = default;
+                    _wardrobe.SetWeapon(weapon);
+                    return;
+                }
             }
             else
             {
-                _rejectedWeapon = want;
-                if (have != null)
-                {
-                    _wardrobe.SetWeapon(null);
-                }
+                why = OnlineLook.DiagnoseWeapon(_assets, _wardrobe.Base.Class, want);
+            }
+            _rejectedWeapon = want;
+            _weaponWhy = why;
+            if (have != null)
+            {
+                _wardrobe.SetWeapon(null);
             }
         }
 
@@ -391,6 +433,7 @@ namespace Dnf.Play
                 if (info == null)
                 {
                     _onlineAvatarCode[part] = 0;
+                    _onlineAvatarWhy[part] = default;
                     if (_onlineAvatarShown[part] != null)
                     {
                         _wardrobe.TakeOff(part);
@@ -400,14 +443,34 @@ namespace Dnf.Play
                 }
                 if (_onlineAvatarCode[part] == info.Code)
                 {
-                    continue;
+                    continue;                                                                 // 这个部位的物品没变:不重判,诊断记录原样保留
                 }
                 _onlineAvatarCode[part] = info.Code;
-                if (OnlineLook.TryReadAvatar(_assets, _wardrobe, info.Path, part, out AvatarItem item) && (_rule == null || _rule.AllowsAvatar(item, part)) && _wardrobe.Wear(item))
+                // 判定的先后与以前相同:读得出且衣柜穿得出 → 规则(只有副本有)→ 衣柜穿上;哪一关没过就记哪一关
+                AvatarSkip why;
+                if (OnlineLook.TryReadAvatar(_assets, _wardrobe, info.Path, part, out AvatarItem item))
                 {
-                    _onlineAvatarShown[part] = item;
+                    if (_rule != null && !_rule.AllowsAvatar(item, part))
+                    {
+                        why = new AvatarSkip(part, AvatarSkipReason.RuleRejected, item.Layers.Count);
+                    }
+                    else if (_wardrobe.Wear(item))
+                    {
+                        _onlineAvatarShown[part] = item;
+                        _onlineAvatarWhy[part] = default;
+                        continue;
+                    }
+                    else
+                    {
+                        why = new AvatarSkip(part, AvatarSkipReason.WearRefused, item.Layers.Count);
+                    }
                 }
-                else if (_onlineAvatarShown[part] != null)
+                else
+                {
+                    why = OnlineLook.DiagnoseAvatar(_assets, _wardrobe, info.Path, part);
+                }
+                _onlineAvatarWhy[part] = why;
+                if (_onlineAvatarShown[part] != null)
                 {
                     _wardrobe.TakeOff(part);
                     _onlineAvatarShown[part] = null;

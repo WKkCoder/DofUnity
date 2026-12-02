@@ -182,6 +182,8 @@ namespace Dnf.Client
             }
             // 联网枪手进副本换装的对账结果(G-1b):每次建房(一局)至多一行、只写起始房间,多房间后面各间不再写;没有职业外观链(没开关、鬼剑士、离线)时没有这一行
             SafeLog(roomLog, run.Room?.JobLookLogLine);
+            // S-4:紧接着,对账里每件没画出来的时装、武器各写一行原因(event=lookwhy,只有部位与原因的枚举词与整数);没有跳过、外观链已失败、没有外观链时一行都不写
+            SafeLogLines(roomLog, run.Room?.JobLookWhyLogLines);
             return OnlineDungeonRoomBuildResult.Success(room, run);
         }
 
@@ -344,6 +346,18 @@ namespace Dnf.Client
             }
             catch (Exception)
             {
+            }
+        }
+
+        private static void SafeLogLines(Action<string> log, IReadOnlyList<string> lines)
+        {
+            if (lines == null)
+            {
+                return;
+            }
+            foreach (string line in lines)
+            {
+                SafeLog(log, line);
             }
         }
     }

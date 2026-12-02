@@ -197,7 +197,10 @@ namespace Dnf.Client
             LogOnlineLookIfChanged();
         }
 
-        /// <summary>外观与服务端数据的对账(武器去向、时装件数与跳过数,只有计数)变了就写一行 <c>DNF_ONLINE stage=town event=look</c>;第一次造出城镇主角之后也会写一次。</summary>
+        /// <summary>
+        /// 外观与服务端数据的对账(武器去向、时装件数与跳过数,只有计数)变了就写一行 <c>DNF_ONLINE stage=town event=look</c>;第一次造出城镇主角之后也会写一次。
+        /// 紧接着,没画出来的每件时装、武器各写一行 <c>event=lookwhy</c>(部位与原因,只有枚举与整数,<see cref="OnlineTownLog.LookLines"/>);没有跳过就只有 <c>event=look</c> 那一行。
+        /// </summary>
         private void LogOnlineLookIfChanged()
         {
             OnlineLookReport? report = _avatars?.LookReport;
@@ -206,7 +209,10 @@ namespace Dnf.Client
                 return;
             }
             _onlineLookLogged = report;
-            Debug.Log(OnlineTownLog.Look(report.Value));
+            foreach (string line in OnlineTownLog.LookLines(report.Value, _avatars.LookWhy))
+            {
+                Debug.Log(line);
+            }
         }
 
         private void RecordOnlineSafePosition()
