@@ -535,6 +535,36 @@ public sealed class OnlineAutoDriverSelectDwellTests
         Assert.Equal(new[] { Begin3, End }, rig.Logs);
     }
 
+    [Fact]
+    public void A_page_rebuild_in_the_middle_of_the_dwell_resets_the_cursor_model_but_not_the_clock()
+    {
+        // 停留中玩家删掉了第 0 个角色:外壳用刷新后的名册重建选角页(阶段序号变了),驱动器把它的光标模型归零(目标槽 0 仍然存在,光标本来就在 0)。
+        // 计时起点只记第一次到位的时刻:重建不重置它,到点照按,begin 不重写。
+        var rig = Rig.Managed(Dwell(3), "HeroA", "HeroB");
+        rig.ReachCharacterSelect();
+        Assert.False(rig.PressedAt(T0));
+        Assert.Equal(new[] { Begin3 }, rig.Logs);
+        int serialBefore = rig.Shell.StageSerial;
+
+        rig.OpenDeleteConfirmation("HeroA", T0 + 100);
+        rig.SubmitDelete(T0 + 200);
+        rig.Shell.Poll(T0 + 216);                                 // 假后端立刻成功:外壳收下刷新后的名册、重建选角页
+        Assert.NotEqual(serialBefore, rig.Shell.StageSerial);
+        Assert.Single(rig.Shell.Characters.Entries);
+        Assert.False(rig.Shell.Busy);
+        Assert.False(rig.Shell.HasCharacterModalOpen);
+
+        Assert.False(rig.PressedAt(T0 + 1000));
+        Assert.False(rig.PressedAt(T0 + 2999));
+        Assert.Equal(new[] { Begin3 }, rig.Logs);                 // 重建之后没有第二个 begin
+        Assert.True(rig.PressedAt(T0 + 3000));
+
+        Assert.Equal(new[] { Begin3, End }, rig.Logs);
+        Assert.Equal(new long[] { T0, T0 + 3000 }, rig.LogTimes);
+        Assert.Equal(0, rig.Backend.LastSlot);
+        Assert.Equal(1, rig.Backend.SelectCalls);
+    }
+
     // ------------------------------------------------------------------ 只按一次
 
     [Fact]
