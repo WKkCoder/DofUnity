@@ -944,6 +944,99 @@ PY
   st_check_file "[收尾 $name] stderr" "$err" "$want_err"
 }
 
+# ---- 整条 --live 主流程的集成对照（"深沙箱"；接力追加，只追加、不动上面各个函数的既有行为）----
+# st_make_box 的假步骤只把主流程验到 env.sh 那一步（它以 97 退出）；组装播放器参数、起播放器、收尾这几步，此前只有各自的单函数对照
+# （st_build_case / st_finish_case / st_frame_arg_case），"选项解析 → 落定 → 组装 → 帧日志 → 起播放器 → 收尾"连成一条线的组合没人验过。
+# 深沙箱让 --live 的主流程在临时目录里一路跑到底，外部依赖全换成合成物：空的 env.sh（被 source，什么也不做）、空的 Script.pvf、
+# 空的 local.env 与 local.secrets.env（脚本只验这几个文件在不在，不读内容）、DNF_SKIP_BUILD=1 加沙箱里的假播放器——
+# 一个 shell 脚本：把收到的参数一行一个记下来，把合成日志拷到 -logFile 指的文件，按预设的码退出。
+# 环境用 env -i 清空，HOME、DNF_DIR 与凭据根都在临时目录里：不联网、不起任何真实的播放器或服务、不读本地配置与游戏数据。
+# 只走 --live 路径（--dry 要起假服务端进程，自测不碰）。
+st_make_deep() {
+  _ST_DEEP="$_SELFTEST_TMP/deep"
+  local app="$_ST_DEEP/unity/DnfUnity/Builds/macos/DnfTownDemo.app/Contents/MacOS"
+  mkdir -p "$_ST_DEEP/tools" "$_ST_DEEP/trip" "$_ST_DEEP/dnfdir" "$app"
+  cp "$SELF_PATH" "$_ST_DEEP/tools/online-e2e-mac.sh"
+  : >"$_ST_DEEP/tools/env.sh"
+  : >"$_ST_DEEP/dnfdir/Script.pvf"
+  : >"$_ST_DEEP/local.env"
+  : >"$_ST_DEEP/local.secrets.env"
+  printf '%s\n' "prereg-synthetic" >"$_ST_DEEP/prereg.txt"
+  _ST_DEEP_PATH="$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin"
+  cat >"$app/fakeplayer" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" >"$ST_TRIP/player.args"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-logFile" ]; then
+    cp "$ST_TRIP/player.log" "$arg"
+  fi
+  prev="$arg"
+done
+exit "$(cat "$ST_TRIP/player.rc")"
+EOF
+  chmod +x "$app/fakeplayer"
+}
+
+# 在深沙箱里跑一次主流程：st_deep_run <播放器退出码> <合成日志> <脚本参数…>；
+# 结果落在 $_ST_RC / $_ST_OUT / $_ST_ERR，假播放器收到的参数在 $_ST_DEEP/trip/player.args（一行一个）
+st_deep_run() {
+  local player_rc="$1" player_log="$2"
+  shift 2
+  _ST_OUT="$_SELFTEST_TMP/deep.out"
+  _ST_ERR="$_SELFTEST_TMP/deep.err"
+  _ST_RC=0
+  rm -f "$_ST_DEEP/trip/"* "$_ST_DEEP/re/"*
+  printf '%s\n' "$player_rc" >"$_ST_DEEP/trip/player.rc"
+  cp "$player_log" "$_ST_DEEP/trip/player.log"
+  env -i PATH="$_ST_DEEP_PATH" HOME="$_SELFTEST_TMP/home" DNF_DIR="$_ST_DEEP/dnfdir" DNF_SKIP_BUILD=1 ST_TRIP="$_ST_DEEP/trip" \
+    "$BASH" "$_ST_DEEP/tools/online-e2e-mac.sh" "$@" >"$_ST_OUT" 2>"$_ST_ERR" || _ST_RC=$?
+}
+
+# 深沙箱用例：
+#   st_deep_case <名称> <播放器退出码> <合成日志> <期望脚本退出码> <期望 stdout 末尾追加的整行，无为空串> <期望 stderr 整行，无为空串（@LOG@ 代表日志路径）>
+#                <期望播放器收到的参数，空格连成一行（@BOX@ 代表沙箱根）> <脚本参数…>
+# 期望的 stdout 恒为：构建跳过的一行 + 头一行（模式、播放器退出码、墙钟——墙钟是真实耗时，比较前把数字抹成 N）
+# + 合成日志里以 DNF_ONLINE 或 DNF_ONLINE_AUTO 开头的行（由 python 另行取出，不借被测函数里的 grep）+ 末尾追加的整行
+st_deep_case() {
+  local name="$1" player_rc="$2" player_log="$3" want_rc="$4" want_tail="$5" want_err="$6" want_args="$7" body="" want_out="" got_args="" arg_line=""
+  shift 7
+  st_deep_run "$player_rc" "$player_log" "$@"
+  _ST_GUARD_CASES=$((_ST_GUARD_CASES + 1))
+  echo "[selftest] 集成 $name"
+  if [ "$_ST_RC" -ne "$want_rc" ]; then
+    st_fail "[集成 $name] 退出码应为 ${want_rc}，实际 ${_ST_RC}" "stdout: [$(cat "$_ST_OUT")]" "stderr: [$(cat "$_ST_ERR")]"
+  fi
+  body="$(python3 - "$player_log" <<'PY'
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    for line in handle:
+        if line.startswith(("DNF_ONLINE ", "DNF_ONLINE_AUTO ")):
+            print(line.rstrip("\r\n"))
+PY
+)"
+  want_out="DNF_SKIP_BUILD=1: 复用已构建的 macos-dev 播放器"$'\n'"online-e2e (live) 播放器退出码=${player_rc} 墙钟=Nms"
+  if [ -n "$body" ]; then
+    want_out="${want_out}"$'\n'"${body}"
+  fi
+  if [ -n "$want_tail" ]; then
+    want_out="${want_out}"$'\n'"${want_tail}"
+  fi
+  sed -E 's/墙钟=[0-9]+ms/墙钟=Nms/' "$_ST_OUT" >"$_SELFTEST_TMP/deep.out.masked"
+  st_check_file "[集成 $name] stdout" "$_SELFTEST_TMP/deep.out.masked" "$want_out"
+  want_err="${want_err//@LOG@/$_ST_DEEP/re/unity-online-e2e-live-macos.log}"
+  st_check_file "[集成 $name] stderr" "$_ST_ERR" "$want_err"
+  [ -f "$_ST_DEEP/trip/player.args" ] || st_fail "[集成 $name] 假播放器没有被启动（主流程没走到起播放器那一步）"
+  while IFS= read -r arg_line; do
+    got_args="${got_args:+$got_args }$arg_line"
+  done <"$_ST_DEEP/trip/player.args"
+  want_args="${want_args//@BOX@/$_ST_DEEP}"
+  if [ "$got_args" != "$want_args" ]; then
+    st_fail "[集成 $name] 主流程传给播放器的参数与期望不一致" "期望: [$want_args]" "实际: [$got_args]"
+  fi
+}
+
 # ---- 失败路径负对照 ----
 # 为什么要有它：--selftest 打印"通过"，不等于它在失败时真的会失败。上一轮发现过一个真缺口：macOS 自带的 bash 3.2 在 UTF-8
 # 语言环境下，会把紧跟在 "$变量名" 后面的全角标点当成变量名的一部分，set -u 之下报 unbound variable，脚本悄悄退出且退出码为 0——
@@ -2069,6 +2162,83 @@ EOF
     "$pb_fixed -dnfonlineauto-dungeon 77 1 -dnfnodamage -dnfonlineauto-maxlevel 10 -dnfonlineauto-requireslayer -dnfonlineauto-killlimit 8 -dnfonlineauto-startroomonly -dnfonlinemaxdungeonseconds 100" \
     DUNGEON_ID=77 DUNGEON_MODE=1 EXTRA_NO_DAMAGE=1 MAX_LEVEL=10 REQUIRE_SLAYER=1 KILL_LIMIT=8 START_ROOM_ONLY=1 RUN_CAP=100
   st_build_case "PB05 只进城加回选角与停留秒数" "$pb_fixed -dnfonlineauto-townonly -dnfonlineauto-townsec 5 -dnfonlineauto-townreselect" TOWN_ONLY=1 TOWN_SECONDS=5 TOWN_RESELECT=1
+
+  # ---- 整条 --live 主流程的集成对照（接力追加）：S-2 与 S-3 的选项在主流程里一路组装成播放器参数、起假播放器、再收尾 ----
+  # 任务书的 T1 命令是 --live --townonly --town-seconds <n> --frame-log --prereg <非空文件> --mincleartime 60（另可带 --char）：
+  # 护栏入口放行；组装出的播放器参数含 -dnfonlineauto-townonly、-dnfonlineauto-townsec <n>、-dnfframelog，不含门与每局上限的任何参数；
+  # 不带 --townonly 的 --live 则必须带上门与每局上限的强制项。每条用例都核对：退出码、stdout 整个、stderr 整个、播放器收到的全部参数（逐项、顺序）。
+  st_guard_case "IT00 T1 命令（--live --townonly --town-seconds 5 --frame-log --char 2）过护栏" ok \
+    --live --check-guards --prereg "$pre_ok" --mincleartime 60 --townonly --town-seconds 5 --frame-log --char 2
+  st_make_deep
+  local it_pre="$_ST_DEEP/prereg.txt"
+  local it_fixed="-batchmode -nographics -logFile @BOX@/re/unity-online-e2e-live-macos.log -dnfdir @BOX@/dnfdir -dnfonline -dnfserverui -dnfonlineauto"
+  local it_mid="-dnfonlineauto-settle retry,town -dnfonlineauto-mincleartime 60 -dnfquitafter 120 -dnfnodamage"
+  local it_caps="-dnfonlineauto-maxlevel 10 -dnfonlineauto-requireslayer -dnfonlineauto-killlimit 8 -dnfonlineauto-startroomonly -dnfonlinemaxdungeonseconds 100"
+  local it_gate_err="播放器以门拒绝专用码退出，日志的结局却不是 gate-reject"
+  st_deep_case "IT01 T1：--townonly --town-seconds 5 --frame-log --char 2（帧日志在 S-2 选项之后、-dnfnetroot 之前；没有门与上限参数）" \
+    0 "$_ST_TOWN" 0 "DNF_E2E_CHECK ok stages=7 retries=0 elapsedMs=5230 shape=town" "" \
+    "$it_fixed -dnfonlineauto-char 2 $it_mid -dnfonlineauto-townonly -dnfonlineauto-townsec 5 -dnfframelog -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly --town-seconds 5 --frame-log --char 2
+  st_deep_case "IT02 T1 最简：只有 --townonly（没有停留秒数、没有帧日志、角色槽缺省 0）" \
+    0 "$_ST_TOWN" 0 "DNF_E2E_CHECK ok stages=7 retries=0 elapsedMs=5230 shape=town" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-townonly -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly
+  st_deep_case "IT03 T1 加回选角：校验形态 town-reselect，-dnfonlineauto-townreselect 跟在停留秒数之后" \
+    0 "$_ST_TOWNRS" 0 "DNF_E2E_CHECK ok stages=7 retries=0 elapsedMs=9120 shape=town-reselect" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-townonly -dnfonlineauto-townsec 5 -dnfonlineauto-townreselect -dnfframelog -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly --town-seconds 5 --town-reselect --frame-log
+  st_deep_case "IT04 T1 显式带门（--maxlevel 5 --requireslayer）照常生效，且在 --townonly 之前" \
+    0 "$_ST_TOWN" 0 "DNF_E2E_CHECK ok stages=7 retries=0 elapsedMs=5230 shape=town" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-maxlevel 5 -dnfonlineauto-requireslayer -dnfonlineauto-townonly -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly --maxlevel 5 --requireslayer
+  st_deep_case "IT05 不带 --townonly 的 --live：门与每局上限的强制项（等级 10、只放鬼剑士、击杀 8、只清起始房、整局 100 秒）全在，有界收场校验通过" \
+    0 "$_ST_BOUND" 0 "DNF_E2E_CHECK ok stages=8 retries=0 elapsedMs=12450 bound=start-room-done" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid $it_caps -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60
+  st_deep_case "IT06 同上加 --frame-log：-dnfframelog 在每局上限参数之后" \
+    0 "$_ST_BOUND" 0 "DNF_E2E_CHECK ok stages=8 retries=0 elapsedMs=12450 bound=start-room-done" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid $it_caps -dnfframelog -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --frame-log
+  st_deep_case "IT07 不带 --townonly 的 --live 显式取值（--maxlevel 7 --run-cap 90 --kill-limit 3）覆盖缺省，强制项照旧" \
+    0 "$_ST_BOUND" 0 "DNF_E2E_CHECK ok stages=8 retries=0 elapsedMs=12450 bound=start-room-done" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-maxlevel 7 -dnfonlineauto-requireslayer -dnfonlineauto-killlimit 3 -dnfonlineauto-startroomonly -dnfonlinemaxdungeonseconds 90 -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --maxlevel 7 --run-cap 90 --kill-limit 3
+  st_deep_case "IT08 带每局上限的 --live，日志是自然通关收场（没有 bound 行）：按完整形态校验，期望 1 次重试且恰有 1 次" \
+    0 "$_ST_GOOD" 0 "DNF_E2E_CHECK ok stages=9 retries=1 elapsedMs=8420" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid $it_caps -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60
+  st_deep_case "IT09 同上，--settle retry,retry,town 要求 2 次重试而日志只有 1 次：期望重试数从主流程一路传到校验器" \
+    0 "$_ST_GOOD" 1 "" "重试循环次数不足: 期望至少 2, 实际 1" \
+    "$it_fixed -dnfonlineauto-char 0 -dnfonlineauto-settle retry,retry,town -dnfonlineauto-mincleartime 60 -dnfquitafter 120 -dnfnodamage $it_caps -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --settle retry,retry,town
+  st_deep_case "IT10 门拒绝：播放器退出 3、日志是 gate-reject → 脚本退出 64，打印 DNF_E2E_GATE 行" \
+    3 "$_ST_GATE" 64 "DNF_E2E_GATE reject reason=level" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid $it_caps -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60
+  st_deep_case "IT11 T1 显式带门时的门拒绝：同样退出 64" \
+    3 "$_ST_GATE" 64 "DNF_E2E_GATE reject reason=level" "" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-maxlevel 5 -dnfonlineauto-requireslayer -dnfonlineauto-townonly -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly --maxlevel 5 --requireslayer
+  st_deep_case "IT12 播放器退出 3 而日志的结局却是只进城通过：按失败处理（退出 1），不悄悄放过" \
+    3 "$_ST_TOWN" 1 "" "$it_gate_err" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-townonly -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly
+  st_deep_case "IT13 --townonly 的日志里出现副本与结算阶段：校验形态 town 从主流程传到校验器，校验失败" \
+    0 "$_ST_GOOD" 1 "" "只进城的日志里出现了不该有的阶段: dungeon,settle" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-townonly -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly
+  st_deep_case "IT14 --max-seconds 5：播放器的 -dnfquitafter 与校验上限都是 5 秒（耗时 5230 毫秒超限）" \
+    0 "$_ST_TOWN" 1 "" "总耗时超出上限: elapsedMs=5230 > 5000" \
+    "$it_fixed -dnfonlineauto-char 0 -dnfonlineauto-settle retry,town -dnfonlineauto-mincleartime 60 -dnfquitafter 5 -dnfnodamage -dnfonlineauto-townonly -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly --max-seconds 5
+  st_deep_case "IT15 播放器退出 4（既不是 0 也不是门拒绝码）：原样透出，不做整局校验" \
+    4 "$_ST_TOWN" 4 "" "播放器返回非 0 退出码 (4)，详见日志: @LOG@" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-townonly -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly
+  st_deep_case "IT16 播放器退出 198（Unity 授权过期）：原样透出" \
+    198 "$_ST_TOWN" 198 "" "Unity 授权过期（退出码 198），停止执行并报告集成者" \
+    "$it_fixed -dnfonlineauto-char 0 $it_mid -dnfonlineauto-townonly -dnfnetroot @BOX@" \
+    --live --prereg "$it_pre" --mincleartime 60 --townonly
 
   # ---- usage() 文字：新选项、各自的 --live 规则与新退出码都要写进去 ----
   st_usage_has "U01 --maxlevel" "--maxlevel <1..99>"
