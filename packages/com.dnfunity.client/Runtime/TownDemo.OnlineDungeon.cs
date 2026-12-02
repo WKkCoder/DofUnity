@@ -58,6 +58,8 @@ namespace Dnf.Client
                     return usedAtlas.GetArea(place.Town, place.Area);
                 },
                 HeroLevel = () => _onlineTown?.Profile?.Level ?? _progress?.Level ?? 1,
+                // S-2:每局时限。-dnfonlinemaxdungeonseconds 给了就用它;没给时,带 -dnfonlineauto 缺省 90 秒,手动游玩不限
+                MaxDungeonDuration = OnlineRunBounds.ResolveMaxDungeonDuration(_onlineMaxDungeonSeconds, _onlineAutoOptions != null),
             };
 
             _onlineDungeon = OnlineDungeonFlowController.Create(

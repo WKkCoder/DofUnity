@@ -94,6 +94,18 @@ internal sealed class LeavePathRigOptions
 
     /// <summary>打开逐帧诊断日志(B12,宿主的 <c>-dnfframelog</c>):外壳的联网会话把 <c>DNF_FRAME …</c> 行写进测试台的日志;缺省关,免得既有测试的日志多出行。</summary>
     public bool FrameLog { get; set; }
+
+    /// <summary>S-2:自动驾驶的击杀上限(1..9999);null = 不限(缺省,与以前一字不变)。</summary>
+    public int? KillLimit { get; set; }
+
+    /// <summary>S-2:自动驾驶只清起始房(起始房怪全灭、没换过房就走有界离开回城);缺省 false。</summary>
+    public bool StartRoomOnly { get; set; }
+
+    /// <summary>S-2:进副本控制器的每局时限(从请求进图起算);null = 不设(缺省,与以前一字不变)。</summary>
+    public TimeSpan? MaxDungeonDuration { get; set; }
+
+    /// <summary>S-2:每局时限前多久出一次"即将到点"的提示;null = 用控制器的缺省(60 秒)。</summary>
+    public TimeSpan? RunCapHintLead { get; set; }
 }
 
 /// <summary>
@@ -199,7 +211,9 @@ internal sealed class LeavePathRig : IDisposable
                 characterSlot: 0,
                 dungeonId: DungeonAId,
                 dungeonMode: 0,
-                settlementChoices: Options.Choices),
+                settlementChoices: Options.Choices,
+                killLimit: Options.KillLimit,
+                startRoomOnly: Options.StartRoomOnly),
             AddLog);
     }
 
@@ -454,6 +468,8 @@ internal sealed class LeavePathRig : IDisposable
                 OnDisconnected = () => Shell.Flow.NotifyDisconnected(),
                 OnLeaveUnconfirmed = () => Shell.Flow.NotifyDisconnected(ShellDisconnectCause.LeaveUnconfirmed),
                 LeaveShortWindow = TimeSpan.FromMilliseconds(Options.LeaveShortWindowMs),
+                MaxDungeonDuration = Options.MaxDungeonDuration,
+                RunCapHintLead = Options.RunCapHintLead ?? TimeSpan.FromSeconds(OnlineRunBounds.RunCapHintLeadSeconds),
                 LoadingNoticeTimeout = Options.LoadingNoticeTimeoutMs.HasValue ? TimeSpan.FromMilliseconds(Options.LoadingNoticeTimeoutMs.Value) : (TimeSpan?)null,
                 DungeonInfoTimeout = Options.DungeonInfoTimeoutMs.HasValue ? TimeSpan.FromMilliseconds(Options.DungeonInfoTimeoutMs.Value) : (TimeSpan?)null,
                 StartMapTimeout = Options.StartMapTimeoutMs.HasValue ? TimeSpan.FromMilliseconds(Options.StartMapTimeoutMs.Value) : (TimeSpan?)null,
