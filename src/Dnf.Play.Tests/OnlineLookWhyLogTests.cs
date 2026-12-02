@@ -19,7 +19,7 @@ public sealed class OnlineLookWhyLogTests
     private const string TownWhy = "DNF_ONLINE stage=town event=lookwhy ";
 
     // 一行 lookwhy 的白名单:部位只能是 0 到 9 或 weapon;原因词之后只允许它自己的那种追加字段;全是枚举词与整数
-    private static readonly Regex Allowed = new Regex(
+    internal static readonly Regex Allowed = new Regex(
         @"^DNF_ONLINE stage=(?:town|dungeon) event=lookwhy part=(?:[0-9]|weapon) reason=(?:read|rule|wear|skinimage"
         + @"|part actual=-?[0-9]+"
         + @"|novariation varjobs=(?:none|[0-9]+(?:,[0-9]+)*)"
@@ -27,7 +27,7 @@ public sealed class OnlineLookWhyLogTests
         RegexOptions.CultureInvariant);
 
     // 联网验收脚本的日志校验把这些当失败,新行一个也不能带
-    private static readonly string[] FailMarkers = { " event=fail", " result=fail ", "Exception:", "Exception at" };
+    internal static readonly string[] FailMarkers = { " event=fail", " result=fail ", "Exception:", "Exception at" };
 
     public static IEnumerable<object[]> Goldens()
     {
@@ -55,6 +55,37 @@ public sealed class OnlineLookWhyLogTests
     {
         Assert.Equal(line, OnlineTownLog.LookWhy(skip));
         Assert.Matches(Allowed, line);
+    }
+
+    [Theory]
+    [MemberData(nameof(Goldens))]
+    public void EveryReasonHasTheSameLineInTheDungeonWithOnlyTheStageChanged(AvatarSkip skip, string townLine)
+    {
+        string expected = "DNF_ONLINE stage=dungeon event=lookwhy " + townLine.Substring(TownWhy.Length);
+
+        Assert.Equal(new[] { expected }, OnlineTownLog.DungeonLookWhyLines(new[] { skip }));
+        Assert.Matches(Allowed, expected);
+    }
+
+    [Fact]
+    public void TheDungeonLinesFollowTheGivenOrderLeaveOutWhatWasNotSkippedAndAcceptNull()
+    {
+        var why = new[]
+        {
+            new AvatarSkip(Weapon, AvatarSkipReason.RuleRejected, 2),
+            default,
+            new AvatarSkip(3, AvatarSkipReason.MissingImage, 1, 1),
+        };
+
+        Assert.Equal(
+            new[]
+            {
+                "DNF_ONLINE stage=dungeon event=lookwhy part=weapon reason=rule",
+                "DNF_ONLINE stage=dungeon event=lookwhy part=3 reason=image layers=1 missing=1",
+            },
+            OnlineTownLog.DungeonLookWhyLines(why));
+        Assert.Empty(OnlineTownLog.DungeonLookWhyLines(null));
+        Assert.Empty(OnlineTownLog.DungeonLookWhyLines(Array.Empty<AvatarSkip>()));
     }
 
     // ------------------------------------------------------------------ 成组写出

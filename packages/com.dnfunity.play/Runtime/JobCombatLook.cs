@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Dnf.Render;
 
 // 本项目自己的设计(G-1b,神枪手线):联网枪手(职业 2、女枪手 5)走职业自己的副本战斗路径(G-1)时,主角穿服务端下发的武器与时装,与城镇里一样。
@@ -14,6 +15,8 @@ namespace Dnf.Play
     /// </summary>
     public sealed class JobCombatLook
     {
+        private static readonly IReadOnlyList<string> NoLines = Array.AsReadOnly(new string[0]);
+
         private readonly DnfAssets _assets;
         private readonly HeroProgress _progress;
         private readonly int _job;
@@ -140,6 +143,13 @@ namespace Dnf.Play
 
         /// <summary>一行已脱敏的日志:<c>DNF_ONLINE stage=dungeon event=joblook job=… weapon=… avatars=… shown=… skipped=…</c>(只有职业号与计数)。</summary>
         public string LogLine => "DNF_ONLINE stage=dungeon event=joblook " + Report;
+
+        /// <summary>
+        /// 每件没画出来的服务端时装与武器各一行脱敏日志(S-4):<c>DNF_ONLINE stage=dungeon event=lookwhy part=&lt;0..9|weapon&gt; reason=&lt;词&gt;</c> 加按原因追加的字段
+        /// (<see cref="OnlineTownLog.DungeonLookWhyLines"/>,格式同城镇的 <c>event=lookwhy</c>),按部位号升序、武器最后,至多 11 行。原因里除了城镇那一关的,还有副本动作覆盖规则不让穿的(<c>rule</c>)。
+        /// 没有跳过的件、或外观链已失败(主角已退回基础外观,没有逐件原因,<see cref="LogLine"/> 里已经记了全部跳过)时是空表。宿主紧接着 <see cref="LogLine"/> 逐行写。
+        /// </summary>
+        public IReadOnlyList<string> WhyLogLines => _failed || _session == null ? NoLines : OnlineTownLog.DungeonLookWhyLines(_session.LookWhy);
 
         /// <summary>
         /// 穿着装备的攻击与暴击加总,但外观件(服务端的武器若不在装备栏里、服务端的时装)按 0 算:外观只管画面,不进攻击面板

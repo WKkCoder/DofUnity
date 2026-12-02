@@ -461,6 +461,15 @@ namespace Dnf.Play
         }
 
         /// <summary>
+        /// 副本一侧的同一种日志行(S-4):<c>DNF_ONLINE stage=dungeon event=lookwhy part=… reason=…</c>,成组写法与取舍规则同 <see cref="LookWhyLines(IEnumerable{AvatarSkip})"/>
+        /// (没跳过的不写、给 null 是空表),只是行首是 <c>stage=dungeon</c>;宿主在写完 <c>event=joblook</c> 之后逐行写。
+        /// </summary>
+        public static IReadOnlyList<string> DungeonLookWhyLines(IEnumerable<AvatarSkip> why)
+        {
+            return LookWhyLines("dungeon", why);
+        }
+
+        /// <summary>
         /// 外观对账变了之后要写的全部日志行:先是 <see cref="Look"/> 那一行(与以前逐字相同),再是 <see cref="LookWhyLines(IEnumerable{AvatarSkip})"/> 的每一行;
         /// 没有跳过就只有 <see cref="Look"/> 一行。宿主(城镇的 <c>LogOnlineLookIfChanged</c>)逐行写。
         /// </summary>

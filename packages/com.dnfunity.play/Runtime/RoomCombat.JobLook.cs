@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using Dnf.Game;
 using Dnf.Render;
 
@@ -34,6 +36,14 @@ namespace Dnf.Play
         /// 宿主在联网副本"起始房间"造好时写一次(每次进副本一行)。
         /// </summary>
         public string JobLookLogLine => _look?.LogLine;
+
+        /// <summary>
+        /// 服务端外观里每件没画出来的时装与武器的"为什么"日志行(S-4,<c>DNF_ONLINE stage=dungeon event=lookwhy …</c>,只有部位与原因的枚举词与整数,见 <see cref="JobCombatLook.WhyLogLines"/>);
+        /// 没有外观链(没开关、鬼剑士、离线)、外观链已失败、或没有跳过时是空表(不是 null)。宿主紧接着 <see cref="JobLookLogLine"/> 逐行写。
+        /// </summary>
+        public IReadOnlyList<string> JobLookWhyLogLines => _look != null ? _look.WhyLogLines : NoJobLookWhyLines;
+
+        private static readonly IReadOnlyList<string> NoJobLookWhyLines = Array.AsReadOnly(new string[0]);
 
         /// <summary>
         /// 装备或服务端外观变了:让外观链重新同步(主角换上新的武器与时装),按新武器重取跟武器走的常量,攻击面板的装备加成按"外观件算 0"重算,

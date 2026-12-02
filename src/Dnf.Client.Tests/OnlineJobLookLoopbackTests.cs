@@ -548,4 +548,118 @@ public sealed class OnlineJobLookLoopbackTests
         Assert.DoesNotContain(h.SnapshotLogs(), l => l.Contains(" event=jobcombat", StringComparison.Ordinal));
         Assert.DoesNotContain(h.SnapshotLogs(), l => l.Contains("profile=off", StringComparison.Ordinal));
     }
+
+    // ------------------------------------------------------------------ S-4:没画出来的件各写一行原因(event=lookwhy),紧接在那一行 joblook 之后
+
+    private const string LookWhyEvent = " event=lookwhy";
+
+    private static string[] LookWhyLines(LookHarness h)
+    {
+        return h.SnapshotLogs().Where(l => l.Contains(LookWhyEvent, StringComparison.Ordinal)).ToArray();
+    }
+
+    /// <summary>
+    /// 这一身:枪(第二层只有一帧,副本放不全)、帽子、上衣(两件都画得出来)、腰饰(只有一帧,副本放不全)、胸饰(图片不在图包里)。
+    /// 时装四件(部位 0、3、6、7)里画出来两件,武器没画出来。
+    /// </summary>
+    private static OnlineItemSyncData PartlySkipped(GunnerShapedFixture fx) => Sync(fx.GunHalf, fx.CapA, fx.CoatA, fx.BreastNoImage, fx.WaistShort);
+
+    private static string[] ExpectedWhyLines()
+    {
+        return new[]
+        {
+            "DNF_ONLINE stage=dungeon event=lookwhy part=6 reason=image layers=1 missing=1",
+            "DNF_ONLINE stage=dungeon event=lookwhy part=7 reason=rule",
+            "DNF_ONLINE stage=dungeon event=lookwhy part=weapon reason=rule",
+        };
+    }
+
+    /// <summary>
+    /// 一局里:joblook 那一行照旧只有一行、内容不变,紧挨着它的下面按"部位升序、武器最后"各写一行没画出来的原因,整局日志里没有别的 lookwhy 行;
+    /// 整局的结果与没跳过的一局一样(成功、两次击杀按服务端编号上报、命令序列相同)。
+    /// </summary>
+    private static void AssertPartlySkippedLook(LookHarness h, int job)
+    {
+        string[] logs = h.SnapshotLogs();
+        string joblook = "DNF_ONLINE stage=dungeon event=joblook job=" + job + " weapon=skipped avatars=4 shown=2 skipped=2";
+        Assert.Equal(new[] { joblook }, JobLookLines(h));
+        int at = Array.IndexOf(logs, joblook);
+        Assert.True(at >= 0, string.Join(" | ", logs));
+        Assert.Equal(ExpectedWhyLines(), logs.Skip(at + 1).Take(3).ToArray());
+        Assert.Equal(ExpectedWhyLines(), LookWhyLines(h));
+
+        RoomCombatSession session = Assert.Single(h.Sessions);
+        Assert.True(session.JobLookActive);
+        Assert.Equal(joblook, "DNF_ONLINE stage=dungeon event=joblook " + session.JobLookReport);
+        Assert.Equal(ExpectedWhyLines(), session.JobLookWhyLogLines);
+        Assert.Null(HeroLook.WeaponPathOf(session.Hero.Outfit));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void Skipped_parts_and_the_weapon_get_one_lookwhy_line_each_right_after_the_single_joblook_line(int job)
+    {
+        using GunnerShapedFixture data = RoomDataFor(job);
+        using var h = new LookHarness(ScenarioWithJob(job), data, switchOn: true, equipment: PartlySkipped);
+
+        h.RunUntilFinished();
+
+        Assert.Equal(new[] { job }, h.CombatJobs);
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
+        AssertPartlySkippedLook(h, job);
+        Assert.Equal(2, Assert.Single(h.Sessions).Kills);
+    }
+
+    [Fact]
+    public void A_multi_room_dungeon_writes_the_lookwhy_lines_once_too()
+    {
+        using GunnerShapedFixture data = RoomDataFor(JobCombatProfile.GunnerJob);
+        using var h = new LookHarness(
+            ScenarioWithJob(JobCombatProfile.GunnerJob), data, switchOn: true, equipment: PartlySkipped, dungeonPath: GunnerShapedFixture.MultiDungeonPath);
+
+        h.RunUntilFinished();
+
+        // 多房间工厂先造起始房间、没有出口物件的美术退回单房间再造一次:一次建房,joblook 一行、lookwhy 三行,不重复
+        Assert.Contains("DNF_NET stage=room align status=NoExitGate exit=Right fallback=single", h.SnapshotLogs());
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
+        AssertPartlySkippedLook(h, JobCombatProfile.GunnerJob);
+    }
+
+    [Fact]
+    public void A_look_without_skips_writes_no_lookwhy_line()
+    {
+        using GunnerShapedFixture dressedData = RoomDataFor(JobCombatProfile.GunnerJob);
+        using var dressed = new LookHarness(ScenarioWithJob(JobCombatProfile.GunnerJob), dressedData, switchOn: true, equipment: Dressed);
+        dressed.RunUntilFinished();
+
+        using GunnerShapedFixture bareData = RoomDataFor(JobCombatProfile.GunnerJob);
+        using var bare = new LookHarness(ScenarioWithJob(JobCombatProfile.GunnerJob), bareData, switchOn: true, equipment: null);
+        bare.RunUntilFinished();
+
+        AssertSucceeded(dressed);
+        AssertDressedLook(dressed, dressedData, JobCombatProfile.GunnerJob);
+        Assert.Empty(LookWhyLines(dressed));
+        AssertSucceeded(bare);
+        AssertBareLook(bare, JobCombatProfile.GunnerJob);
+        Assert.Empty(LookWhyLines(bare));
+    }
+
+    [Fact]
+    public void The_old_path_writes_no_lookwhy_line_even_when_the_server_dressed_a_part_the_look_would_skip()
+    {
+        // 开关关着:没有外观链,没有 joblook,也没有 lookwhy,与以前一字不变
+        using GunnerShapedFixture data = DefaultRoomData();
+        using var h = new LookHarness(ScenarioWithJob(JobCombatProfile.GunnerJob), data, switchOn: false, equipment: PartlySkipped);
+
+        h.RunUntilFinished();
+
+        AssertOldPath(h);
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
+        Assert.Empty(LookWhyLines(h));
+        Assert.Empty(Assert.Single(h.Sessions).JobLookWhyLogLines);
+    }
 }
