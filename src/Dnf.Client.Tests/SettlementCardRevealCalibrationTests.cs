@@ -134,7 +134,8 @@ public sealed class SettlementCardRevealCalibrationTests
     [Fact]
     public void A_push_read_on_the_very_poll_that_starts_the_reveal_is_at_zero_ms()
     {
-        // 保护:1/74 发送完成与一条 NOTI/14 在同一次轮询(1032)里读到——先记起点、再排空推送 → first_push_ms=0(是数字 0,不是 none)。
+        // 保护:1/74 发送完成与一条 NOTI/14 在同一次轮询(1032)里读到——先记起点、再排空推送 → first_push_ms=0(是数字 0,不是 none);
+        // 第一条留在 0 毫秒:3000 那一拍又读到一条 NOTI/260(只计数),不会把第一条毫秒改成 3000 - 1032 = 1968 → noti14=1 noti260=1 first_push_ms=0。
         using DirectRig rig = CalibRig();
         AutoAdvance(rig.Transport, CardRightBytes(1));
         rig.PollAt(1000);
@@ -144,8 +145,32 @@ public sealed class SettlementCardRevealCalibrationTests
 
         rig.PollAt(RevealStartMs);
         Assert.Equal(OnlineSettlementPhase.RevealingCard, rig.Ctrl.Phase);
+        Assert.Equal(0, rig.Ctrl.CardRevealFirstPushMs);
+        PushNoti(rig, 260, 8);
+        rig.PollAt(3000);
+        Assert.Equal(0, rig.Ctrl.CardRevealFirstPushMs);
         rig.PollAt(ReadyMs);
 
+        Assert.Equal(
+            Seq(StandardPreamble, "DNF_ONLINE stage=settle calib reveal wait_ms=5000 noti14=1 noti260=1 first_push_ms=0"),
+            AllLogs(rig));
+    }
+
+    [Fact]
+    public void A_clock_that_steps_back_reports_the_first_push_as_zero_ms_not_as_a_negative_one()
+    {
+        // 保护:逻辑时钟回退(只有测试里会)时,第一条推送的毫秒取 0 而不是负数——负数会被翻牌行写成 none,与"没有推送"混为一谈:
+        // 起点 1032 之后在时钟 1000 读到一条 NOTI/14 → first_push_ms=0;翻牌行(6032)写 noti14=1 noti260=0 first_push_ms=0。
+        using DirectRig rig = CalibRig();
+        ReachReveal(rig);
+        PushNoti(rig, 14, 1);
+
+        rig.PollAt(1000);
+
+        Assert.Equal(OnlineSettlementPhase.RevealingCard, rig.Ctrl.Phase);
+        Assert.Equal(1, rig.Ctrl.CardRevealNoti14Count);
+        Assert.Equal(0, rig.Ctrl.CardRevealFirstPushMs);
+        rig.PollAt(ReadyMs);
         Assert.Equal(
             Seq(StandardPreamble, "DNF_ONLINE stage=settle calib reveal wait_ms=5000 noti14=1 noti260=0 first_push_ms=0"),
             AllLogs(rig));
@@ -154,7 +179,8 @@ public sealed class SettlementCardRevealCalibrationTests
     [Fact]
     public void Pushes_read_before_the_1_74_send_completed_are_not_counted()
     {
-        // 保护:只数"自 1/74 发送完成起"到的推送:开始结算之后、1016 的推进阶段里排空的 NOTI/14 与 NOTI/260 不算 → 翻牌行全零、none。
+        // 保护:只数"自 1/74 发送完成起"到的推送:开始结算之后、1016 的推进阶段里排空的 NOTI/14 与 NOTI/260 不算 → 翻牌行全零、none;
+        // 公开属性在翻牌开始之前就一直是零与 -1(控制器刚建好的第一局也一样,翻牌起点还没记)。
         using DirectRig rig = CalibRig();
         AutoAdvance(rig.Transport, CardRightBytes(1));
         rig.PollAt(1000);
@@ -162,6 +188,10 @@ public sealed class SettlementCardRevealCalibrationTests
         PushNoti(rig, 14, 1);
         PushNoti(rig, 260, 2);
         rig.PollAt(1016);
+        Assert.Equal(OnlineSettlementPhase.SendingSelectCard, rig.Ctrl.Phase);
+        Assert.Equal(0, rig.Ctrl.CardRevealNoti14Count);
+        Assert.Equal(0, rig.Ctrl.CardRevealNoti260Count);
+        Assert.Equal(-1, rig.Ctrl.CardRevealFirstPushMs);
         rig.PollAt(RevealStartMs);
         Assert.Equal(OnlineSettlementPhase.RevealingCard, rig.Ctrl.Phase);
         Assert.Equal(0, rig.Ctrl.CardRevealNoti14Count);
@@ -239,6 +269,57 @@ public sealed class SettlementCardRevealCalibrationTests
         Assert.Equal(OnlineSettlementPhase.MenuReady, rig.Ctrl.Phase);
         Assert.Equal(
             Seq(StandardPreamble, "DNF_ONLINE stage=settle calib reveal wait_ms=0 noti14=0 noti260=0 first_push_ms=none"),
+            AllLogs(rig));
+    }
+
+    [Fact]
+    public void With_a_zero_wait_a_push_read_on_the_completion_tick_misses_the_reveal_line_but_the_properties_count_it()
+    {
+        // 保护:等待 0 沿用旧路径(没有翻牌阶段),翻牌行在 1/74 发送完成的那一步里就写,那时这一拍的入站帧还没排空:
+        // 同一拍(1032)读到的 NOTI/14 不在行里(noti14=0、none),起点却已记,所以公开属性数得到它(1 条、0 毫秒)。
+        // (等待大于 0 时同一拍的推送在行里、记 0 毫秒,见上一条;这是等待 0 逐拍沿用旧路径的代价。)
+        using DirectRig rig = CalibRig(waitMs: 0);
+        AutoAdvance(rig.Transport, CardRightBytes(1));
+        rig.PollAt(1000);
+        rig.StartSettlement();
+        rig.PollAt(1016);
+        PushNoti(rig, 14, 7);
+
+        rig.PollAt(RevealStartMs);
+
+        Assert.Equal(OnlineSettlementPhase.MenuReady, rig.Ctrl.Phase);
+        Assert.Equal(
+            Seq(StandardPreamble, "DNF_ONLINE stage=settle calib reveal wait_ms=0 noti14=0 noti260=0 first_push_ms=none"),
+            AllLogs(rig));
+        Assert.Equal(1, rig.Ctrl.CardRevealNoti14Count);
+        Assert.Equal(0, rig.Ctrl.CardRevealFirstPushMs);
+    }
+
+    [Fact]
+    public void A_menu_that_became_ready_at_clock_zero_is_still_a_known_start_for_the_eplp_line()
+    {
+        // 保护:时钟 0 也是合法的起点(0 不等于"未知"):等待 0、整条推进都在时钟 0 的几次轮询里走完,菜单就绪在 0;
+        // 菜单就绪后直接选返回城镇(不经排队),1/75 发出于 0,40 那一拍读到成功回复 → since_menu_ms=40 since_send_ms=40(起点按未知算会都是 0)。
+        using DirectRig rig = CalibRig(waitMs: 0);
+        AutoAdvance(rig.Transport, CardRightBytes(1), OkReply(rig));
+        rig.PollAt(0);
+        rig.StartSettlement();
+        for (int i = 0; i < 8 && rig.Ctrl.Phase != OnlineSettlementPhase.MenuReady; i++)
+        {
+            rig.PollAt(0);
+        }
+        Assert.Equal(OnlineSettlementPhase.MenuReady, rig.Ctrl.Phase);
+        Assert.True(rig.Ctrl.Choose(SettlementChoice.ReturnToTown));
+
+        rig.PollAt(40);
+
+        Assert.Equal(OnlineSettlementPhase.WaitingServerReturn, rig.Ctrl.Phase);
+        Assert.Equal(
+            Seq(
+                StandardPreamble,
+                "DNF_ONLINE stage=settle calib reveal wait_ms=0 noti14=0 noti260=0 first_push_ms=none",
+                ChooseReturnByPlayer,
+                "DNF_ONLINE stage=settle calib eplp reply=ok since_menu_ms=40 since_send_ms=40"),
             AllLogs(rig));
     }
 

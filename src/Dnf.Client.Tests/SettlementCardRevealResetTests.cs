@@ -19,6 +19,7 @@ public sealed class SettlementCardRevealResetTests
 
     private const string DisconnectedInReveal = P + " event=fail reason=disconnected step=RevealingCard";
     private const string TownServerReturn = P + " event=town reason=server_return area=pre_dungeon signal=noti2";
+    private const string CalibRevealNone = "DNF_ONLINE stage=settle calib reveal wait_ms=5000 noti14=0 noti260=0 first_push_ms=none";
 
     private static DirectRig RevealRig(Action<OnlineSettlementOptions> more = null)
     {
@@ -172,14 +173,16 @@ public sealed class SettlementCardRevealResetTests
     [Fact]
     public void Starting_a_new_settlement_in_the_middle_of_the_reveal_drops_the_queue_and_the_counters_and_times_the_new_reveal_afresh()
     {
-        // 保护:翻牌等待里宿主又交来一次结算(控制器先收尾上一局再开新的):上一局排队的选择(返回城镇)被丢弃、翻牌推送计数清零、
+        // 保护:翻牌等待里宿主又交来一次结算(控制器先收尾上一局再开新的):上一局排队的选择(返回城镇)被丢弃、翻牌推送计数清零(两类推送都清)、
         // 新一局从推进 1/72 重新走,翻牌起点 3032(不是旧起点 1032),到点 8032;到点时没有 queued 的 choose、没有 1/75,倒计时此刻起算。
         using DirectRig rig = RevealRig();
         ReachReveal(rig);
         rig.Transport.Push(PacketClass.Noti, 14, new byte[] { 1 });
+        rig.Transport.Push(PacketClass.Noti, 260, new byte[] { 2 });
         rig.PollAt(2000);
         Assert.True(rig.Ctrl.Choose(SettlementChoice.ReturnToTown));
         Assert.Equal(1, rig.Ctrl.CardRevealNoti14Count);
+        Assert.Equal(1, rig.Ctrl.CardRevealNoti260Count);
 
         rig.PollAt(3000);
         rig.StartSettlement();
@@ -187,6 +190,7 @@ public sealed class SettlementCardRevealResetTests
         Assert.Equal(OnlineSettlementPhase.AdvancingScoreScroll, rig.Ctrl.Phase);
         Assert.Equal(SettlementChoice.None, rig.Ctrl.PendingChoice);
         Assert.Equal(0, rig.Ctrl.CardRevealNoti14Count);
+        Assert.Equal(0, rig.Ctrl.CardRevealNoti260Count);
         Assert.Equal(-1, rig.Ctrl.CardRevealFirstPushMs);
         Assert.Equal(1, rig.Transport.FrameSubscribers);
         rig.PollAt(3016);
@@ -205,6 +209,60 @@ public sealed class SettlementCardRevealResetTests
         Assert.Equal(Seq(StandardPreamble, StandardPreamble), AllLogs(rig));
         Assert.Equal(new ushort[] { 72, 73, 74, 72, 73, 74 }, SentIds(rig));
         Assert.Empty(rig.Completed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_settlement_cut_short_in_the_reveal_leaves_no_counting_state_for_the_pushes_of_the_next_one(bool byServerReturn)
+    {
+        // 保护:翻牌等待里被打断(断线 / 服务端回城信号)的一局把翻牌计数与起点收干净:
+        // 收尾时公开属性回到零(NOTI/14 个数、NOTI/260 个数、第一条毫秒 -1,打断前是 1、1、2000 - 1032 = 968);
+        // 下一局(8000 开始)推进阶段里读到的 NOTI/14 与 NOTI/260 不再被当作翻牌推送数(翻牌起点还没记),它的翻牌行(到点 13032)全零、none。
+        using DirectRig rig = RevealRig(o => o.CalibrationLog = true);
+        ReachReveal(rig);
+        rig.Transport.Push(PacketClass.Noti, 14, new byte[] { 1 });
+        rig.Transport.Push(PacketClass.Noti, 260, new byte[] { 2 });
+        rig.PollAt(2000);
+        Assert.Equal(1, rig.Ctrl.CardRevealNoti14Count);
+        Assert.Equal(1, rig.Ctrl.CardRevealNoti260Count);
+        Assert.Equal(968, rig.Ctrl.CardRevealFirstPushMs);
+
+        string cutLine;
+        if (byServerReturn)
+        {
+            PushNoti2(rig.Transport);
+            cutLine = TownServerReturn;
+        }
+        else
+        {
+            rig.Transport.TriggerDisconnect();
+            cutLine = DisconnectedInReveal;
+        }
+        rig.PollAt(2016);
+
+        Assert.Equal(OnlineSettlementPhase.Idle, rig.Ctrl.Phase);
+        Assert.Equal(0, rig.Ctrl.CardRevealNoti14Count);
+        Assert.Equal(0, rig.Ctrl.CardRevealNoti260Count);
+        Assert.Equal(-1, rig.Ctrl.CardRevealFirstPushMs);
+
+        rig.Transport.IsDisconnected = false;
+        rig.PollAt(8000);
+        rig.StartSettlement();
+        rig.Transport.Push(PacketClass.Noti, 14, new byte[] { 3 });
+        rig.Transport.Push(PacketClass.Noti, 260, new byte[] { 4 });
+        rig.PollAt(8016);
+        Assert.Equal(OnlineSettlementPhase.SendingSelectCard, rig.Ctrl.Phase);
+        Assert.Equal(0, rig.Ctrl.CardRevealNoti14Count);
+        Assert.Equal(0, rig.Ctrl.CardRevealNoti260Count);
+        Assert.Equal(-1, rig.Ctrl.CardRevealFirstPushMs);
+
+        rig.PollAt(8032);
+        Assert.Equal(OnlineSettlementPhase.RevealingCard, rig.Ctrl.Phase);
+        rig.PollAt(13032);
+
+        Assert.Equal(OnlineSettlementPhase.MenuReady, rig.Ctrl.Phase);
+        Assert.Equal(Seq(StandardPreamble, cutLine, StandardPreamble, CalibRevealNone), AllLogs(rig));
     }
 
     // ----------------------------------------------------------------------------------------------
