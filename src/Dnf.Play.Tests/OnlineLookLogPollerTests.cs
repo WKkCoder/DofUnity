@@ -355,6 +355,37 @@ public class OnlineLookLogPollerTests
         Assert.Empty(poller.Poll(rig.Session));
     }
 
+    /// <summary>变空那一次读过表、记下已处理的计数之后,宿主还会每帧继续问:后面每一帧都不能再去读(分配)那张表。</summary>
+    [Fact]
+    public void PollingAfterTheCloneTableBecameEmptyAllocatesNothingEither()
+    {
+        var rule = new RejectPaths(WardrobeFixture.Hat.FullPath.ToLowerInvariant());
+        using var rig = new Rig(rule);
+        var poller = new OnlineLookLogPoller();
+        rig.Apply(rig.World.Slot(CloneWorld.ContainerHat));
+        Assert.Equal(3, poller.Poll(rig.Session).Count);
+
+        rig.Apply(rig.World.Slot(WardrobeFixture.Hat));                                    // 表变回空
+        Assert.Empty(rig.Session.LookClone);
+        Assert.Empty(poller.Poll(rig.Session));                                            // 变空那一次:读一次表,什么也不写
+
+        int total = 0;
+        for (int i = 0; i < 200; i++)                                                      // 预热(即时编译)
+        {
+            total += poller.Poll(rig.Session).Count;
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 20000; i++)
+        {
+            total += poller.Poll(rig.Session).Count;
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, total);
+        Assert.Equal(0L, allocated);
+    }
+
     // ------------------------------------------------------------------ ⑥ 重置之后从头写
 
     [Fact]

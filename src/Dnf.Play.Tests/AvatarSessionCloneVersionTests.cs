@@ -272,4 +272,77 @@ public class AvatarSessionCloneVersionTests
 
         Assert.Equal(6, set.Count);
     }
+
+    // ------------------------------------------------------------------ 两张表的逐部位比较(直接验,每个部位号都走一遍)
+
+    private static AvatarCloneLook?[] Table(params AvatarCloneLook[] looks)
+    {
+        var table = new AvatarCloneLook?[AvatarWardrobe.PartCount];
+        foreach (AvatarCloneLook look in looks)
+        {
+            table[look.Part] = look;
+        }
+        return table;
+    }
+
+    [Fact]
+    public void TheTableComparisonSeesARecordAppearingOrVanishingAtEveryPartNumber()
+    {
+        for (int part = 0; part < AvatarWardrobe.PartCount; part++)
+        {
+            AvatarCloneLook?[] with = Table(Look(part, AvatarCloneState.Absent));
+
+            Assert.True(AvatarSession.CloneTableChanged(Table(), with), "出现:part=" + part);
+            Assert.True(AvatarSession.CloneTableChanged(with, Table()), "消失:part=" + part);
+        }
+    }
+
+    [Fact]
+    public void TheTableComparisonSeesAChangedRecordAtEveryPartNumberWhateverTheOtherPartsHold()
+    {
+        for (int part = 0; part < AvatarWardrobe.PartCount; part++)
+        {
+            int other = (part + 5) % AvatarWardrobe.PartCount;            // 另一个部位,两边都一样
+            AvatarCloneLook?[] a = Table(Look(other, AvatarCloneState.WrongPart), Look(part, AvatarCloneState.Absent));
+            AvatarCloneLook?[] b = Table(Look(other, AvatarCloneState.WrongPart), Look(part, AvatarCloneState.NotEquipment));
+
+            Assert.True(AvatarSession.CloneTableChanged(a, b), "变了:part=" + part);
+            Assert.True(AvatarSession.CloneTableChanged(b, a), "变回:part=" + part);
+        }
+    }
+
+    [Fact]
+    public void TheTableComparisonSeesNothingWhenEveryPartHoldsTheSameRecordEvenInSeparatelyBuiltTables()
+    {
+        Assert.False(AvatarSession.CloneTableChanged(Table(), Table()));
+
+        // 两张各自新建的表(不是同一个对象),逐部位内容相同,首尾部位(0 与 9)都有
+        AvatarCloneLook?[] a = Table(
+            Look(0, AvatarCloneState.NotCloned),
+            Look(3, AvatarCloneState.Resolved, used: true),
+            Look(5, AvatarCloneState.Resolved, used: false, donorReason: AvatarSkipReason.MissingImage),
+            Look(9, AvatarCloneState.WrongPart));
+        AvatarCloneLook?[] b = Table(
+            Look(0, AvatarCloneState.NotCloned),
+            Look(3, AvatarCloneState.Resolved, used: true),
+            Look(5, AvatarCloneState.Resolved, used: false, donorReason: AvatarSkipReason.MissingImage),
+            Look(9, AvatarCloneState.WrongPart));
+
+        Assert.False(AvatarSession.CloneTableChanged(a, b));
+        Assert.False(AvatarSession.CloneTableChanged(b, a));
+        Assert.False(AvatarSession.CloneTableChanged(a, a));
+    }
+
+    [Fact]
+    public void TheTableComparisonTellsTheUsedAndTheDonorReasonFieldsApartToo()
+    {
+        // 会话里"是否穿上"变一定连带"卡在哪一关"变;这里直接给表,让只有其中一个字段变
+        AvatarCloneLook?[] notUsed = Table(Look(3, AvatarCloneState.Absent, used: false));
+        AvatarCloneLook?[] used = Table(Look(3, AvatarCloneState.Absent, used: true));
+        Assert.True(AvatarSession.CloneTableChanged(notUsed, used));
+
+        AvatarCloneLook?[] image = Table(Look(3, AvatarCloneState.Resolved, used: false, donorReason: AvatarSkipReason.MissingImage));
+        AvatarCloneLook?[] rule = Table(Look(3, AvatarCloneState.Resolved, used: false, donorReason: AvatarSkipReason.RuleRejected));
+        Assert.True(AvatarSession.CloneTableChanged(image, rule));
+    }
 }
