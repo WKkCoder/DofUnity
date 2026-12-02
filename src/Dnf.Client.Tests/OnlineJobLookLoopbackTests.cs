@@ -59,6 +59,7 @@ public sealed class OnlineJobLookLoopbackTests
         private readonly bool _switchOn;
         private readonly string _dungeonPath;
         private readonly Func<GunnerShapedFixture, OnlineItemSyncData> _equipment;
+        private readonly Func<GunnerShapedFixture, GameData> _gameData;
         private readonly object _lock = new object();
         private bool _gameStarted;
 
@@ -67,15 +68,21 @@ public sealed class OnlineJobLookLoopbackTests
         /// <param name="switchOn">宿主的 <c>-dnfjobcombat</c> 开没开。</param>
         /// <param name="equipment">服务端下发的装备数据(进城后应用到联网主角);为 null 时主角什么也没穿。</param>
         /// <param name="dungeonPath">副本定义路径:默认是没有迷宫的那个(只走单房间),<see cref="GunnerShapedFixture.MultiDungeonPath"/> 带迷宫(先试多房间工厂)。</param>
+        /// <param name="gameData">
+        /// 合成物品目录(S-7 追加的可选参数):为 null(缺省)时用 <see cref="GunnerShapedFixture.BuildLookGameData"/>,与追加之前一字不变;
+        /// 带克隆容器的整局给自己的目录(<see cref="GunnerCloneKit.BuildGameData"/>:夹具原有的物品加上容器)。
+        /// </param>
         public LookHarness(
             FakeChannelScenario scenario,
             GunnerShapedFixture roomData,
             bool switchOn,
             Func<GunnerShapedFixture, OnlineItemSyncData> equipment,
-            string dungeonPath = null)
+            string dungeonPath = null,
+            Func<GunnerShapedFixture, GameData> gameData = null)
         {
             _switchOn = switchOn;
             _equipment = equipment;
+            _gameData = gameData;
             _dungeonPath = dungeonPath ?? GunnerShapedFixture.DungeonPath;
             RoomData = roomData;
             Stack = new LoopbackOnlineStack(scenario);
@@ -171,7 +178,7 @@ public sealed class OnlineJobLookLoopbackTests
         /// </summary>
         private HeroProgress CreateProgress(OnlineItemSyncData initialItems)
         {
-            HeroProgress progress = HeroProgress.CreateOnline(RoomData.BuildLookGameData(), null, TownController.Profile);
+            HeroProgress progress = HeroProgress.CreateOnline(_gameData != null ? _gameData(RoomData) : RoomData.BuildLookGameData(), null, TownController.Profile);
             Assert.NotNull(progress);
             if (initialItems != null)
             {
@@ -661,5 +668,167 @@ public sealed class OnlineJobLookLoopbackTests
         AssertKillsReportedByServerId(h);
         Assert.Empty(LookWhyLines(h));
         Assert.Empty(Assert.Single(h.Sessions).JobLookWhyLogLines);
+    }
+
+    // ------------------------------------------------------------------ S-7:克隆时装的 lookclone 行(假设 H 待真服验证),紧接在 joblook 与 lookwhy 之后
+
+    private const string LookCloneEvent = " event=lookclone";
+
+    private static string[] LookCloneLines(LookHarness h)
+    {
+        return h.SnapshotLogs().Where(l => l.Contains(LookCloneEvent, StringComparison.Ordinal)).ToArray();
+    }
+
+    /// <summary>带克隆容器的合成数据:职业档案的装备根目录下多放四个容器(只有装备类型、没有动画职业块的透明底座,见 <see cref="GunnerCloneKit"/>)。</summary>
+    private static GunnerShapedFixture CloneRoomDataFor(int job)
+    {
+        JobCombatProfile profile = JobCombatProfile.For(job);
+        return new GunnerShapedFixture(profile.ChrPath, profile.JobTag, profile.EquipRoot, false, null, GunnerCloneKit.Gear(profile.EquipRoot), false, job);
+    }
+
+    /// <summary>
+    /// 服务端这一身(三件时装,槽号是部位):上衣容器指向上衣 <see cref="GunnerShapedFixture.CoatA"/>(副本画得出来)、
+    /// 胸饰容器带一个目录里没有的号、腰饰容器指向腰饰 <see cref="GunnerShapedFixture.WaistShort"/>(只有一帧:城镇画得出来,副本动作覆盖规则放不全)。
+    /// </summary>
+    private static OnlineItemSyncData Cloned(GunnerShapedFixture fx)
+    {
+        return GunnerCloneKit.Sync(
+            Array.Empty<OnlineItemSlotEntry>(),
+            new[]
+            {
+                GunnerCloneKit.Entry(GunnerCloneKit.Coat, GunnerCloneKit.Points(fx.CoatA)),
+                GunnerCloneKit.Entry(GunnerCloneKit.Breast, GunnerCloneKit.UnknownCode),
+                GunnerCloneKit.Entry(GunnerCloneKit.Waist, GunnerCloneKit.Points(fx.WaistShort)),
+            });
+    }
+
+    private static string[] ExpectedCloneWhyLines()
+    {
+        // 上衣画上了,没有它的原因;胸饰、腰饰容器自己是"没有变体"
+        return new[]
+        {
+            "DNF_ONLINE stage=dungeon event=lookwhy part=6 reason=novariation varjobs=none",
+            "DNF_ONLINE stage=dungeon event=lookwhy part=7 reason=novariation varjobs=none",
+        };
+    }
+
+    private static string[] ExpectedCloneLines()
+    {
+        return new[]
+        {
+            "DNF_ONLINE stage=dungeon event=lookclone part=3 clear=used",
+            "DNF_ONLINE stage=dungeon event=lookclone part=6 clear=unknown",
+            "DNF_ONLINE stage=dungeon event=lookclone part=7 clear=skipped why=rule",
+        };
+    }
+
+    /// <summary>
+    /// 一局里:joblook 照旧只有一行(三个容器、画上一个:avatars=3 shown=1),紧挨着它的下面是 lookwhy 两行、再紧挨着 lookclone 三行(部位升序),
+    /// 整局日志里没有别的 lookclone 行;画上的是上衣容器指向的那件,容器自己不在外观里。
+    /// </summary>
+    private static void AssertClonedLook(LookHarness h, GunnerShapedFixture data, int job)
+    {
+        string[] logs = h.SnapshotLogs();
+        string joblook = "DNF_ONLINE stage=dungeon event=joblook job=" + job + " weapon=none avatars=3 shown=1 skipped=2";
+        Assert.Equal(new[] { joblook }, JobLookLines(h));
+        int at = Array.IndexOf(logs, joblook);
+        Assert.True(at >= 0, string.Join(" | ", logs));
+        Assert.Equal(ExpectedCloneWhyLines().Concat(ExpectedCloneLines()).ToArray(), logs.Skip(at + 1).Take(5).ToArray());
+        Assert.Equal(ExpectedCloneLines(), LookCloneLines(h));
+        Assert.Equal(ExpectedCloneWhyLines(), LookWhyLines(h));
+
+        RoomCombatSession session = Assert.Single(h.Sessions);
+        Assert.True(session.JobLookActive);
+        Assert.Equal(joblook, "DNF_ONLINE stage=dungeon event=joblook " + session.JobLookReport);
+        Assert.Equal(ExpectedCloneWhyLines(), session.JobLookWhyLogLines);
+        Assert.Equal(ExpectedCloneLines(), session.JobLookCloneLogLines);
+        string[] items = ItemPaths(session.Hero.Outfit);
+        Assert.Contains(data.CoatA.EquPath.ToLowerInvariant(), items);
+        Assert.DoesNotContain(items, p => p.Contains("clone", StringComparison.Ordinal));
+        Assert.DoesNotContain(items, p => p.Contains(data.WaistShort.EquPath.ToLowerInvariant(), StringComparison.Ordinal));   // 腰饰在副本里被规则挡下
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void A_cloned_look_writes_its_lookclone_lines_right_after_the_joblook_and_lookwhy_lines(int job)
+    {
+        using GunnerShapedFixture data = CloneRoomDataFor(job);
+        using var h = new LookHarness(ScenarioWithJob(job), data, switchOn: true, equipment: Cloned, gameData: GunnerCloneKit.BuildGameData);
+
+        h.RunUntilFinished();
+
+        Assert.Equal(new[] { job }, h.CombatJobs);
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
+        AssertClonedLook(h, data, job);
+        Assert.Equal(2, Assert.Single(h.Sessions).Kills);
+    }
+
+    [Fact]
+    public void A_multi_room_dungeon_writes_the_lookclone_lines_once_too()
+    {
+        using GunnerShapedFixture data = CloneRoomDataFor(JobCombatProfile.GunnerJob);
+        using var h = new LookHarness(
+            ScenarioWithJob(JobCombatProfile.GunnerJob), data, switchOn: true, equipment: Cloned,
+            dungeonPath: GunnerShapedFixture.MultiDungeonPath, gameData: GunnerCloneKit.BuildGameData);
+
+        h.RunUntilFinished();
+
+        // 多房间工厂先造起始房间、没有出口物件的美术退回单房间再造一次:一次建房,joblook 一行、lookwhy 两行、lookclone 三行,不重复
+        Assert.Contains("DNF_NET stage=room align status=NoExitGate exit=Right fallback=single", h.SnapshotLogs());
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
+        AssertClonedLook(h, data, JobCombatProfile.GunnerJob);
+    }
+
+    [Fact]
+    public void A_look_without_unreadable_parts_writes_no_lookclone_line()
+    {
+        using GunnerShapedFixture data = RoomDataFor(JobCombatProfile.GunnerJob);
+        using var h = new LookHarness(ScenarioWithJob(JobCombatProfile.GunnerJob), data, switchOn: true, equipment: Dressed);
+
+        h.RunUntilFinished();
+
+        AssertSucceeded(h);
+        AssertDressedLook(h, data, JobCombatProfile.GunnerJob);
+        Assert.Empty(LookCloneLines(h));
+        Assert.Empty(Assert.Single(h.Sessions).JobLookCloneLogLines);
+    }
+
+    [Fact]
+    public void A_part_the_look_could_not_read_says_zero_without_a_number_and_a_rule_rejected_part_is_not_listed()
+    {
+        // PartlySkipped:胸饰的图片不在图包里(读不出来,没有清除装扮号 → zero);腰饰与枪是副本规则挡下的(读得出来,不在 lookclone 里)
+        using GunnerShapedFixture data = RoomDataFor(JobCombatProfile.GunnerJob);
+        using var h = new LookHarness(ScenarioWithJob(JobCombatProfile.GunnerJob), data, switchOn: true, equipment: PartlySkipped);
+
+        h.RunUntilFinished();
+
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
+        AssertPartlySkippedLook(h, JobCombatProfile.GunnerJob);        // joblook 与 lookwhy 照旧(紧接着的三行还是那三条)
+        Assert.Equal(new[] { "DNF_ONLINE stage=dungeon event=lookclone part=6 clear=zero" }, LookCloneLines(h));
+        Assert.Equal(LookCloneLines(h), Assert.Single(h.Sessions).JobLookCloneLogLines);
+    }
+
+    [Fact]
+    public void The_old_path_writes_no_lookclone_line_even_when_the_server_sent_clone_containers()
+    {
+        // 开关关着:没有外观链,没有 joblook、lookwhy,也没有 lookclone,与以前一字不变(容器照样在联网主角的进度里)
+        using var data = new GunnerShapedFixture(
+            DemoHero.SwordmanChrPath, DemoHero.SwordmanJobTag, DemoHero.SwordmanEquipRoot, false,
+            DemoHero.SwordmanEquipRoot + "/" + DemoHero.StarterWeapon, GunnerCloneKit.Gear(DemoHero.SwordmanEquipRoot), false, EquipRules.SwordmanJob);
+        using var h = new LookHarness(
+            ScenarioWithJob(JobCombatProfile.GunnerJob), data, switchOn: false, equipment: Cloned, gameData: GunnerCloneKit.BuildGameData);
+
+        h.RunUntilFinished();
+
+        AssertOldPath(h);
+        AssertSucceeded(h);
+        AssertKillsReportedByServerId(h);
+        Assert.Empty(LookWhyLines(h));
+        Assert.Empty(LookCloneLines(h));
+        Assert.Empty(Assert.Single(h.Sessions).JobLookCloneLogLines);
     }
 }

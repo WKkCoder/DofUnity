@@ -68,6 +68,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- S-7(克隆时装):枪手形合成世界里的"克隆容器"夹具与它登记进去的合成物品目录,与 Play 层的副本克隆测试共用;只依赖上面的 GunnerShapedFixture 与 TestData。单独成组,别的线加链接时互不挨着 -->
+    <Compile Include="..\Dnf.Play.Tests\GunnerCloneKit.cs" Link="GunnerCloneKit.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

@@ -184,6 +184,8 @@ namespace Dnf.Client
             SafeLog(roomLog, run.Room?.JobLookLogLine);
             // S-4:紧接着,对账里每件没画出来的时装、武器各写一行原因(event=lookwhy,只有部位与原因的枚举词与整数);没有跳过、外观链已失败、没有外观链时一行都不写
             SafeLogLines(roomLog, run.Room?.JobLookWhyLogLines);
+            // S-7:再紧接着,"克隆时装"(容器自己没画出来的部位)每个部位一行(event=lookclone,号码解析结果的枚举词,不含号码);没有这样的部位、外观链已失败、没有外观链时一行都不写
+            SafeLogLines(roomLog, run.Room?.JobLookCloneLogLines);
             return OnlineDungeonRoomBuildResult.Success(room, run);
         }
 
