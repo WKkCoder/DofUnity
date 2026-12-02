@@ -76,17 +76,23 @@ public sealed class OnlineAutoDriverSelectDwellTests
 
         /// <summary>登录用合成账号;选服、选频道自动放行;<paramref name="roster"/> 是服务端给的角色表。</summary>
         public Rig(OnlineAutoOptions options, params OnlineCharacterEntry[] roster)
-            : this(options, roster, null)
+            : this(options, roster, null, true)
         {
         }
 
         /// <summary>带创建/删除角色的后端与素材,角色表是给定名字的几个合成角色(职业 0、等级 10 起)。</summary>
         public static Rig Managed(OnlineAutoOptions options, params string[] names)
         {
-            return new Rig(options, null, names);
+            return new Rig(options, null, names, true);
         }
 
-        private Rig(OnlineAutoOptions options, OnlineCharacterEntry[] roster, string[] managedNames)
+        /// <summary>驱动器不带日志接收者(<c>new OnlineAutoDriver(options)</c>):宿主没接日志时的形态。</summary>
+        public static Rig WithoutLogSink(OnlineAutoOptions options, params OnlineCharacterEntry[] roster)
+        {
+            return new Rig(options, roster, null, false);
+        }
+
+        private Rig(OnlineAutoOptions options, OnlineCharacterEntry[] roster, string[] managedNames, bool withLogSink)
         {
             bool manage = managedNames != null;
             if (manage)
@@ -115,7 +121,7 @@ public sealed class OnlineAutoDriverSelectDwellTests
                 Art = manage ? new CharacterSelectScene(new ShellFakeSprites()) : null,
             });
             Shell.Login.Prefill("syn_user", "syn_pass");
-            Driver = new OnlineAutoDriver(options, OnLog);
+            Driver = withLogSink ? new OnlineAutoDriver(options, OnLog) : new OnlineAutoDriver(options);
         }
 
         private void OnLog(string line)
@@ -628,6 +634,21 @@ public sealed class OnlineAutoDriverSelectDwellTests
     }
 
     // ------------------------------------------------------------------ 日志形态
+
+    [Fact]
+    public void Without_a_log_sink_the_dwell_works_the_same_and_throws_nothing()
+    {
+        var rig = Rig.WithoutLogSink(Dwell(3), Entry(901, job: 0, level: 7));
+        rig.ReachCharacterSelect();
+
+        Assert.False(rig.PressedAt(T0));
+        Assert.False(rig.PressedAt(T0 + 2999));
+        Assert.True(rig.PressedAt(T0 + 3000));
+
+        Assert.Empty(rig.Logs);
+        Assert.Equal(0, rig.Backend.LastSlot);
+        Assert.Equal(1, rig.Backend.SelectCalls);
+    }
 
     [Fact]
     public void The_dwell_lines_carry_only_enum_words_and_integers()
