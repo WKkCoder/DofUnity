@@ -1,3 +1,4 @@
+using System;
 using Dnf.Game;
 
 // 本项目自己的设计(S-7):真服进城时,服务端下发的 10 件时装里有 9 件是"克隆时装"的容器——脚本里带 [clear avatar]、没有任何 [animation job] 块的透明底座,
@@ -65,8 +66,9 @@ namespace Dnf.Play
     /// <summary>
     /// 会话侧的记录(<see cref="AvatarSession.LookClone"/> 的一项):容器自己没画出来(读不出)的部位,"清除装扮号"这条线最后怎么样。
     /// 只有枚举、整数与布尔,可以直接写日志(日志行见 <see cref="OnlineTownLog.LookClone"/>)。
+    /// S-9:按值相等(四个字段全相同才相等;<see cref="AvatarSession"/> 靠它判断"克隆表有没有变",见 <see cref="AvatarSession.LookCloneVersion"/>)。
     /// </summary>
-    public readonly struct AvatarCloneLook
+    public readonly struct AvatarCloneLook : IEquatable<AvatarCloneLook>
     {
         internal AvatarCloneLook(int part, AvatarCloneState state, bool used, AvatarSkipReason donorReason)
         {
@@ -87,5 +89,24 @@ namespace Dnf.Play
 
         /// <summary>只在"解析成了、但没穿上"(<see cref="State"/> 是 <see cref="AvatarCloneState.Resolved"/> 且 <see cref="Used"/> 为假)时有意义:被指向的那件卡在哪一关(词表同 <see cref="AvatarSkipReason"/>);其余恒为 <see cref="AvatarSkipReason.None"/>。</summary>
         public AvatarSkipReason DonorReason { get; }
+
+        public bool Equals(AvatarCloneLook other)
+        {
+            return Part == other.Part && State == other.State && Used == other.Used && DonorReason == other.DonorReason;
+        }
+
+        public override bool Equals(object obj) => obj is AvatarCloneLook other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = Part;
+                hash = hash * 31 + (int)State;
+                hash = hash * 31 + (Used ? 1 : 0);
+                hash = hash * 31 + (int)DonorReason;
+                return hash;
+            }
+        }
     }
 }
