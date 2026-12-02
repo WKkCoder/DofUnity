@@ -71,6 +71,18 @@ public sealed class OnlineAutoDriverBoundTests
             }
         }
 
+        /// <summary>同 <see cref="Frame"/>,但宿主这一帧没有把进副本控制器交给驱动器(传 null):驱动器只剩自己记下的那次请求可以依据。</summary>
+        public void FrameWithoutController()
+        {
+            Rig.NowMs += FrameMs;
+            Rig.Ctrl.Poll(Rig.NowMs);
+            Driver.StepGame(Rig.Flow, null, null, FrameMs, Rig.NowMs);
+            if (!Driver.Finished)
+            {
+                Rig.Flow.Poll();
+            }
+        }
+
         public void PumpUntil(Func<bool> condition, string what, int maxFrames = 4000)
         {
             for (int i = 0; i < maxFrames; i++)
@@ -273,6 +285,33 @@ public sealed class OnlineAutoDriverBoundTests
         Assert.True(h.Driver.Finished, "冻结之后应当在确认回城时成功收场");
         Assert.True(frozenFrames > 0, "请求之后到回城之间至少该有一帧被观察到");
         AssertEndedOkBounded(h, "kill-limit");
+    }
+
+    [Fact]
+    public void The_drivers_own_request_keeps_the_room_frozen_even_when_the_host_passes_no_controller()
+    {
+        // 保护:冻结房间有两条依据——控制器说"已请求有界离开",和驱动器自己记下的那次请求。后一条不靠宿主这一帧还肯不肯把控制器交进来:
+        // 驱动器自己(击杀数)请求之后,哪怕接下来的帧里控制器传 null,房间也照样冻结。
+        // 服务端对 1/45 一声不吭、回城窗口是测试台缺省的 20 秒:这一段里流程一直停在副本阶段、离开一直在途,每一帧都真的走进了冻结判断。
+        using var h = new BoundRig(new OnlineAutoOptions(killLimit: 2));
+        ServeRoomDungeon(h.Rig, 6, SilentGiveUp);
+        h.Rig.Flow.EnterTown("boot");
+        h.PumpUntil(() => h.Rig.Ctrl.RequestedBound != DungeonBound.None, "leave requested");
+        HostedRoomRun run = Assert.IsType<HostedRoomRun>(h.Rig.Flow.Run);
+        double clock = run.ClockMs;
+        int kills = run.Reported + run.Dropped;
+        int steps = h.Driver.ActiveRoomBot.Steps;
+
+        for (int i = 0; i < 25; i++)
+        {
+            h.FrameWithoutController();
+            Assert.Equal(GameStage.Dungeon, h.Rig.Flow.Stage);
+            Assert.Equal(clock, run.ClockMs);
+            Assert.Equal(kills, run.Reported + run.Dropped);
+            Assert.Equal(steps, h.Driver.ActiveRoomBot.Steps);
+        }
+
+        Assert.False(h.Driver.Finished);
     }
 
     [Fact]
