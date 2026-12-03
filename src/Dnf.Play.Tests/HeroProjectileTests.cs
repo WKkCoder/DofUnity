@@ -100,10 +100,34 @@ public class HeroProjectileTests
         Assert.Equal(0.0, t.Speed);
         Assert.Equal(0.0, t.HorizontalSpeed);
         Assert.Equal(0.0, t.VerticalSpeed);
+        Assert.Equal(0, t.PitchDegrees);                                     // 没写 [rotation angle](手炮的跳射档就没有):俯仰角 0
         Assert.Equal(GunShots.StationaryLifeMs, t.LifeMs);
         Assert.True(t.VanishOnGround);
         Assert.Equal(GunShots.Bonus[0], t.Strike.DamageBonus);               // 被动对象指向第 0 把标准枪的攻击信息
         Assert.Equal(BulletAni, t.Flight.AniPath);
+    }
+
+    [Fact]
+    public void AStraightParticleThatWritesNoRotationAngleLifeTimeOrLandingTypeFliesLevelAndPiercesAndTakesTheObjectsLimitElseTheDefaultLife()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        HeroProjectileTemplate unlimited = Load(w, GunShots.BarePtl(0));      // 被动对象没有时限
+        HeroProjectileTemplate limited = Load(w, GunShots.BarePtl(3));        // 被动对象的时限 700
+
+        foreach (HeroProjectileTemplate t in new[] { unlimited, limited })
+        {
+            Assert.NotNull(t);
+            Assert.Equal(900.0, t.Speed);
+            Assert.Equal(0, t.PitchDegrees);                                  // 没写 [rotation angle]:不抬不压
+            Assert.Equal(900.0, t.HorizontalSpeed, 9);
+            Assert.Equal(0.0, t.VerticalSpeed, 9);
+            Assert.False(t.VanishOnGround);                                   // 没写 [landing type]:按穿透
+            Assert.False(t.Flight.DestroyOnAnimationEnd);
+        }
+        Assert.Equal(3000, unlimited.LifeMs);                                 // .ptl 与 .obj 都没写寿命:取 E-103 的默认上限
+        Assert.Equal(700, limited.LifeMs);                                    // 只有 .obj 的时限:取它
+        Assert.Equal(GunShots.Bonus[0], unlimited.Strike.DamageBonus);        // 被动对象各用各的攻击信息
+        Assert.Equal(GunShots.Bonus[3], limited.Strike.DamageBonus);
     }
 
     [Fact]

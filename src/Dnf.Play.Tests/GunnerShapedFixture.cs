@@ -1165,6 +1165,12 @@ internal sealed class GunnerShapedFixture : IDisposable
         Obj("badnoatk.obj", 6152, aniRel, "attackinfo/missing.atk", 0);
         Ptl(GunShots.SecondEntryPtl, GunShots.SecondEntrySpeed, GunShots.SecondEntryPitch, GunShots.SecondEntryLifeMs, "[vanish]", "[passive object]",
             ("gtest/a.ani", -1), ("", GunShots.ObjectIdBase + 2));
+        // 缺标签的退化(也不挂武器):x 轴直线与速度、被动对象,没有 [rotation angle]、[life time]、[landing type];第 0 把标准枪的被动对象没有时限,第 3 把的有
+        foreach (int k in new[] { 0, 3 })
+        {
+            scripts.Add((GunShots.BarePtl(k), NewScript().Tag("[x axis]").Tag("[move type]").Str("[straight line]").Tag("[move variable 1]").Int(GunShots.BareSpeed, GunShots.BareSpeed)
+                .Tag("[object type]").Str("[passive object]").Tag("[object]").Str("").Int(GunShots.ObjectIdBase + k).Tag("[/object]").Build()));
+        }
 
         // 资料表本身(可以不放:读不到资料表的世界)
         if (spec.EtcFile)

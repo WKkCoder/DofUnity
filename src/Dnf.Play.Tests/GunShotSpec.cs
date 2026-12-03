@@ -104,6 +104,14 @@ internal static class GunShots
 
     public const string FallbackPtl = "particle/gtest/jumpfallback.ptl";
 
+    /// <summary>
+    /// "光杆"跳射 .ptl(缺标签的退化):只有 x 轴直线、速度 <see cref="BareSpeed"/> 与 [object],没写 [rotation angle]、[life time]、[landing type];
+    /// [object] 是第 k 把标准枪的被动对象(k = 0 没有时限,k = 3 的时限是 <c>ObjectLimitMs[3]</c>)。只有 k = 0 与 3 两个。
+    /// </summary>
+    public static string BarePtl(int k) => "particle/gtest/bare" + k + ".ptl";
+
+    public const int BareSpeed = 900;
+
     // ---- 只给 HeroProjectileTemplate.Load 的单元测试用的"坏" .ptl(不挂任何武器):每一个都读不出子弹
 
     /// <summary>y 轴也在直线运动:不是"只沿 x 轴飞"。</summary>
