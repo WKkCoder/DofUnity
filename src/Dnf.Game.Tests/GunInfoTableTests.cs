@@ -240,6 +240,62 @@ public class GunInfoTableTests
         Assert.Null(row.FireSoundA);
     }
 
+    // ------------------------------------------------------------------ G-2b:跳射用到的六个整数的具名读取
+
+    [Fact]
+    public void TheSixNamedIntegersReadTheirOwnPositionsAndNoOtherOnes()
+    {
+        // 十个整数各不相同(100 + 下标),读错位置一眼看得出
+        int[] ints = Enumerable.Range(0, 10).Select(i => 100 + i).ToArray();
+        GunInfoRow row = new GunInfoRow(0, ints, Seven(0));
+
+        Assert.Equal((1, 2, 3, 4, 5, 9), (GunInfoRow.MaxJumpShotsIndex, GunInfoRow.JumpImpulseIndex, GunInfoRow.FireDelayIndex, GunInfoRow.FireGapIndex, GunInfoRow.HolsterSpeedIndex, GunInfoRow.SwingSpeedIndex));
+        Assert.Equal(101, row.MaxJumpShots);
+        Assert.Equal(102, row.JumpImpulse);
+        Assert.Equal(103, row.FireDelayMs);
+        Assert.Equal(104, row.FireGapMs);
+        Assert.Equal(105, row.HolsterSpeedBase);
+        Assert.Equal(109, row.SwingSpeedBase);
+        Assert.Equal(100, row.IntAt(0));
+        Assert.Equal(106, row.IntAt(6));
+    }
+
+    [Fact]
+    public void ANamedIntegerBeyondTheEndOfAShortIntegerBlockIsNullAndNeverThrows()
+    {
+        // 整数块长度 n = 0…10:下标 < n 的读得到(100 + 下标),其余是 null
+        int[] indexes = { GunInfoRow.MaxJumpShotsIndex, GunInfoRow.JumpImpulseIndex, GunInfoRow.FireDelayIndex, GunInfoRow.FireGapIndex, GunInfoRow.HolsterSpeedIndex, GunInfoRow.SwingSpeedIndex };
+        for (int n = 0; n <= 10; n++)
+        {
+            GunInfoRow row = new GunInfoRow(0, Enumerable.Range(0, n).Select(i => 100 + i).ToArray(), Seven(0));
+            int?[] named = { row.MaxJumpShots, row.JumpImpulse, row.FireDelayMs, row.FireGapMs, row.HolsterSpeedBase, row.SwingSpeedBase };
+            for (int k = 0; k < indexes.Length; k++)
+            {
+                Assert.Equal(indexes[k] < n ? 100 + indexes[k] : (int?)null, named[k]);
+            }
+        }
+        GunInfoRow ten = new GunInfoRow(0, new int[10], Seven(0));
+        Assert.Null(ten.IntAt(-1));
+        Assert.Null(ten.IntAt(10));
+        Assert.Null(ten.IntAt(int.MinValue));
+        Assert.Null(ten.IntAt(int.MaxValue));
+        Assert.Null(new GunInfoRow(0, null, null).MaxJumpShots);
+    }
+
+    [Fact]
+    public void ANamedIntegerKeepsItsSignAndZero()
+    {
+        // 负数与 0 原样读出,不被当成"没有"
+        GunInfoRow row = new GunInfoRow(0, new[] { 0, 0, -7, 0, int.MaxValue, int.MinValue, 0, 0, 0, 0 }, Seven(0));
+
+        Assert.Equal(0, row.MaxJumpShots);
+        Assert.Equal(-7, row.JumpImpulse);
+        Assert.Equal(0, row.FireDelayMs);
+        Assert.Equal(int.MaxValue, row.FireGapMs);
+        Assert.Equal(int.MinValue, row.HolsterSpeedBase);
+        Assert.Equal(0, row.SwingSpeedBase);
+    }
+
     // ------------------------------------------------------------------ GameData.GunInfo
 
     private static (byte[] Strings, byte[] Script) EtcBytes()
