@@ -1361,4 +1361,495 @@ public sealed class SkillCensusTests
         Assert.Equal(new[] { new SkillCensus.EntryPoint(9, SkillCensus.EntryKind.KeyHub) }, entries);
         Assert.DoesNotContain(entries, e => e.StateId == -1);
     }
+
+    // ------------------------------------------------------------------ M0-a:`dnf skill-census --detail`("三、单职业分状态明细")
+    // 神枪手线 M0:--detail 默认关闭;打开后在既有输出末尾空一行,追加"三、单职业分状态明细(严格匿名编号)"(只看 IsGunner 为真的两个职业)。
+    // 下面的用例钉住:默认输出不变、明细逐行字面期望(手算)、一个技能映射到两个状态、没有入口、共享与类专属混合、
+    // 三类互斥且合计等于主动技能数、请求的职业不在角色表、输出只含固定词与数字(不泄漏任何名字)。
+    // 夹具 BuildGunnerShapedWorld 是数据驱动的小世界:给每个职业一张技能表,按角色表里升序的位置依次对应第 1、2、3… 个合成类。
+    // 全部合成编号与合成名字,期望值手算,不读任何真数据。
+
+    /// <summary>合成技能:技能号、是不是主动、有没有 [command]、起手点落到的状态(每个状态一个按键助手起手点;<see cref="PureCall"/> = 只有没置状态的"纯调用"起手点;空 = 没有任何起手点)。</summary>
+    private sealed record DetailSkill(int Id, bool Active, bool Command, int[] States);
+
+    /// <summary>起手点里没有置状态调用时,分析登记的哨兵状态号(见 Analyze_CallSiteWithoutAnySetStateCall_RecordsPureCallSentinelMinusOne)。</summary>
+    private const int PureCall = -1;
+
+    private static DetailSkill Act(int id, params int[] states) => new(id, true, true, states);
+
+    private static DetailSkill ActNoCmd(int id, params int[] states) => new(id, true, false, states);
+
+    private static DetailSkill PassiveSkill(int id) => new(id, false, false, Array.Empty<int>());
+
+    /// <summary>职业 0(不是枪手,只用来占第 1 个位置、让工厂跳转表至少有 2 项):它的两个技能绝不能出现在明细里。</summary>
+    private static DetailSkill[] FillerSkills() => new[] { Act(1, 0x11), Act(2, 0x2a) };
+
+    /// <summary>
+    /// 第一个枪手职业的技能表(手算期望见 <see cref="ExpectedFirstGunnerBlock"/>):
+    /// 101/102 只落共享 0x11;103 无指令、落共享 0x0c(低于 0x13 但不在已知共享表里);104 落 0xfe(高于 0x13,只靠已知共享表算共享);
+    /// 105 落 0x13(恰好等于下限,类专属);106/107 落类专属 0x2a;108 无指令、同时落类专属 0x2a 与共享 0x11(一个技能映射两个状态);
+    /// 109 同时落两个共享状态 0x11 与 0x0c;110 没有任何起手点(无入口);111 只有纯调用哨兵入口(有入口但没有状态号);112 是被动。
+    /// </summary>
+    private static DetailSkill[] GunnerSkills() => new[]
+    {
+        Act(101, 0x11),
+        Act(102, 0x11),
+        ActNoCmd(103, 0x0c),
+        Act(104, 0xfe),
+        Act(105, 0x13),
+        Act(106, 0x2a),
+        Act(107, 0x2a),
+        ActNoCmd(108, 0x2a, 0x11),
+        Act(109, 0x11, 0x0c),
+        Act(110),
+        Act(111, PureCall),
+        PassiveSkill(112),
+    };
+
+    /// <summary>第二个枪手职业的技能表(手算期望见 <see cref="ExpectedSecondGunnerBlock"/>):同样的状态号 0x2a 在这里只有 1 个技能(各职业各算各的)。</summary>
+    private static DetailSkill[] FemaleGunnerSkills() => new[]
+    {
+        Act(201, 0x2a),
+        Act(202, 0x2b),
+        Act(203, 0x2b),
+        Act(204, 0x2b),
+        Act(205, 0x11),
+        PassiveSkill(206),
+    };
+
+    /// <summary>"已能施放"的合成判定:第一个枪手职业的 101/108/110/111,第二个枪手职业的 205(别的职业一律不能)。</summary>
+    private static bool DetailCastable(int job, int skill) =>
+        (job == JobCombatProfile.GunnerJob && (skill == 101 || skill == 108 || skill == 110 || skill == 111))
+        || (job == JobCombatProfile.FemaleGunnerJob && skill == 205);
+
+    /// <summary>
+    /// 数据驱动的合成世界:<paramref name="jobs"/> 按职业号升序给出(与角色表的升序一致),第 i 个(从 0 数)职业对应第 i+1 个合成类(类 0 是基类);
+    /// 工厂跳转表第 i 项调用第 i+1 个类的构造(构造先调基类构造再写自己的虚表)。技能的每个入口状态在所属类的过程区放一个按键助手起手点:
+    /// `push 技能号; call keyHelper; cmp eax,-1; je skip; mov edx,[eax+0x30c]; push 状态; call edx; skip: ret`
+    /// (<see cref="PureCall"/> 则是 `push 5; call edx`,没读 +0x30c 槽,登记成哨兵 -1)。技能列表、技能脚本与角色表全是合成的,不含 .chr 与 Squirrel。
+    /// </summary>
+    private static (PvfArchive Pvf, byte[] PeBytes) BuildGunnerShapedWorld(params (int Job, DetailSkill[] Skills)[] jobs)
+    {
+        (SyntheticPeBuilder pe, uint[] vtables, uint keyHelperVa) = BuildClassSkeleton();
+
+        // 构造与工厂:0x110000 基类构造,0x110000+c*0x40 第 c 个类的构造,0x110200+i*0x20 第 i 项 case,0x110300 跳转表
+        uint baseCtorVa = pe.TextVa(0x110000);
+        int q = pe.EmitMovEaxImm(0x110000, vtables[0]);
+        pe.EmitRet(q);
+        for (int i = 0; i < jobs.Length; i++)
+        {
+            int cls = i + 1;
+            int ctorOff = 0x110000 + cls * 0x40;
+            q = pe.EmitCallRel32(ctorOff, baseCtorVa);
+            q = pe.EmitMovEaxImm(q, vtables[cls]);
+            pe.EmitRet(q);
+
+            int caseOff = 0x110200 + i * 0x20;
+            q = pe.EmitCallRel32(caseOff, pe.TextVa(ctorOff));
+            pe.EmitRet(q);
+            pe.WriteU32(pe.Text, 0x110300 + i * 4, pe.TextVa(caseOff));
+        }
+
+        // 起手点:第 i 个职业的类在过程区 +0x400 起每 0x40 字节放一个(每个技能的每个入口状态一个)
+        for (int i = 0; i < jobs.Length; i++)
+        {
+            int site = ClassProcOff(i + 1) + 0x400;
+            foreach (DetailSkill sk in jobs[i].Skills)
+            {
+                foreach (int st in sk.States)
+                {
+                    int skillId = sk.Id;
+                    int state = st;
+                    EmitHubSite(pe, keyHelperVa, site, o => pe.EmitPushImm(o, skillId), o =>
+                    {
+                        if (state == PureCall)
+                        {
+                            o = pe.EmitPushImm(o, 5);
+                            return pe.EmitCallEdx(o);
+                        }
+                        return pe.EmitSetState(o, state);
+                    });
+                    site += 0x40;
+                }
+            }
+        }
+
+        var pool = new List<string>();
+        byte[] BuildList(params (int Key, string Val)[] rows)
+        {
+            var tb = new TokenStreamBuilder(pool);
+            foreach (var (k, v) in rows)
+            {
+                tb.Int(k).Str(v);
+            }
+            return tb.Bytes();
+        }
+        byte[] MakeSkill(DetailSkill sk)
+        {
+            var tb = new TokenStreamBuilder(pool);
+            tb.Tag("[type]").Str(sk.Active ? "[active]" : "[passive]");
+            if (sk.Command)
+            {
+                tb.Tag("[command]").Str("X");
+            }
+            return tb.Bytes();
+        }
+
+        var files = new List<TestData.PvfFileSpec>
+        {
+            new("character/character.lst", BuildList(jobs.Select(j => (j.Job, $"c{j.Job}/c{j.Job}.chr")).ToArray()), 0),
+            new("skill/skilllist.lst", BuildList(jobs.Select(j => (j.Job, $"s{j.Job}.lst")).ToArray()), 0),
+        };
+        foreach ((int job, DetailSkill[] skills) in jobs)
+        {
+            files.Add(new($"skill/s{job}.lst", BuildList(skills.Select(s => (s.Id, $"j{job}/s{s.Id}.skl")).ToArray()), 0));
+            foreach (DetailSkill sk in skills)
+            {
+                files.Add(new($"skill/j{job}/s{sk.Id}.skl", MakeSkill(sk), 0));
+            }
+        }
+        files.Insert(0, new TestData.PvfFileSpec("stringtable.bin", new TokenStreamBuilder(pool).StringTableBytes(), 0));
+        (byte[] pvfBytes, _) = TestData.BuildPvf(files, validChecksums: true);
+        return (new PvfArchive(new MemoryStream(pvfBytes)), pe.Build(sectionCount: 3));
+    }
+
+    /// <summary>"职业 0(非枪手,凑位置) + 可选的两个枪手职业"的合成世界。</summary>
+    private static (PvfArchive Pvf, byte[] PeBytes) BuildDetailWorld(bool gunner, bool femaleGunner)
+    {
+        var jobs = new List<(int Job, DetailSkill[] Skills)> { (0, FillerSkills()) };
+        if (gunner)
+        {
+            jobs.Add((JobCombatProfile.GunnerJob, GunnerSkills()));
+        }
+        if (femaleGunner)
+        {
+            jobs.Add((JobCombatProfile.FemaleGunnerJob, FemaleGunnerSkills()));
+        }
+        return BuildGunnerShapedWorld(jobs.ToArray());
+    }
+
+    /// <summary>跑一遍报表并按行切开;<paramref name="detail"/> 为 null = 不传这个参数(走默认值)。</summary>
+    private static string[] RunDetailReport(PvfArchive pvf, byte[] peBytes, Func<int, int, bool> castable, bool? detail)
+    {
+        SkillCensus.PeImage pe = SkillCensus.PeImage.TryParse(peBytes);
+        Assert.NotNull(pe);
+        var sw = new StringWriter();
+        int code = detail.HasValue
+            ? SkillCensus.WriteReport(pvf, pe, sw, castable, detail.Value)
+            : SkillCensus.WriteReport(pvf, pe, sw, castable);
+        Assert.Equal(0, code);
+        return sw.ToString().TrimEnd('\r', '\n').Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+    }
+
+    /// <summary>
+    /// 手算:<see cref="GunnerSkills"/> 的明细块。主动 101..111 共 11 个;有指令 = 11 减去无指令的 103、108 = 9;已能施放 = 101/108/110/111 = 4;
+    /// 状态行 5 条:0x0c = {103,109}(2 个、带指令 1、能施放 0)、0x11 = {101,102,108,109}(4/3/2)、0x13 = {105}(1/1/0)、
+    /// 0x2a = {106,107,108}(3/2/1)、0xfe = {104}(1/1/0);含类专属状态 = {105,106,107,108} = 4;无入口 = {110} = 1;
+    /// 只落共享状态 = 11 − 1 − 4 = 6(= {101,102,103,104,109,111},其中 111 没有状态号)。
+    /// </summary>
+    private static string[] ExpectedFirstGunnerBlock(string label) => new[]
+    {
+        label + " | 主动 11 | 有指令 9 | 已能施放 4 | 不同状态号 5 | 只落共享状态 6(其中无状态号 1) | 含类专属状态 4 | 无入口 1",
+        "状态号 | 主动技能数 | 带指令数 | 已能施放数 | 作用域",
+        new string('-', 52),
+        "0x0c   |          2 |        1 |          0 | 基类共享",
+        "0x11   |          4 |        3 |          2 | 基类共享",
+        "0x13   |          1 |        1 |          0 | 类专属",
+        "0x2a   |          3 |        2 |          1 | 类专属",
+        "0xfe   |          1 |        1 |          0 | 基类共享",
+    };
+
+    /// <summary>
+    /// 手算:<see cref="FemaleGunnerSkills"/> 的明细块。主动 201..205 共 5 个且都有指令;已能施放 = 205 = 1;
+    /// 状态行 3 条:0x11 = {205}(1/1/1)、0x2a = {201}(1/1/0)、0x2b = {202,203,204}(3/3/0);含类专属状态 = 4;无入口 0;只落共享状态 = 5 − 0 − 4 = 1。
+    /// </summary>
+    private static string[] ExpectedSecondGunnerBlock(string label) => new[]
+    {
+        label + " | 主动 5 | 有指令 5 | 已能施放 1 | 不同状态号 3 | 只落共享状态 1(其中无状态号 0) | 含类专属状态 4 | 无入口 0",
+        "状态号 | 主动技能数 | 带指令数 | 已能施放数 | 作用域",
+        new string('-', 52),
+        "0x11   |          1 |        1 |          1 | 基类共享",
+        "0x2a   |          1 |        1 |          0 | 类专属",
+        "0x2b   |          3 |        3 |          0 | 类专属",
+    };
+
+    [Fact]
+    public void WriteReport_DetailOmittedOrFalse_HasNoDetailSection_AndTrueOnlyAppendsAfterOneBlankLine()
+    {
+        (PvfArchive pvf, byte[] peBytes) = BuildDetailWorld(gunner: true, femaleGunner: true);
+        using (pvf)
+        {
+            string[] omitted = RunDetailReport(pvf, peBytes, DetailCastable, null);
+            string[] off = RunDetailReport(pvf, peBytes, DetailCastable, false);
+            string[] on = RunDetailReport(pvf, peBytes, DetailCastable, true);
+
+            Assert.Equal("技能普查: 角色脚本共 3 个, 客户端二进制=已读入普通节", omitted[0]);
+            Assert.Equal(omitted, off);
+            Assert.DoesNotContain(omitted, l => l.Contains("三、") || l.Contains("明细") || l.Contains("该职业不在角色表"));
+
+            // 打开后:前面逐行就是默认输出(一节、二节一个字不动),然后正好一个空行与标题行,再往后才是明细
+            Assert.True(on.Length > omitted.Length + 2);
+            Assert.Equal(omitted, on.Take(omitted.Length).ToArray());
+            Assert.Equal("", on[omitted.Length]);
+            Assert.Equal("三、单职业分状态明细(严格匿名编号)", on[omitted.Length + 1]);
+        }
+    }
+
+    [Fact]
+    public void WriteReport_Detail_TwoGunnerJobs_ExactSummaryAndTableLines()
+    {
+        (PvfArchive pvf, byte[] peBytes) = BuildDetailWorld(gunner: true, femaleGunner: true);
+        using (pvf)
+        {
+            string[] omitted = RunDetailReport(pvf, peBytes, DetailCastable, null);
+            string[] on = RunDetailReport(pvf, peBytes, DetailCastable, true);
+
+            // 标签按角色表升序的位置给:位置 0(职业 0)= 甲,不在明细里;第一个枪手 = 乙,第二个枪手 = 丙
+            var expected = new List<string> { "", "三、单职业分状态明细(严格匿名编号)" };
+            expected.AddRange(ExpectedFirstGunnerBlock("职业乙"));
+            expected.Add("");
+            expected.AddRange(ExpectedSecondGunnerBlock("职业丙"));
+            Assert.Equal(expected, on.Skip(omitted.Length).ToArray());
+        }
+    }
+
+    [Fact]
+    public void WriteReport_Detail_OnlyFirstGunnerInTable_SecondGunnerPrintsAbsentLine()
+    {
+        (PvfArchive pvf, byte[] peBytes) = BuildDetailWorld(gunner: true, femaleGunner: false);
+        using (pvf)
+        {
+            string[] omitted = RunDetailReport(pvf, peBytes, DetailCastable, null);
+            string[] on = RunDetailReport(pvf, peBytes, DetailCastable, true);
+
+            var expected = new List<string> { "", "三、单职业分状态明细(严格匿名编号)" };
+            expected.AddRange(ExpectedFirstGunnerBlock("职业乙"));
+            expected.Add("");
+            expected.Add("(该职业不在角色表)");
+            Assert.Equal(expected, on.Skip(omitted.Length).ToArray());
+        }
+    }
+
+    [Fact]
+    public void WriteReport_Detail_OnlySecondGunnerInTable_FirstGunnerPrintsAbsentLineAndBlockKeepsPositionalLabel()
+    {
+        (PvfArchive pvf, byte[] peBytes) = BuildDetailWorld(gunner: false, femaleGunner: true);
+        using (pvf)
+        {
+            string[] omitted = RunDetailReport(pvf, peBytes, DetailCastable, null);
+            string[] on = RunDetailReport(pvf, peBytes, DetailCastable, true);
+
+            // 第一个枪手不在角色表 → 先一行"(该职业不在角色表)";第二个枪手在位置 1 → 标签是"职业乙",明细块与上面同一套手算数
+            var expected = new List<string> { "", "三、单职业分状态明细(严格匿名编号)", "(该职业不在角色表)", "" };
+            expected.AddRange(ExpectedSecondGunnerBlock("职业乙"));
+            Assert.Equal(expected, on.Skip(omitted.Length).ToArray());
+        }
+    }
+
+    [Fact]
+    public void WriteReport_Detail_NeitherGunnerInTable_PrintsTwoAbsentLines()
+    {
+        // 既有的合成世界:职业号 10/20/30/40,一个枪手也没有
+        (PvfArchive pvf, byte[] peBytes) = BuildSyntheticWorld();
+        using (pvf)
+        {
+            SkillCensus.PeImage pe = SkillCensus.PeImage.TryParse(peBytes)!;
+            bool SyntheticCastable(int job, int skill) => (job == 10 && skill == 904) || (job == 20 && (skill == 911 || skill == 921)) || (job == 30 && skill == 921);
+
+            var defaultWriter = new StringWriter();
+            Assert.Equal(0, SkillCensus.WriteReport(pvf, pe, defaultWriter, SyntheticCastable));
+            var detailWriter = new StringWriter();
+            Assert.Equal(0, SkillCensus.WriteReport(pvf, pe, detailWriter, SyntheticCastable, detail: true));
+
+            string[] omitted = defaultWriter.ToString().TrimEnd('\r', '\n').Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+            string[] on = detailWriter.ToString().TrimEnd('\r', '\n').Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+            Assert.Equal(
+                new[] { "", "三、单职业分状态明细(严格匿名编号)", "(该职业不在角色表)", "", "(该职业不在角色表)" },
+                on.Skip(omitted.Length).ToArray());
+            Assert.Equal(omitted, on.Take(omitted.Length).ToArray());
+        }
+    }
+
+    [Fact]
+    public void WriteReport_Detail_ThreeClassesAreMutuallyExclusive_SumToActive_AndAgreeWithSectionOne()
+    {
+        (PvfArchive pvf, byte[] peBytes) = BuildDetailWorld(gunner: true, femaleGunner: true);
+        using (pvf)
+        {
+            string[] omitted = RunDetailReport(pvf, peBytes, DetailCastable, null);
+            string[] on = RunDetailReport(pvf, peBytes, DetailCastable, true);
+
+            var summary = new System.Text.RegularExpressions.Regex(
+                @"^(职业.) \| 主动 (\d+) \| 有指令 (\d+) \| 已能施放 (\d+) \| 不同状态号 (\d+) \| 只落共享状态 (\d+)\(其中无状态号 (\d+)\) \| 含类专属状态 (\d+) \| 无入口 (\d+)$");
+            var blocks = on.Skip(omitted.Length)
+                .Select(l => summary.Match(l))
+                .Where(m => m.Success)
+                .ToArray();
+            Assert.Equal(2, blocks.Length);
+
+            foreach (System.Text.RegularExpressions.Match m in blocks)
+            {
+                int[] n = Enumerable.Range(2, 8).Select(g => int.Parse(m.Groups[g].Value)).ToArray();
+                int active = n[0], withCmd = n[1], castable = n[2], states = n[3], onlyShared = n[4], noState = n[5], withClassSpecific = n[6], unmatched = n[7];
+
+                // 三类互斥、合计等于主动技能数;"无状态号"只是"只落共享状态"里的一小部分
+                Assert.Equal(active, onlyShared + withClassSpecific + unmatched);
+                Assert.True(noState <= onlyShared);
+
+                // 与一节同一职业那一行的同名列逐项一致(一节行:职业 | 总技能 | 主动 | 被动 | 有指令主动 | 已能施放 | 起手匹配数 | 可读原生状态数 | 集合)
+                string[] cols = omitted.Single(l => l.StartsWith(m.Groups[1].Value + " ", StringComparison.Ordinal) && l.Contains(" | "))
+                    .Split('|').Select(c => c.Trim()).ToArray();
+                Assert.Equal(active, int.Parse(cols[2]));
+                Assert.Equal(withCmd, int.Parse(cols[4]));
+                Assert.Equal(castable, int.Parse(cols[5]));
+                Assert.Equal(unmatched, int.Parse(cols[6].Split('/')[6]));
+                Assert.Equal(states, int.Parse(cols[7]));
+            }
+        }
+    }
+
+    [Fact]
+    public void WriteReport_Detail_StateScopeAgreesWithSectionTwoHistogramScope()
+    {
+        // 明细里的"基类共享/类专属"与二节直方图里同一状态号的"基类共享(同码)/其它"必须一致(两处各有一份判据,靠这个防漂移)
+        (PvfArchive pvf, byte[] peBytes) = BuildDetailWorld(gunner: true, femaleGunner: true);
+        using (pvf)
+        {
+            string[] omitted = RunDetailReport(pvf, peBytes, DetailCastable, null);
+            string[] on = RunDetailReport(pvf, peBytes, DetailCastable, true);
+
+            int histStart = Array.FindIndex(omitted, l => l.StartsWith("二、", StringComparison.Ordinal));
+            Assert.True(histStart >= 0);
+            var histogramShared = new Dictionary<string, bool>();
+            foreach (string l in omitted.Skip(histStart + 3))
+            {
+                string[] cols = l.Split('|').Select(c => c.Trim()).ToArray();
+                histogramShared[cols[0]] = cols[3].StartsWith("基类共享", StringComparison.Ordinal);
+            }
+
+            var rows = on.Skip(omitted.Length)
+                .Where(l => l.StartsWith("0x", StringComparison.Ordinal))
+                .Select(l => l.Split('|').Select(c => c.Trim()).ToArray())
+                .ToArray();
+            Assert.Equal(8, rows.Length); // 5 + 3 条状态行
+            foreach (string[] cols in rows)
+            {
+                Assert.True(histogramShared.TryGetValue(cols[0], out bool shared), $"二节直方图里没有 {cols[0]}");
+                Assert.Equal(shared, cols[4] == "基类共享");
+            }
+            // 两种作用域都真的出现过(否则这个对照什么也没比)
+            Assert.Contains(rows, c => c[4] == "基类共享");
+            Assert.Contains(rows, c => c[4] == "类专属");
+        }
+    }
+
+    [Fact]
+    public void WriteReport_Detail_TailContainsOnlyFixedWordsAndNumbers()
+    {
+        // 严格匿名:明细段每一行必须落在固定格式的白名单里(空行、标题、总括、表头、横线、状态行、缺席提示),
+        // 技能名、职业名、素材路径、脚本里的任何字都进不来;职业标签只能是 一节 的"职业+一个天干/地支字"。
+        (PvfArchive pvf, byte[] peBytes) = BuildDetailWorld(gunner: true, femaleGunner: true);
+        using (pvf)
+        {
+            string[] omitted = RunDetailReport(pvf, peBytes, DetailCastable, null);
+            string[] on = RunDetailReport(pvf, peBytes, DetailCastable, true);
+
+            var whitelist = new[]
+            {
+                @"^$",
+                @"^三、单职业分状态明细\(严格匿名编号\)$",
+                @"^职业[甲乙丙丁戊己庚辛壬癸子] \| 主动 \d+ \| 有指令 \d+ \| 已能施放 \d+ \| 不同状态号 \d+ \| 只落共享状态 \d+\(其中无状态号 \d+\) \| 含类专属状态 \d+ \| 无入口 \d+$",
+                @"^状态号 \| 主动技能数 \| 带指令数 \| 已能施放数 \| 作用域$",
+                @"^-{52}$",
+                @"^0x[0-9a-f]{2} {3}\| +\d+ \| +\d+ \| +\d+ \| (基类共享|类专属)$",
+                @"^\(该职业不在角色表\)$",
+            }.Select(p => new System.Text.RegularExpressions.Regex(p)).ToArray();
+
+            string[] tail = on.Skip(omitted.Length).ToArray();
+            Assert.NotEmpty(tail);
+            Assert.All(tail, line => Assert.True(whitelist.Any(r => r.IsMatch(line)), $"不在白名单格式里的行: {line}"));
+        }
+    }
+
+    [Theory]
+    [InlineData(0x00, true)]
+    [InlineData(0x0c, true)]
+    [InlineData(0x12, true)]
+    [InlineData(0x13, false)]
+    [InlineData(0x2a, false)]
+    [InlineData(0xfd, false)]
+    [InlineData(0xfe, true)]
+    [InlineData(0xff, false)]
+    public void IsSharedState_BelowBaseLimitOrKnownSharedList_IsShared(int state, bool expectedShared)
+    {
+        // 0x13 是下限(含)起算类专属;0xfe 高于下限,只靠已知共享表算共享;0xfd/0xff 相邻但不在表里
+        Assert.Equal(expectedShared, SkillCensus.IsSharedState(state));
+    }
+
+    [Fact]
+    public void DetailJobIds_AreExactlyTheGunnerJobsFromIsGunner_InAscendingOrder()
+    {
+        IReadOnlyList<int> ids = SkillCensus.DetailJobIds();
+        Assert.Equal(new[] { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob }, ids);
+        Assert.All(ids, id => Assert.True(JobCombatProfile.IsGunner(id)));
+        // 候选范围里其余职业一个也不在
+        Assert.Equal(2, ids.Count);
+    }
+
+    [Fact]
+    public void BuildJobDetail_SplitsByScope_AndCountsSentinelOnlySkillsAsOnlySharedWithoutState()
+    {
+        // 主动 7 个(技能 1..7):0x0c = {3,5}、0x11 = {1,2}、0x2a = {3,4};技能 6 只有纯调用哨兵(有入口、不在任何状态行);技能 7 没有入口。
+        // 含类专属 = {3,4} = 2;出现在任何状态行里的 = {1,2,3,4,5} = 5;只落共享 = 7 − 1 − 2 = 4(= {1,2,5,6});其中无状态号 = 7 − 1 − 5 = 1(= {6})。
+        // 已能施放按 (职业号, 技能号) 判:只有职业 7 的 1 和 3 能;空技能目录 → 各状态的"带指令数"都是 0。
+        var skillToStates = new Dictionary<int, HashSet<int>>
+        {
+            [0x0c] = new() { 3, 5 },
+            [0x11] = new() { 1, 2 },
+            [0x2a] = new() { 3, 4 },
+        };
+
+        SkillCensus.JobDetail d = SkillCensus.BuildJobDetail("职业子", 7, SkillCatalog.Empty, (job, skill) => job == 7 && (skill == 1 || skill == 3),
+            skillToStates, active: 7, activeWithCmd: 6, castable: 2, unmatched: 1);
+
+        Assert.Equal("职业子", d.Label);
+        Assert.Equal((7, 6, 2), (d.Active, d.WithCommand, d.Castable));
+        Assert.Equal((4, 1, 2, 1), (d.OnlyShared, d.NoState, d.WithClassSpecific, d.Unmatched));
+        Assert.Equal(new[] { 0x0c, 0x11, 0x2a }, d.States.Keys);
+        Assert.Equal(new SkillCensus.StateDetail(2, 0, 1), d.States[0x0c]);
+        Assert.Equal(new SkillCensus.StateDetail(2, 0, 1), d.States[0x11]);
+        Assert.Equal(new SkillCensus.StateDetail(2, 0, 1), d.States[0x2a]);
+        Assert.Equal(d.Active, d.OnlyShared + d.WithClassSpecific + d.Unmatched);
+    }
+
+    [Fact]
+    public void WriteDetailSection_FormatsWideNumbersAndSortsRowsByStateNumber()
+    {
+        // 状态行故意先放 0x2a 再放 0x03:输出必须按状态号升序;三位数、两位数的右对齐宽度(10/8/10)与固定词原样
+        var states = new SortedDictionary<int, SkillCensus.StateDetail>
+        {
+            [0x2a] = new(100, 99, 10),
+            [0x03] = new(5, 4, 3),
+        };
+        var details = new Dictionary<int, SkillCensus.JobDetail>
+        {
+            [JobCombatProfile.FemaleGunnerJob] = new("职业子", 120, 100, 12, 30, 2, 80, 10, states),
+        };
+
+        var sw = new StringWriter();
+        SkillCensus.WriteDetailSection(sw, new[] { JobCombatProfile.FemaleGunnerJob }, details);
+
+        Assert.Equal(
+            new[]
+            {
+                "",
+                "三、单职业分状态明细(严格匿名编号)",
+                "职业子 | 主动 120 | 有指令 100 | 已能施放 12 | 不同状态号 2 | 只落共享状态 30(其中无状态号 2) | 含类专属状态 80 | 无入口 10",
+                "状态号 | 主动技能数 | 带指令数 | 已能施放数 | 作用域",
+                new string('-', 52),
+                "0x03   |          5 |        4 |          3 | 基类共享",
+                "0x2a   |        100 |       99 |         10 | 类专属",
+            },
+            sw.ToString().TrimEnd('\r', '\n').Split(new[] { "\r\n", "\n" }, StringSplitOptions.None));
+    }
 }

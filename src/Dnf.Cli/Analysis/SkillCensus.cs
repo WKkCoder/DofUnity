@@ -568,10 +568,14 @@ internal static class SkillCensus
     {
         using DnfAssets assets = DnfAssets.Open(loc.DnfDir);
         PeImage? pe = PeImage.TryLoad(Path.Combine(loc.DnfDir, "DNF.exe"));
-        return WriteReport(assets.Pvf, pe, Console.Out);
+        return WriteReport(assets.Pvf, pe, Console.Out, detail: opts.SkillCensusDetail);
     }
 
-    internal static int WriteReport(PvfArchive pvf, PeImage? pe, TextWriter output, Func<int, int, bool>? isCastable = null)
+    /// <summary>
+    /// 写出普查报告;返回 0 成功,1 读不到角色表。<paramref name="detail"/> 默认关闭:不传(或传 false)时输出与加这个参数之前逐字节相同;
+    /// 打开后在既有输出末尾空一行,追加"三、单职业分状态明细(严格匿名编号)"(只看 <see cref="JobCombatProfile.IsGunner"/> 为真的职业,见 <see cref="WriteDetailSection"/>)。
+    /// </summary>
+    internal static int WriteReport(PvfArchive pvf, PeImage? pe, TextWriter output, Func<int, int, bool>? isCastable = null, bool detail = false)
     {
         var data = new GameData(new PvfScriptSource(pvf));
         IReadOnlyDictionary<int, string>? charList = data.ReadList(GameData.CharacterListPath);
@@ -594,6 +598,7 @@ internal static class SkillCensus
         var histogram = new Dictionary<int, (HashSet<string> Jobs, int SkillCount, bool IsBase, HashSet<uint> LeafClasses, HashSet<int> ImplementedSkills)>();
         var allLabels = new List<string>(jobIds.Length);
         var totalImplementedByJob = 0;
+        var detailByJob = new Dictionary<int, JobDetail>();
 
         for (int idx = 0; idx < jobIds.Length; idx++)
         {
@@ -700,6 +705,11 @@ internal static class SkillCensus
             string kindSummary = $"{sqC}/{dpC}/{lpC}/{bbC}/{psC}/{khC}/{unmatched}";
             string stateList = jobStates.Count == 0 ? "-" : string.Join(",", jobStates.Select(FormatHex));
             output.WriteLine($"{label,-4} | {total,6} | {active,4} | {passive,4} | {activeWithCmd,10} | {castable,16} | {kindSummary,-45} | {jobStates.Count,14} | {stateList}");
+
+            if (detail)
+            {
+                detailByJob[jobId] = BuildJobDetail(label, jobId, catalog, castableFn, skillToStates, active, activeWithCmd, castable, unmatched);
+            }
         }
 
         output.WriteLine();
@@ -722,7 +732,105 @@ internal static class SkillCensus
             output.WriteLine($"{FormatHex(st),-6} | {v.Jobs.Count,10} | {v.SkillCount,14} | {scope,-16} | {recipeStatus,-14} | {v.ImplementedSkills.Count,16} | {jobsJoined}");
         }
 
+        if (detail)
+        {
+            WriteDetailSection(output, DetailJobIds(), detailByJob);
+        }
+
         return 0;
+    }
+
+    /// <summary>"三、单职业分状态明细"里一个状态号一行要的三个数:映射到这个状态的主动技能数、其中带指令的、其中已能施放的。</summary>
+    internal sealed record StateDetail(int Skills, int WithCommand, int Castable);
+
+    /// <summary>
+    /// "三、单职业分状态明细"里一个职业要的全部数(<see cref="BuildJobDetail"/> 算出,<see cref="WriteDetailSection"/> 只管排版)。
+    /// <see cref="OnlyShared"/>、<see cref="WithClassSpecific"/>、<see cref="Unmatched"/> 三类互斥、合计等于 <see cref="Active"/>;
+    /// <see cref="NoState"/> 是 <see cref="OnlyShared"/> 里"有入口、但入口全是没有状态号的纯调用哨兵(-1)"的那几个(它们不在 <see cref="States"/> 的任何一行里)。
+    /// <see cref="States"/> 按状态号升序,一个技能映射到几个状态就在几行里各计一次(与 <see cref="WriteReport"/> 里的 <c>skillToStates</c> 一致)。
+    /// </summary>
+    internal sealed record JobDetail(string Label, int Active, int WithCommand, int Castable, int OnlyShared, int NoState, int WithClassSpecific, int Unmatched,
+        SortedDictionary<int, StateDetail> States);
+
+    /// <summary>
+    /// 状态号是不是"基类共享"(与跨职业直方图里的 <c>IsBase</c> 同一个判据:低于 <see cref="BaseStateLimit"/>,或在 <see cref="KnownSharedStates"/> 里);
+    /// 不是就是"类专属"(各职业自己的"同号异态")。
+    /// </summary>
+    internal static bool IsSharedState(int stateId) => stateId < BaseStateLimit || KnownSharedStates.Contains(stateId);
+
+    /// <summary>
+    /// 从一个职业循环里已有的内存数据算出明细(不重新分析、不碰那个循环):<paramref name="skillToStates"/> = 状态号 → 映射到它的主动技能号集合,
+    /// <paramref name="active"/>/<paramref name="activeWithCmd"/>/<paramref name="castable"/>/<paramref name="unmatched"/> = 一节同名列的数。
+    /// 三类互斥:没有任何入口(<paramref name="unmatched"/>);至少有一个类专属状态(所有类专属状态的技能集合的并);其余(只落共享状态,含只有纯调用哨兵入口的)。
+    /// </summary>
+    internal static JobDetail BuildJobDetail(string label, int jobId, SkillCatalog catalog, Func<int, int, bool> castableFn,
+        Dictionary<int, HashSet<int>> skillToStates, int active, int activeWithCmd, int castable, int unmatched)
+    {
+        var states = new SortedDictionary<int, StateDetail>();
+        var withAnyState = new HashSet<int>();
+        var withClassSpecific = new HashSet<int>();
+        foreach ((int st, HashSet<int> skSet) in skillToStates)
+        {
+            int withCmd = 0;
+            int canCast = 0;
+            foreach (int sid in skSet)
+            {
+                if (catalog.Find(sid)?.HasCommand == true)
+                {
+                    withCmd++;
+                }
+                if (castableFn(jobId, sid))
+                {
+                    canCast++;
+                }
+            }
+            states[st] = new StateDetail(skSet.Count, withCmd, canCast);
+            withAnyState.UnionWith(skSet);
+            if (!IsSharedState(st))
+            {
+                withClassSpecific.UnionWith(skSet);
+            }
+        }
+        int onlyShared = active - unmatched - withClassSpecific.Count;
+        int noState = active - unmatched - withAnyState.Count;
+        return new JobDetail(label, active, activeWithCmd, castable, onlyShared, noState, withClassSpecific.Count, unmatched, states);
+    }
+
+    /// <summary>明细要看的职业号:职业号候选范围(0 到 <see cref="JobLabels"/> 个数减一,即原版 11 个基础职业)里 <see cref="JobCombatProfile.IsGunner"/> 为真的,升序。判断只此一处。</summary>
+    internal static IReadOnlyList<int> DetailJobIds()
+    {
+        return Enumerable.Range(0, JobLabels.Length).Where(JobCombatProfile.IsGunner).ToArray();
+    }
+
+    /// <summary>
+    /// 在既有输出末尾空一行后追加"三、单职业分状态明细(严格匿名编号)":<paramref name="requestedJobs"/> 里每个职业一块(职业之间空一行),
+    /// 先一行总括,再一张按状态号升序的表;请求的职业不在 <paramref name="detailByJob"/>(即不在角色表)就写一行 <c>(该职业不在角色表)</c> 并继续。
+    /// 只输出状态号、个数、一节同一套匿名标签与固定中文词,不输出技能号、技能名、职业名、职业号与素材路径。
+    /// </summary>
+    internal static void WriteDetailSection(TextWriter output, IReadOnlyList<int> requestedJobs, IReadOnlyDictionary<int, JobDetail> detailByJob)
+    {
+        output.WriteLine();
+        output.WriteLine("三、单职业分状态明细(严格匿名编号)");
+        for (int i = 0; i < requestedJobs.Count; i++)
+        {
+            if (i > 0)
+            {
+                output.WriteLine();
+            }
+            if (!detailByJob.TryGetValue(requestedJobs[i], out JobDetail? d))
+            {
+                output.WriteLine("(该职业不在角色表)");
+                continue;
+            }
+            output.WriteLine($"{d.Label} | 主动 {d.Active} | 有指令 {d.WithCommand} | 已能施放 {d.Castable} | 不同状态号 {d.States.Count} | 只落共享状态 {d.OnlyShared}(其中无状态号 {d.NoState}) | 含类专属状态 {d.WithClassSpecific} | 无入口 {d.Unmatched}");
+            output.WriteLine("状态号 | 主动技能数 | 带指令数 | 已能施放数 | 作用域");
+            output.WriteLine(new string('-', 52));
+            foreach (KeyValuePair<int, StateDetail> kv in d.States)
+            {
+                string scope = IsSharedState(kv.Key) ? "基类共享" : "类专属";
+                output.WriteLine($"{FormatHex(kv.Key),-6} | {kv.Value.Skills,10} | {kv.Value.WithCommand,8} | {kv.Value.Castable,10} | {scope}");
+            }
+        }
     }
 
     internal static string FormatHex(int stateId) => "0x" + stateId.ToString("x2", CultureInfo.InvariantCulture);
