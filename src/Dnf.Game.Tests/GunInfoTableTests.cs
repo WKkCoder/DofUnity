@@ -199,6 +199,47 @@ public class GunInfoTableTests
         }
     }
 
+    // ------------------------------------------------------------------ 步 6 补的边界(变异测试暴露)
+
+    [Fact]
+    public void NullRowsHandedToTheConstructorAreSkipped()
+    {
+        var row = new GunInfoRow(1, new[] { 5 }, Seven(1));
+
+        var table = new GunInfoTable(new GunInfoRow[] { null, row, null });
+
+        Assert.Equal(1, table.Count);
+        Assert.Same(row, Assert.Single(table.Rows));
+        Assert.Same(row, table.Row(1));
+        Assert.Null(table.Row(0));
+    }
+
+    [Fact]
+    public void OnlyTheFirstNumberOnASubTypeLineIsTheSubType()
+    {
+        ScriptLine[] lines = { Ints("[sub type]", 3, 9), Ints("[integer]", 1), Strs("[string]", "a", "b", "c") };
+
+        GunInfoTable table = GunInfoTable.Parse(lines);
+
+        Assert.Equal(new[] { 3 }, table.Rows.Select(r => r.SubType).ToArray());
+        Assert.Equal("c", table.Row(3).JumpParticle);
+        Assert.Null(table.Row(9));
+    }
+
+    [Fact]
+    public void NumbersInsideAStringBlockAreSkippedAndDoNotTakeASlot()
+    {
+        // [string] 块里混了一个数:不占槽,字符串槽按字符串出现的先后数
+        var mixed = new ScriptLine("[string]", new[] { S("a"), I(7), S("b"), S("c") });
+
+        GunInfoRow row = GunInfoTable.Parse(new[] { Ints("[sub type]", 0), mixed }).Row(0);
+
+        Assert.Equal("a", row.UpParticle);
+        Assert.Equal("b", row.DownParticle);
+        Assert.Equal("c", row.JumpParticle);
+        Assert.Null(row.FireSoundA);
+    }
+
     // ------------------------------------------------------------------ GameData.GunInfo
 
     private static (byte[] Strings, byte[] Script) EtcBytes()

@@ -323,4 +323,146 @@ public class HeroProjectileTests
         Assert.Throws<ArgumentNullException>(() => new HeroProjectile(null, 0, 0, 0, 0, false));
         Assert.Throws<ArgumentNullException>(() => new HeroProjectileTemplate(null, 0));
     }
+
+    // ------------------------------------------------------------------ G-2 步 6:变异测试补的缺口
+
+    [Fact]
+    public void AParticleThatFliesOnlyAlongYOrOnlyAlongZIsNeitherAHorizontalShotNorAStationaryBurst()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+
+        Assert.Null(Load(w, GunShots.OnlyYPtl));                          // x 轴不动、只有 y 轴在飞:三个轴并不都不动
+        Assert.Null(Load(w, GunShots.OnlyZPtl));                          // x 轴不动、只有 z 轴在飞
+    }
+
+    [Fact]
+    public void ObjectIdZeroIsAValidPassiveObjectAndTheFirstValidEntryWinsOverLaterOnes()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+
+        HeroProjectileTemplate zero = Load(w, GunShots.ZeroIdPtl);
+        Assert.NotNull(zero);                                             // 编号 0 是有效编号(只有负数才是"没有"或动画项)
+        Assert.Equal(GunShots.Bonus[0], zero.Strike.DamageBonus);         // 读到的是编号 0 的被动对象,它指向第 0 把标准枪的攻击信息
+
+        // [object] 里写了两个有效编号:取前一个(第 1 把标准枪的,加成 20),不是后一个(第 4 把的,加成 50)
+        Assert.Equal(GunShots.Bonus[1], Load(w, GunShots.TwoValidPtl).Strike.DamageBonus);
+    }
+
+    [Fact]
+    public void AnObjectWhoseBasicAnimationHasNoFramesGivesNoBullet()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+
+        Assert.Null(Load(w, GunShots.NoFramesPtl));
+        Assert.NotNull(Load(w, GunShots.JumpPtl(0)));                     // 对照:同样的写法、动画有帧的就读得出
+    }
+
+    [Fact]
+    public void ATemplateBuiltByHandWithoutAFlightDefinitionHasNoSpeedAndTheDefaultLife()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        ProjectileTemplate withParticle = Load(w, GunShots.JumpPtl(0)).Flight;
+        var noParticle = new ProjectileTemplate(withParticle.Ani, withParticle.AniPath, withParticle.Strike, null);
+
+        var template = new HeroProjectileTemplate(noParticle, 30);
+
+        Assert.Equal((0.0, 0.0, 0.0), (template.Speed, template.HorizontalSpeed, template.VerticalSpeed));    // 没有飞行定义:原地不动,俯仰角也没用
+        Assert.False(template.VanishOnGround);
+        Assert.Equal(ProjectileTemplate.DefaultLifeMs, template.LifeMs);
+        var p = new HeroProjectile(template, 0, 340, 100, 60, false);
+        Steps(p, 20);
+        Assert.Equal((340.0, 60.0), (p.X, p.Z));
+        Assert.False(p.Finished);
+    }
+
+    [Theory]
+    [InlineData("slide")]
+    [InlineData("stop")]
+    [InlineData("pierce")]
+    public void OnlyAVanishLandingEndsTheBulletOnTheGroundTheOtherWrittenLandingsFlyOn(string landing)
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        HeroProjectileTemplate t = Load(w, GunShots.LandingPtl(landing));       // 速度 500、俯仰 −45°、寿命 500;[slide] / [stop] / [pierce] 占位都按穿透
+        Assert.False(t.VanishOnGround);
+
+        var p = new HeroProjectile(t, 0, 340, 100, 20, false);
+        Steps(p, 10);                                                           // 0.1 秒竖直 −353.553 × 0.1 = −35.36:高度 −15.36,已经过了地面
+        Assert.True(p.Z < 0);
+        Assert.False(p.Finished);
+        Steps(p, 39);                                                           // 490 毫秒
+        Assert.False(p.Finished);
+        Steps(p, 1);
+        Assert.True(p.Finished);                                                // 寿命 500
+    }
+
+    [Fact]
+    public void ABulletWhoseObjectEndsWithItsAnimationVanishesWhenTheAnimationEndsUnlessItLoops()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+
+        // 被动对象写了 [on end of animation]、动画两帧各 100 毫秒不循环(总长 200):.ptl 寿命 1000,可子弹在动画播完时就消失
+        HeroProjectileTemplate once = Load(w, GunShots.AnimEndPtl);
+        Assert.True(once.Flight.DestroyOnAnimationEnd);
+        Assert.Equal(GunShots.AnimEndPtlLifeMs, once.LifeMs);
+        var p = new HeroProjectile(once, 0, 340, 100, 60, false);
+        Steps(p, 19);
+        Assert.False(p.Finished);                                               // 190 毫秒
+        Steps(p, 1);
+        Assert.True(p.Finished);                                                // 200 毫秒:动画播完
+        Assert.False(p.Hit);
+
+        // 同样写了 [on end of animation],可是动画循环:永远播不完,一直飞到 .ptl 的寿命 1000
+        HeroProjectileTemplate loop = Load(w, GunShots.AnimEndLoopingPtl);
+        Assert.True(loop.Flight.DestroyOnAnimationEnd);
+        var q = new HeroProjectile(loop, 0, 340, 100, 60, false);
+        Steps(q, 99);
+        Assert.False(q.Finished);                                               // 990 毫秒
+        Steps(q, 1);
+        Assert.True(q.Finished);                                                // 1000 毫秒:寿命
+    }
+
+    [Fact]
+    public void AZeroStepDoesNotEvenCheckTheGround()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        HeroProjectile onGround = Bullet(w, 0, 340, 0, false);                  // 第 0 把枪落地消失,从地面高度(0)发射
+
+        onGround.Update(0);
+        onGround.Update(-1);
+
+        Assert.False(onGround.Finished);                                        // 非正的步长什么也不做,连"已经落地"也不判
+        Assert.Equal(0.0, onGround.AgeMs);
+        onGround.Update(10);
+        Assert.True(onGround.Finished);                                         // 真走一步才判:高度 0 算落地
+    }
+
+    [Fact]
+    public void TheHitMarkIsNotErasedByALaterPlainVanish()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        HeroProjectile p = Bullet(w, 0, 340, 60, false);
+
+        p.Vanish(true);
+        p.Vanish();
+        p.Vanish(false);
+
+        Assert.True(p.Finished);
+        Assert.True(p.Hit);
+    }
+
+    [Fact]
+    public void AnAsymmetricAttackBoxMirrorsWhenTheBulletFacesLeftAndWorldCoordinatesRoundDownNotTowardZero()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        HeroProjectileTemplate t = Load(w, GunShots.AsymPtl);                   // 框 x 从 −2 起宽 24、y 从 −8 起深 16、z 从 −120 起高 400
+
+        Aabb right = Assert.Single(new HeroProjectile(t, 0, 340, 100, 60, false).AttackBoxes());
+        Assert.Equal((338, 362, 92, 108, -60, 340), (right.MinX, right.MaxX, right.MinY, right.MaxY, right.MinZ, right.MaxZ));
+        Aabb left = Assert.Single(new HeroProjectile(t, 0, 340, 100, 60, true).AttackBoxes());
+        Assert.Equal((318, 342), (left.MinX, left.MaxX));                       // 朝左镜像:x − (−2 + 24) = x − 22 起宽 24
+
+        // 世界坐标向下取整:x −100.5 → −101、y 100.5 → 100、z −0.5 → −1(截断会得到 −100、100、0)
+        Aabb below = Assert.Single(new HeroProjectile(t, 0, -100.5, 100.5, -0.5, false).AttackBoxes());
+        Assert.Equal((-103, -79, 92, 108, -121, 279), (below.MinX, below.MaxX, below.MinY, below.MaxY, below.MinZ, below.MaxZ));
+    }
 }

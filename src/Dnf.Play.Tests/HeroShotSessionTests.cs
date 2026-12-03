@@ -1052,4 +1052,165 @@ public class HeroShotSessionTests
         Assert.Equal(LogLine(2, 16, 0), log[0]);                        // 最旧的 16 行(枪号 0 到 15)被丢掉了
         Assert.Equal(LogLine(2, 79, 0), log[63]);
     }
+
+    // ------------------------------------------------------------------ G-2 步 6:变异测试补的缺口
+
+    [Fact]
+    public void ARowWhoseJumpParticleSlotIsEmptyDoesNotFireAndDoesNotThrow()
+    {
+        AssertSameAsTheWorldWithoutTheGunTable(spec =>
+        {
+            var w = new GunnerLookWorld(spec, 2);
+            return (w, Gunner(w, w.Fx.ShotGunNoJumpSlot, 360));         // 表里有 [sub type] 28 这一行,可是跳射槽是空串
+        });
+
+        using var w2 = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        GunInfoRow row = RoomCombatSession.GunRowOf(DataOf(w2.Assets).GunInfo, Gunner(w2, w2.Fx.ShotGunNoJumpSlot).Hero);
+        Assert.NotNull(row);                                            // 前提:行读得到,只是槽是空的
+        Assert.Equal(GunShots.NoJumpSlotSubType, row.SubType);
+        Assert.Null(row.JumpParticle);
+    }
+
+    [Fact]
+    public void TheWeaponTypeTagIsComparedIgnoringCase()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunCapitalType);
+        Assert.Contains(s.Hero.Outfit.Items, i => i.EquipmentType == "[WEAPON]" && i.SubType == GunShots.CapitalTypeSubType);   // 前提:外观里这件武器的类型标签确实是大写
+
+        GunInfoRow row = RoomCombatSession.GunRowOf(DataOf(w.Assets).GunInfo, s.Hero);
+        Assert.NotNull(row);
+        Assert.Equal(GunShots.CapitalTypeSubType, row.SubType);
+
+        Jump(s, FireSteps);
+
+        Assert.Equal(1, s.HeroShotsFired);                              // 大写的 [WEAPON] 照样是武器、照样射击
+        Assert.Contains(Cues(s), c => c.Key == GunShots.FireSoundA(GunShots.CapitalTypeSubType));
+    }
+
+    [Fact]
+    public void TheFireSoundComesAfterTheSwingSoundInTheSameStep()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[1]);              // 第 1 把:武器声音表有项,空中攻击挥动放 sw_a
+
+        Jump(s, FireSteps);
+
+        List<SoundCue> cues = Cues(s);
+        int swing = cues.FindIndex(c => c.Key == GunnerShapedFixture.GunSounds[0] && c.Kind == SoundCueKind.Effect);
+        int fire = cues.FindIndex(c => c.Key == GunShots.FireSoundA(1) && c.Kind == SoundCueKind.Effect);
+        Assert.True(swing >= 0, "没有挥动声");
+        Assert.True(fire >= 0, "没有开枪声");
+        Assert.True(swing < fire, "先挥动、后开枪:挥动声在前(" + swing + ")、开枪声在后(" + fire + ")");
+    }
+
+    [Fact]
+    public void TheBulletsAdvanceByTheRealStepEvenWhenItIsShorterThanTenMilliseconds()
+    {
+        using var arena = new RoomCombatTests.Arena(new (int X, int Y)[0]);
+        RoomCombatSession s = arena.Session;
+        HeroProjectile shot = Bullet(0, 300);                           // 速度 1000 像素/秒、朝右
+        s.AddHeroShot(shot);
+
+        s.Update(5, 0, 0);                                              // 短帧:一步只有 5 毫秒
+        Assert.Equal(305.0, shot.X, 6);
+        Assert.Equal(5.0, shot.AgeMs, 6);
+
+        s.Update(2.5, 0, 0);
+        Assert.Equal(307.5, shot.X, 6);
+        Assert.Equal(7.5, shot.AgeMs, 6);
+
+        s.Update(30, 0, 0);                                             // 长帧被切成三个 10 毫秒的小步
+        Assert.Equal(337.5, shot.X, 6);
+        Assert.Equal(37.5, shot.AgeMs, 6);
+    }
+
+    [Fact]
+    public void TheBulletSpriteFollowsTheBulletsOwnAnimationClockAndTheFacing()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);              // 子弹动画:两帧各 100 毫秒、循环
+
+        Jump(s, FireSteps);                                             // 子弹年龄 10 毫秒
+        SceneSprite first = s.Build(0).Single(sp => sp.AnimationPath == BulletAni);
+        Assert.Equal(0, first.AniFrame);
+        Assert.False(first.Mirrored);                                   // 朝右:不镜像
+
+        Idle(s, 10);                                                    // 年龄 110 毫秒:第 1 帧(每一步都推进动画才看得到)
+        Assert.Equal(1, s.Build(0).Single(sp => sp.AnimationPath == BulletAni).AniFrame);
+        Idle(s, 10);                                                    // 年龄 210 毫秒:循环回第 0 帧
+        Assert.Equal(0, s.Build(0).Single(sp => sp.AnimationPath == BulletAni).AniFrame);
+    }
+
+    [Fact]
+    public void ABulletDrawnForTheFirstTimeLateStartsAtTheFrameItsAgeCallsFor()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+
+        Jump(s, FireSteps);
+        Idle(s, 14);                                                    // 子弹年龄 150 毫秒,一直没人画过它
+
+        Assert.Equal(1, s.Build(0).Single(sp => sp.AnimationPath == BulletAni).AniFrame);   // 第一次画就快进到年龄 150 对应的第 1 帧
+    }
+
+    [Fact]
+    public void ALeftFacingBulletIsDrawnMirrored()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        for (int i = 0; i < 5; i++)
+        {
+            s.Update(10, -1, 0);                                        // 向左走几步:面朝左
+        }
+        s.Update(10, 0, 0);
+        Assert.True(s.Hero.FacingLeft);
+
+        Jump(s, FireSteps);
+
+        Assert.True(Assert.Single(s.HeroShots).FacingLeft);
+        Assert.True(s.Build(0).Single(sp => sp.AnimationPath == BulletAni).Mirrored);
+    }
+
+    [Fact]
+    public void ABulletHitsOnlyTheFirstCrateItReachesAndIsMarkedAsHit()
+    {
+        var none = new (int X, int Y)[0];
+        using var arena = new RoomCombatTests.Arena(none, objects: Crates(340, 345));   // 受击框 x ∈ [330, 370] 与 [335, 375]
+        RoomCombatSession s = arena.Session;
+        HeroProjectile shot = Bullet(0, 320);
+        s.AddHeroShot(shot);                                            // 第一步飞到 x = 330:攻击框 [322, 338] 与两个箱子的受击框都相交
+
+        arena.Steps(1);
+
+        Assert.Equal(new[] { 1, 0 }, s.Breakables.Select(b => b.HitsTaken).ToArray());   // 只打了先找到的那一个
+        Assert.Equal((1, 1), (s.ObjectsHit, s.HeroShotHits));
+        Assert.True(shot.Finished);
+        Assert.True(shot.Hit);                                          // 打中物件消失,也带"打中"标记
+        Assert.Empty(s.HeroShots);
+    }
+
+    [Fact]
+    public void ABulletsHitStopFreezesTheMonsterItHitButNeverTheHeroAndNeitherDoesHittingACrate()
+    {
+        using (var arena = new RoomCombatTests.Arena(new[] { (340, 100) }, hp: 1000, frozen: true, weaponStun: 150))
+        {
+            RoomCombatSession s = arena.Session;
+            s.AddHeroShot(Bullet(0, 300));
+            s.Update(10, 0, 0);
+            Assert.Equal(1, s.HeroShotHits);
+            Assert.True(s.Monsters[0].PauseMs > 0);                     // 前提:武器命中停顿 150 对子弹的攻击信息算得出正的停顿,怪物定住了
+            Assert.Equal(0.0, s.HeroPauseMs);                           // 主角不定住(与被动对象一样)
+        }
+
+        var none = new (int X, int Y)[0];
+        using (var arena = new RoomCombatTests.Arena(none, objects: Crates(340), weaponStun: 150))
+        {
+            RoomCombatSession s = arena.Session;
+            s.AddHeroShot(Bullet(0, 320));
+            arena.Steps(1);
+            Assert.Equal(1, s.ObjectsHit);
+            Assert.Equal(0.0, s.HeroPauseMs);                           // 打中箱子也不定住主角
+        }
+    }
 }

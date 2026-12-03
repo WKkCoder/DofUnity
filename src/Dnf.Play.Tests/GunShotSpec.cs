@@ -146,4 +146,70 @@ internal static class GunShots
     public const int SecondEntryPitch = 20;
 
     public const int SecondEntryLifeMs = 300;
+
+    // ---- G-2 步 6(变异测试暴露的缺口)追加的合成数据:全是新增的行、.ptl、被动对象与动画,前面那些枪的数据一个字节没动
+
+    /// <summary>行在、可是第 3 个字符串(跳射 .ptl 的槽)是空串的枪的 [sub type]:读成"没有跳射 .ptl",不射击、也不抛异常。</summary>
+    public const int NoJumpSlotSubType = 28;
+
+    /// <summary>
+    /// 武器脚本里 [equipment type] 写成大写 <c>[WEAPON]</c> 的枪的 [sub type]:行里用第 0 把标准枪的 .ptl;类型标签不分大小写(外观链各处都这样比),所以它照样是武器、照样射击。
+    /// </summary>
+    public const int CapitalTypeSubType = 29;
+
+    /// <summary>只有 y 轴在直线飞、x 轴与 z 轴不动:既不是"只沿 x 轴的直线",也不是"三个轴都不动",读不出子弹。</summary>
+    public const string OnlyYPtl = "particle/gtest/bad_onlyy.ptl";
+
+    /// <summary>只有 z 轴在直线飞、x 轴与 y 轴不动:同上。</summary>
+    public const string OnlyZPtl = "particle/gtest/bad_onlyz.ptl";
+
+    /// <summary>落地方式写成 [slide]、[stop]、[pierce] 的 .ptl(<see cref="OtherLandings"/> 里的词):速度 500、俯仰 −45、寿命 500、被动对象是第 0 把标准枪的;占位都按穿透(落地不消失)。</summary>
+    public static string LandingPtl(string kind) => "particle/gtest/land_" + kind + ".ptl";
+
+    public static readonly string[] OtherLandings = { "slide", "stop", "pierce" };
+
+    /// <summary>[object] 里有两个有效编号(第 1 把与第 4 把标准枪的被动对象):取第一个,所以伤害加成是 <c>Bonus[1]</c>。</summary>
+    public const string TwoValidPtl = "particle/gtest/twovalid.ptl";
+
+    /// <summary>被动对象的编号是 0(有效编号;只有负数才是"没有"):这个被动对象用第 0 把标准枪的攻击信息。</summary>
+    public const string ZeroIdPtl = "particle/gtest/zeroid.ptl";
+
+    public const int ZeroObjectId = 0;
+
+    /// <summary>被动对象的基础动画读得到、可是一帧也没有。</summary>
+    public const string NoFramesPtl = "particle/gtest/bad_noframes.ptl";
+
+    public const int NoFramesObjectId = 6162;
+
+    /// <summary>
+    /// 被动对象写了 [on end of animation]、动画是两帧各 100 毫秒不循环的(总长 200 毫秒),.ptl 寿命 <see cref="AnimEndPtlLifeMs"/>(比动画长):子弹在动画播完时(200 毫秒)消失,不等寿命。
+    /// </summary>
+    public const string AnimEndPtl = "particle/gtest/animend.ptl";
+
+    public const int AnimEndObjectId = 6160;
+
+    public const int AnimEndPtlLifeMs = 1000;
+
+    /// <summary>同上,可是动画是循环的(永远播不完):写了 [on end of animation] 也不因此消失,一直飞到 .ptl 的寿命 <see cref="AnimEndPtlLifeMs"/>。</summary>
+    public const string AnimEndLoopingPtl = "particle/gtest/animendloop.ptl";
+
+    public const int AnimEndLoopingObjectId = 6161;
+
+    /// <summary>
+    /// 攻击框左右不对称的子弹:框 x 从 −2 起宽 24(朝右 x ∈ [x − 2, x + 22]、朝左镜像成 [x − 22, x + 2]),y 从 −8 起深 16,z 从 −120 起高 400;
+    /// 速度 500、寿命 500、被动对象用第 0 把标准枪的攻击信息。
+    /// </summary>
+    public const string AsymPtl = "particle/gtest/asym.ptl";
+
+    public const int AsymObjectId = 6163;
+
+    /// <summary>
+    /// 可破坏的木桶(只有 <see cref="GunnerLookWorld.CreateSessionWithCrates"/> 会把它摆进房间):打 1 下就碎,受击框 x 从 −10 起宽 40、y 从 −6 起深 12、z 从 0 起高 60,
+    /// 摆在 y = 100;受击声 <see cref="CrateHitSound"/>、破坏声 <see cref="CrateCrashSound"/>。
+    /// </summary>
+    public const int CrateObjectId = 6170;
+
+    public const string CrateHitSound = "gs_crate_hit";
+
+    public const string CrateCrashSound = "gs_crate_crash";
 }

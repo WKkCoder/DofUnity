@@ -121,8 +121,8 @@ internal sealed class GunnerLookWorld : IDisposable
 
     // ------------------------------------------------------------------ 房间会话
 
-    /// <summary>五块全可走的瓦片、没有怪物与背景的一间空房(怪物由出生点计划给)。</summary>
-    public static RoomMap EmptyMap()
+    /// <summary>五块全可走的瓦片、没有怪物与背景的一间空房(怪物由出生点计划给);<paramref name="objects"/> 是摆在房里的被动物件(G-2 步 6 追加,缺省没有)。</summary>
+    public static RoomMap EmptyMap(IReadOnlyList<PassivePlacement> objects = null)
     {
         var tiles = new List<TileFile>();
         for (int i = 0; i < 5; i++)
@@ -130,7 +130,7 @@ internal sealed class GunnerLookWorld : IDisposable
             tiles.Add(new TileFile("t" + i, new List<KeyValuePair<string, int>>(), 80, new byte[14 * 6]));
         }
         return new RoomMap("map/test/job-look.map", "[normal]", tiles, 50, 80, 120, new List<RoomBackground>(), new List<MapAnimation>(),
-            new List<int[]> { null, null, null, null }, null);
+            new List<int[]> { null, null, null, null }, null, objects);
     }
 
     private static Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> PlanAt(params int[] xs)
@@ -144,6 +144,18 @@ internal sealed class GunnerLookWorld : IDisposable
     {
         RoomCombatSession s = HostedRoomCombat.CreateJobSession(
             Assets, EmptyMap(), new List<RoomGate>(), 300, 100, false, 1, heroVitals, progress, PlanAt(monsterXs), Job);
+        Assert.NotNull(s);
+        return s;
+    }
+
+    /// <summary>
+    /// 同 <see cref="CreateSession"/>,房里在每个 <paramref name="crateXs"/>(进深 100)各摆一个可破坏的木桶(<see cref="GunShots.CrateObjectId"/>,打 1 下就碎;要用带子弹数据的世界)。
+    /// </summary>
+    public RoomCombatSession CreateSessionWithCrates(HeroProgress progress, int[] crateXs, params int[] monsterXs)
+    {
+        var crates = crateXs.Select(x => new PassivePlacement(GunShots.CrateObjectId, x, 100, 0)).ToList();
+        RoomCombatSession s = HostedRoomCombat.CreateJobSession(
+            Assets, EmptyMap(crates), new List<RoomGate>(), 300, 100, false, 1, false, progress, PlanAt(monsterXs), Job);
         Assert.NotNull(s);
         return s;
     }

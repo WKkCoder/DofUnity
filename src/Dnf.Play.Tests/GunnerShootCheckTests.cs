@@ -251,4 +251,99 @@ public class GunnerShootCheckTests
         Assert.False(r.Hit);
         Assert.Empty(r.Log);
     }
+
+    // ------------------------------------------------------------------ G-2 步 6:变异测试补的缺口(判据本身)
+
+    [Fact]
+    public void WithoutAnOutfitTheWornGunKindIsMinusOne()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        TownHero bare = Gunner(w, w.Fx.ShotGuns[0]).Hero;
+        Assert.Equal(0, GunnerShoot.WornGunKind(bare));                 // 前提:有外观时读得到
+
+        bare.Outfit = null;
+
+        Assert.Equal(-1, GunnerShoot.WornGunKind(bare));
+    }
+
+    [Fact]
+    public void ABulletAlreadyInTheAirIsNotMistakenForTheFirstShot()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        HeroProjectileTemplate far = TemplateOf(w, 4);                  // 速度 400、寿命 800:整个探测过程中都还在飞
+
+        // 穿着枪:这一枪是开了,可开枪后场上有两颗,不是"恰好一枪"
+        RoomCombatSession armed = Gunner(w, w.Fx.ShotGuns[0]);
+        Assert.True(armed.AddHeroShot(new HeroProjectile(far, 4, 1000, 100, 50, false)));
+        GunnerShoot.FlightReport a = GunnerShoot.Fly(armed, TemplateOf(w, 0));
+        Assert.True(a.Airborne);
+        Assert.Equal(1, a.Shots);                                       // 前提:主角自己确实开了一枪
+        Assert.False(a.Fired);
+
+        // 没穿武器:没有新开的枪,可场上恰有那一颗,不能因此当成"开枪了"
+        RoomCombatSession bare = Gunner(w, null);
+        Assert.True(bare.AddHeroShot(new HeroProjectile(far, 4, 1000, 100, 50, false)));
+        GunnerShoot.FlightReport b = GunnerShoot.Fly(bare, TemplateOf(w, 0));
+        Assert.True(b.Airborne);
+        Assert.Equal(0, b.Shots);
+        Assert.False(b.Fired);
+    }
+
+    [Fact]
+    public void AFlightThatEndsInAMonsterReportsTheHitAndNoNaturalCause()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0], 600);         // 怪物站在 600(受击框 x ∈ [590, 630]):开枪那一步子弹在 350,约 25 步后碰上
+
+        GunnerShoot.FlightReport r = GunnerShoot.Fly(s, TemplateOf(w, 0));
+
+        Assert.True(r.Airborne);
+        Assert.True(r.Fired);
+        Assert.True(r.Vanished);
+        Assert.True(r.Hit);                                             // 子弹是打中怪物才消失的
+        Assert.Null(r.Cause);                                           // 不是寿命、落地或动画播完
+        Assert.True(r.EndAgeMs < GunShots.LifeMs[0]);
+        Assert.Equal(1, s.Hits);
+        Assert.Equal(new[] { LogLine(2, 0, 1) }, r.Log);
+    }
+
+    [Fact]
+    public void ABulletThatBreaksACrateIsAHitButNotAHurtMonsterAndShowsNoNumber()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = w.CreateSessionWithCrates(w.NewHeroWearing(w.Fx.ShotGuns[0]), new[] { 360 });   // 木桶站在 360(受击框 x ∈ [350, 390]),房里没有怪物
+        Assert.Single(s.Breakables);
+
+        GunnerShoot.HitReport r = GunnerShoot.ShootAtMonster(s, 0);
+
+        Assert.True(r.Airborne);
+        Assert.True(r.Fired);
+        Assert.True(r.Hit);                                             // 子弹打中了东西(木桶)
+        Assert.False(r.Hurt);                                           // ……可是没有怪物挨打
+        Assert.Equal(0, r.Damage);
+        Assert.False(r.Popup);                                          // 打物件不出伤害数字
+        Assert.True(r.Gone);
+        Assert.True(r.Once);
+        Assert.Equal((1, 1, 0), (s.ObjectsHit, s.ObjectsDestroyed, s.Hits));
+        Assert.Equal(new[] { LogLine(2, 0, 1) }, r.Log);
+    }
+
+    [Fact]
+    public void AnotherBulletStillFlyingMeansTheShotIsNotGoneAndALaterSecondHitMeansNotOnce()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[1], 360, 700);    // 近处的怪物被主角的子弹在开枪那一步打中;远处的怪物(受击框 x ∈ [690, 730])等第二颗子弹
+        // 第二颗(第 0 把枪,每步飞 10 像素)从 482 起飞:约 20 步后碰到远处的怪物,晚于开枪那一步、早于"打中之后再看 20 步"的结束
+        Assert.True(s.AddHeroShot(new HeroProjectile(TemplateOf(w, 0), 0, 482, 100, 50, false)));
+
+        GunnerShoot.HitReport r = GunnerShoot.ShootAtMonster(s, 0);
+
+        Assert.True(r.Fired);
+        Assert.True(r.Hit);
+        Assert.True(r.Hurt);
+        Assert.False(r.Gone);                                           // 打中的那一步,场上还有第二颗
+        Assert.False(r.Once);                                           // 打中之后的 20 步里第二颗又打中了远处的怪物:命中数不是一次
+        Assert.Equal(2, s.HeroShotHits);
+        Assert.Equal(2, s.Hits);
+    }
 }
