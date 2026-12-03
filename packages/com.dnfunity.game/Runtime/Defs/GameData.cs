@@ -618,6 +618,21 @@ namespace Dnf.Game
             }
         }
 
+        private GunnerRates _gunnerRates;
+
+        /// <summary>女性枪手的两个节奏系数(data/skill/gunner.sd 的 [float] 块,G-2b);读不到是中性的(1.0, 1.0)。</summary>
+        public GunnerRates GunnerRates
+        {
+            get
+            {
+                if (_gunnerRates == null)
+                {
+                    _gunnerRates = GunnerRates.Parse(ReadScript(GunnerRates.Path));
+                }
+                return _gunnerRates;
+            }
+        }
+
         /// <summary>角色的等级成长(.chr 的 [initial value] 与 [growtype N] 块);<paramref name="chr"/> 为 null 返回没有数据的成长。</summary>
         public CharacterGrowth GetGrowth(CharacterDef chr)
         {

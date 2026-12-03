@@ -358,6 +358,32 @@ public class HeroProjectileTests
     }
 
     [Fact]
+    public void ASingleFrameBulletAnimationIsAcceptedAndTheBulletFires()
+    {
+        // G-2 的变异测试里唯一幸存的变异体(把"动画没有帧"的判断 Frames.Length == 0 改成 <= 1)的补测:
+        // 只有一帧的动画是有帧的、读得出模板、子弹照样飞;只有零帧才读不出(上一个测试)
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+
+        HeroProjectileTemplate t = Load(w, GunShots.SingleFramePtl);
+
+        Assert.NotNull(t);
+        Assert.Single(t.Flight.Ani.Frames);                               // 前提:这个动画确实只有一帧
+        Assert.Equal((500, 0, 500, true), ((int)t.Speed, t.PitchDegrees, t.LifeMs, t.VanishOnGround));
+        Assert.Equal(GunShots.Bonus[0], t.Strike.DamageBonus);            // 被动对象指向第 0 把标准枪的攻击信息
+        var p = new HeroProjectile(t, 0, 340, 100, 60, false);
+        Assert.Equal(0, p.CurrentFrame);
+        Aabb box = Assert.Single(p.AttackBoxes());                        // 唯一的一帧带攻击框:与两帧子弹的框一样
+        Assert.Equal((332, 348, 92, 108, -60, 340), (box.MinX, box.MaxX, box.MinY, box.MaxY, box.MinZ, box.MaxZ));
+        Steps(p, 10);                                                     // 0.1 秒,速度 500:飞 50 像素;循环的单帧动画一直是第 0 帧
+        Assert.Equal((390.0, 60.0, 0), (p.X, p.Z, p.CurrentFrame));
+        Assert.False(p.Finished);
+        Assert.Single(p.AttackBoxes());
+        Steps(p, 40);                                                     // 寿命 500 毫秒
+        Assert.True(p.Finished);
+        Assert.Equal(500.0, p.AgeMs);
+    }
+
+    [Fact]
     public void ATemplateBuiltByHandWithoutAFlightDefinitionHasNoSpeedAndTheDefaultLife()
     {
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);

@@ -1003,6 +1003,9 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>武器 [sub type] 是 <see cref="GunShots.CapitalTypeSubType"/>:脚本里 [equipment type] 写的是大写 <c>[WEAPON]</c>。</summary>
     public LookItem ShotGunCapitalType { get; private set; }
 
+    /// <summary>G-2b 追加:武器 [sub type] 是 <see cref="GunShots.SteepSubType"/>:子弹斜着往下打、寿命很长,在寿命到之前就落地消失。</summary>
+    public LookItem ShotGunSteep { get; private set; }
+
     /// <summary>
     /// 带子弹数据的夹具。构造函数的参数表末尾是 params,没法再追加可选参数,所以经线程内的一次性待用参数把开关交给构造函数(造完立刻清掉,不影响别的线程与别的夹具)。
     /// </summary>
@@ -1121,11 +1124,11 @@ internal sealed class GunnerShapedFixture : IDisposable
             return item;
         }
 
-        // 资料表的一行(与本机数据同样的块结构);十个整数是编的(与 k 有关,看得出没有被解释)
+        // 资料表的一行(与本机数据同样的块结构);十个整数见 GunShots.RowInts(跳射用到的六个是合成的节奏,别的是编的、看得出没有被解释)
         Script etc = NewScript();
         void Row(int subType, string jumpPtl)
         {
-            etc.Tag("[sub type]").Int(subType).Tag("[integer]").Int(Enumerable.Range(0, 10).Select(i => subType * 10 + i).ToArray()).Tag("[/integer]")
+            etc.Tag("[sub type]").Int(subType).Tag("[integer]").Int(GunShots.RowInts(subType)).Tag("[/integer]")
                 .Tag("[string]").Str("particle/gtest/up" + subType + ".ptl", "particle/gtest/down" + subType + ".ptl", jumpPtl, GunShots.FireSoundA(subType),
                     GunShots.FireSoundB(subType), GunShots.HitSound(subType), GunShots.HeadHitSound(subType)).Tag("[/string]");
         }
@@ -1224,6 +1227,17 @@ internal sealed class GunnerShapedFixture : IDisposable
         Ptl(GunShots.AsymPtl, 500, 0, 500, null, "[passive object]", ("", GunShots.AsymObjectId));
         Obj("shotasym.obj", GunShots.AsymObjectId, "animation/shotasym.ani", "attackinfo/shot0.atk", 0);
 
+        // G-2b 追加:只有一帧的子弹动画(循环、带攻击框)
+        scripts.Add((objDir + "animation/shotone.ani", BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)15, new[] { -8, -8, -120, 16, 16, 400 }), frames: 1)));
+        Ptl(GunShots.SingleFramePtl, 500, 0, 500, "[vanish]", "[passive object]", ("", GunShots.SingleFrameObjectId));
+        Obj("shotone.obj", GunShots.SingleFrameObjectId, "animation/shotone.ani", "attackinfo/shot0.atk", 0);
+
+        // G-2b 追加:陡射枪(速度 500、俯仰 −45°、寿命 1000、落地消失):从枪口斜着打到地上,在寿命之前落地(标准的五把没有一把在寿命里落得了地)。行的节奏与第 0 把一样
+        Ptl(GunShots.SteepPtl, GunShots.SteepSpeed, GunShots.SteepPitch, GunShots.SteepLifeMs, "[vanish]", "[passive object]", ("", GunShots.SteepObjectId));
+        Obj("shotsteep.obj", GunShots.SteepObjectId, aniRel, "attackinfo/shot0.atk", 0);
+        Row(GunShots.SteepSubType, GunShots.SteepPtl);
+        ShotGunSteep = Gun(GunShots.SteepSubType);
+
         // 可破坏的木桶(与出口那个空壳物件不同,放在 breakableobject 目录下):打 1 下就碎。基础动画一帧带受击框(类型 14)
         const string crateDir = "passiveobject/mapobject/breakableobject/";
         scripts.Add((crateDir + "gcrate.obj", NewScript()
@@ -1252,6 +1266,29 @@ internal sealed class GunnerShapedFixture : IDisposable
             .Tag("[push aside]").Int(10).Build()));
         int chrAt = scripts.FindIndex(t => t.Name == chrPath);
         scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[jumpattack info]").Str("attackinfo/jump.atk").Build()));
+
+        // ---- G-2b 追加:跳射的四个动作(角色脚本的 [etc motion] 下标 5 到 8;下标 0 到 4 是读不到的占位路径)与女性两个系数的小表。动作里都没有攻击框
+        if (spec.AirMotions)
+        {
+            string dirName = ChrDir.Substring("character/".Length).TrimEnd('/');
+            string bodyImage = "Character/" + dirName + "/Equipment/Avatar/skin/gt_body0000.img";
+            string animDir = ChrDir + "animation/";
+            scripts.Add((animDir + "gs_ready.ani", BuildAni(bodyImage, false, (0, GunShots.ReadyHoldMs, true, null))));
+            scripts.Add((animDir + "gs_right.ani", BuildAni(bodyImage, false, (0, GunShots.HandFrameMs, true, null), (1, GunShots.HandFrameMs, true, null))));
+            scripts.Add((animDir + "gs_left.ani", BuildAni(bodyImage, false, (1, GunShots.HandFrameMs, true, null), (0, GunShots.HandFrameMs, true, null))));
+            scripts.Add((animDir + "gs_end.ani", BuildAni(bodyImage, false, (0, GunShots.EndFrameMs, true, null), (1, GunShots.EndFrameMs, true, null))));
+            chrAt = scripts.FindIndex(t => t.Name == chrPath);
+            // G-2b 变异测试补的缺口:spec.BrokenAirMotion(5 到 8)那一个动作写成读不到的路径,另外三个照常
+            string Etc(int index, string path) => spec.BrokenAirMotion == index ? "animation/gs_missing.ani" : path;
+            scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[etc motion]")
+                .Str("animation/gs_pad0.ani", "animation/gs_pad1.ani", "animation/gs_pad2.ani", "animation/gs_pad3.ani", "animation/gs_pad4.ani",
+                    Etc(5, GunShots.ReadyAni), Etc(6, GunShots.RightAni), Etc(7, GunShots.LeftAni), Etc(8, GunShots.EndAni)).Build()));
+        }
+        if (spec.RatesFile)
+        {
+            scripts.Add((Dnf.Game.GunnerRates.Path, NewScript().Tag("[float]").Str("sl start size rate").Int(2).Str(Dnf.Game.GunnerRates.DrawSpeedKey).Float(GunShots.FemaleDrawSpeedRate)
+                .Str(Dnf.Game.GunnerRates.ShootDelayKey).Float(GunShots.FemaleShootDelayRate).Tag("[/float]").Build()));
+        }
     }
 }
 

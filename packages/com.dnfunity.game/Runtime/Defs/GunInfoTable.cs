@@ -4,13 +4,16 @@ using Dnf.Data;
 
 // 本项目自己的设计(G-2,神枪手线第 2 件):枪手各把枪的射击资料表(etc/gunnerdefaultguninfo.etc)。
 // 行的结构取自本机数据的观察(不是原生读码的结果):一把枪一行,先是武器的 [sub type](0 到 4 对应五种枪),再是 [integer] 块的十个整数,最后是 [string] 块的七个字符串;
-// 七个字符串的含义取自它们的内容(前三个是三份 .ptl,文件名分别带上、下、跳,后四个是声音标签),也是推断;十个整数的含义没有核对,按原样存着、一个也不解释。
+// 七个字符串的含义取自它们的内容(前三个是三份 .ptl,文件名分别带上、下、跳,后四个是声音标签),也是推断;十个整数按原样存着(RawInts)。
+// G-2b 起,跳射用到的六个整数有了名字(位置与含义来自台账 E-517 第 (2) 条的原生读码结果,取值不入库):
+// [1] 每次起跳最多几发、[2] 跳射冲量、[3] 开火延迟 tA(毫秒量级)、[4] 开火后到可接下一发的间隔、[5] 收枪动画的千分速度基数、[9] 挥击(起手)动画的千分速度基数;
+// 其余四个([0] 连发长度参数、[6]、[7]、[8])仍只存着、不解释(地面连发、技能系数等不在跳射范围内)。
 namespace Dnf.Game
 {
     /// <summary>
     /// 枪手资料表里的一行:一种枪的射击资料。字符串槽的顺序是:上射 .ptl、下射 .ptl、跳射 .ptl、开枪声 A、开枪声 B、命中声、爆头命中声
     /// (空串与缺项一律读成 null;路径与标签都按文件里写的原样给出,路径是 PVF 根目录下的完整路径)。
-    /// <see cref="RawInts"/> 是 [integer] 块里的整数,按文件里的顺序原样存着,不截断、不补齐、不解释。
+    /// <see cref="RawInts"/> 是 [integer] 块里的整数,按文件里的顺序原样存着,不截断、不补齐;跳射用到的六个另有具名读取(<see cref="MaxJumpShots"/> 等,越界为 null)。
     /// </summary>
     public sealed class GunInfoRow
     {
@@ -21,6 +24,24 @@ namespace Dnf.Game
         public const int FireSoundBSlot = 4;
         public const int HitSoundSlot = 5;
         public const int HeadHitSoundSlot = 6;
+
+        /// <summary>每次起跳最多几发(L)在整数块里的位置(E-517 第 (2) 条的 [1])。</summary>
+        public const int MaxJumpShotsIndex = 1;
+
+        /// <summary>跳射冲量的位置([2]):水平反冲速度的大小,也是垂直速度公式里的加数。</summary>
+        public const int JumpImpulseIndex = 2;
+
+        /// <summary>开火延迟 tA 的位置([3],毫秒量级,还要乘攻速倍率)。</summary>
+        public const int FireDelayIndex = 3;
+
+        /// <summary>开火后到可接下一发的间隔的位置([4],毫秒量级,同一个倍率;tB = tA + 它)。</summary>
+        public const int FireGapIndex = 4;
+
+        /// <summary>收枪(与换弹)动画的千分速度基数的位置([5])。</summary>
+        public const int HolsterSpeedIndex = 5;
+
+        /// <summary>挥击(跳射的起手)动画的千分速度基数的位置([9])。</summary>
+        public const int SwingSpeedIndex = 9;
 
         private readonly IReadOnlyList<string> _strings;
 
@@ -34,7 +55,7 @@ namespace Dnf.Game
         /// <summary>武器的 [sub type]。</summary>
         public int SubType { get; }
 
-        /// <summary>[integer] 块里的整数,原样(含义未核对)。没有这个块是空表。</summary>
+        /// <summary>[integer] 块里的整数,原样。没有这个块是空表。</summary>
         public IReadOnlyList<int> RawInts { get; }
 
         /// <summary>上射(向上开枪)的 .ptl。</summary>
@@ -57,6 +78,30 @@ namespace Dnf.Game
 
         /// <summary>子弹爆头命中的声音(现在没有人用,只存着)。</summary>
         public string HeadHitSound => StringAt(HeadHitSoundSlot);
+
+        /// <summary>整数块里第 <paramref name="index"/> 个整数;整数不够长(越界、负下标)是 null——调用方据此"这把枪不射击",不抛异常。</summary>
+        public int? IntAt(int index)
+        {
+            return (uint)index < (uint)RawInts.Count ? RawInts[index] : (int?)null;
+        }
+
+        /// <summary>每次起跳最多几发(L);整数不够长为 null。</summary>
+        public int? MaxJumpShots => IntAt(MaxJumpShotsIndex);
+
+        /// <summary>跳射冲量;整数不够长为 null。</summary>
+        public int? JumpImpulse => IntAt(JumpImpulseIndex);
+
+        /// <summary>开火延迟 tA 的基数(毫秒量级);整数不够长为 null。</summary>
+        public int? FireDelayMs => IntAt(FireDelayIndex);
+
+        /// <summary>开火后到可接下一发的间隔的基数(毫秒量级);整数不够长为 null。</summary>
+        public int? FireGapMs => IntAt(FireGapIndex);
+
+        /// <summary>收枪动画的千分速度基数;整数不够长为 null。</summary>
+        public int? HolsterSpeedBase => IntAt(HolsterSpeedIndex);
+
+        /// <summary>挥击(起手)动画的千分速度基数;整数不够长为 null。</summary>
+        public int? SwingSpeedBase => IntAt(SwingSpeedIndex);
 
         /// <summary>第 <paramref name="slot"/> 个字符串;越界与空串是 null。</summary>
         public string StringAt(int slot)
