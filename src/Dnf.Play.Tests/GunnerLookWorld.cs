@@ -32,6 +32,20 @@ internal sealed class GunnerLookWorld : IDisposable
         Data = Fx.BuildLookGameData();
     }
 
+    /// <summary>
+    /// G-2(跳跃射击)追加:带枪手子弹数据的世界(<paramref name="shots"/> 见 <see cref="GunShotSpec"/>:资料表、跳射 .ptl、被动对象、子弹动画、八件合成武器、角色脚本里的 [jumpattack info]),
+    /// 其余与上面的构造一样;<paramref name="job"/> 可以是 0(鬼剑士档案:造"带枪的鬼剑士"对照会话)。
+    /// </summary>
+    public GunnerLookWorld(GunShotSpec shots, int job, bool alsoSwordman = false, bool damageModel = false)
+    {
+        Job = job;
+        Profile = JobCombatProfile.For(job);
+        Fx = alsoSwordman
+            ? GunnerShapedFixture.WithShots(shots, Profile.ChrPath, Profile.JobTag, Profile.EquipRoot, damageModel, job, EquipRules.SwordmanJob)
+            : GunnerShapedFixture.WithShots(shots, Profile.ChrPath, Profile.JobTag, Profile.EquipRoot, damageModel, job);
+        Data = Fx.BuildLookGameData();
+    }
+
     public int Job { get; }
 
     public JobCombatProfile Profile { get; }
@@ -119,6 +133,18 @@ internal sealed class GunnerLookWorld : IDisposable
             new List<int[]> { null, null, null, null }, null);
     }
 
+    /// <summary>同 <see cref="EmptyMap()"/>,房里另摆 <paramref name="objects"/>(被动物件;G-2 步 6 追加)。</summary>
+    public static RoomMap EmptyMapWith(IReadOnlyList<PassivePlacement> objects)
+    {
+        var tiles = new List<TileFile>();
+        for (int i = 0; i < 5; i++)
+        {
+            tiles.Add(new TileFile("t" + i, new List<KeyValuePair<string, int>>(), 80, new byte[14 * 6]));
+        }
+        return new RoomMap("map/test/job-look.map", "[normal]", tiles, 50, 80, 120, new List<RoomBackground>(), new List<MapAnimation>(),
+            new List<int[]> { null, null, null, null }, null, objects);
+    }
+
     private static Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> PlanAt(params int[] xs)
     {
         RoomMonsterSpawn[] plan = xs.Select(x => HostedRoomFixture.Spawn(GunnerShapedFixture.MonsterCode, x)).ToArray();
@@ -130,6 +156,18 @@ internal sealed class GunnerLookWorld : IDisposable
     {
         RoomCombatSession s = HostedRoomCombat.CreateJobSession(
             Assets, EmptyMap(), new List<RoomGate>(), 300, 100, false, 1, heroVitals, progress, PlanAt(monsterXs), Job);
+        Assert.NotNull(s);
+        return s;
+    }
+
+    /// <summary>
+    /// 同 <see cref="CreateSession"/>,房里在每个 <paramref name="crateXs"/>(进深 100)各摆一个可破坏的木桶(<see cref="GunShots.CrateObjectId"/>,打 1 下就碎;要用带子弹数据的世界)。
+    /// </summary>
+    public RoomCombatSession CreateSessionWithCrates(HeroProgress progress, int[] crateXs, params int[] monsterXs)
+    {
+        var crates = crateXs.Select(x => new PassivePlacement(GunShots.CrateObjectId, x, 100, 0)).ToList();
+        RoomCombatSession s = HostedRoomCombat.CreateJobSession(
+            Assets, EmptyMapWith(crates), new List<RoomGate>(), 300, 100, false, 1, false, progress, PlanAt(monsterXs), Job);
         Assert.NotNull(s);
         return s;
     }

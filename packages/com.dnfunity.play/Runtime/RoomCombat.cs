@@ -1632,6 +1632,7 @@ namespace Dnf.Play
                 if (hero.IsAttacking)
                 {
                     EmitSwingCues(hero);
+                    TryFireJumpShot(hero);       // 联网枪手的空中攻击开一枪(G-2):不满足条件是空操作
                 }
             }
         }
@@ -1899,6 +1900,7 @@ namespace Dnf.Play
             session.UseSkillBar(skillBar);                                           // 联网主角的底栏来源(I-6):B、D 类为 null,空操作
             session.UseJobProfile(profile);                                          // 职业战斗档案(G-1):没有档案是空操作
             session.UseJobLook(look);                                                // 联网枪手的服务端外观(G-1b):没有是空操作
+            session.UseHeroShots(data);                                              // 联网枪手的跳跃射击(G-2):没有枪手档案时发射条件不成立,是空操作
             session.UseStatuses(data.ActiveStatuses);                                // 怪物招式带的异常状态(M43,E-136)
             // 脚本召唤([SUMMON MONSTER],E-134):造怪走同一个构造器,等级夹到难度表这一档的行数以内;要在 AttachActs 之前装,预读才知道读哪些怪物
             session.UseSummons((code, level, index) => builder.Build(index, new RoomMonsterSpawn(code, 0, 0, 0, 0, 0, 0, 0, "[fixed]", "[normal]"),
@@ -2204,6 +2206,7 @@ namespace Dnf.Play
             EmitMonsterCues();
             ResolveHits();
             ResolveHeroObjectHits();
+            StepHeroShots(deltaMs);        // 联网枪手的子弹:飞一步、判命中、收走消失的(G-2),没有子弹是空操作
             ResolveMonsterHits();
             ResolveProjectileHits();
             ResolvePassiveHits();
@@ -4461,6 +4464,7 @@ namespace Dnf.Play
                     extra.Add(s);
                 }
             }
+            AddHeroShotSprites(extra, projection);
             foreach (FieldDrop d in _drops)
             {
                 SceneSprite s = d.Sprite(_dropSprites, projection);

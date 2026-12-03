@@ -84,6 +84,10 @@ internal static class GunnerCheck
     public static int Run(DnfLocation loc, Options opts, IReadOnlyList<string> positional)
     {
         string sub = positional.Count == 1 ? positional[0] : string.Empty;
+        if (sub == "shoot")
+        {
+            return GunnerShoot.Run(loc, opts);      // G-2:联网枪手的跳跃射击(最小子弹)的本机数据核对,在 GunnerShoot.cs
+        }
         if (sub != "profile" && sub != "combat" && sub != "look")
         {
             throw new UserError("gunner-check 需要一个子命令: profile|combat|look");

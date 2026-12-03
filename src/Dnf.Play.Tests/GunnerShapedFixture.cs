@@ -366,6 +366,9 @@ internal sealed class GunnerShapedFixture : IDisposable
         var lookImages = new List<(string Name, byte[] Data)>();
         AddLookData(scripts, lookImages, chrPath, root, jobTag);
 
+        // G-2(跳跃射击)追加的子弹数据:只有 WithShots 造的夹具才有,别的用法这一行什么也不做
+        AddShotData(scripts, lookImages, chrPath, root, jobTag);
+
         var files = new List<TestData.PvfFileSpec>();
         var strings = new List<byte[]>();
         foreach (string s in _pool)
@@ -967,6 +970,288 @@ internal sealed class GunnerShapedFixture : IDisposable
         // 字符串表最后生成(标记流里存的是它的序号)
         source.AddBytes(Dnf.Game.GameData.StringTablePath, TestData.BuildStringTable(pool.Select(s => Encoding.ASCII.GetBytes(s)).ToList()));
         return new Dnf.Game.GameData(source);
+    }
+
+    // ====================================================================== G-2:枪手跳跃射击的子弹数据
+    // 追加在夹具原有数据之外,只有 WithShots 造的夹具才有(别的用法数据与追加之前逐字节相同):etc 资料表、每把枪的跳射 .ptl、被动对象 .obj 与攻击信息 .atk、
+    // 子弹的动画与图、八件合成武器(部位 10,武器 [sub type] 见 GunShots)、角色脚本里空中攻击自己的攻击信息 [jumpattack info]。参数的字面数全在 GunShots 里。
+
+    /// <summary>子弹的图(PVF 里的图包路径;动画里写的是去掉 sprite/ 的写法)。</summary>
+    public const string ShotBulletImage = "sprite/gtest/shot/bullet.img";
+
+    [ThreadStatic]
+    private static GunShotSpec _pendingShots;
+
+    /// <summary>造夹具时给的子弹数据开关;没给(夹具原来的用法)是 null。</summary>
+    public GunShotSpec Shots { get; private set; }
+
+    /// <summary>标准枪的武器,下标 = 武器 [sub type](0 到 4);没有子弹数据时是 null。</summary>
+    public IReadOnlyList<LookItem> ShotGuns { get; private set; }
+
+    /// <summary>武器 [sub type] 是 <see cref="GunShots.MissingFileSubType"/>:资料表里有这一行,可是行里写的 .ptl 文件不存在。</summary>
+    public LookItem ShotGunMissingFile { get; private set; }
+
+    /// <summary>武器 [sub type] 是 <see cref="GunShots.FallbackSubType"/>:被动对象没有 [attack info],子弹用空中攻击自己的。</summary>
+    public LookItem ShotGunFallback { get; private set; }
+
+    /// <summary>武器 [sub type] 是 <see cref="GunShots.StationarySubType"/>:跳射 .ptl 没有任何轴的运动,子弹留在枪口直到寿命到了。</summary>
+    public LookItem ShotGunStationary { get; private set; }
+
+    /// <summary>武器 [sub type] 是 <see cref="GunShots.NoJumpSlotSubType"/>:资料表里有这一行,可是跳射 .ptl 的槽是空串。</summary>
+    public LookItem ShotGunNoJumpSlot { get; private set; }
+
+    /// <summary>武器 [sub type] 是 <see cref="GunShots.CapitalTypeSubType"/>:脚本里 [equipment type] 写的是大写 <c>[WEAPON]</c>。</summary>
+    public LookItem ShotGunCapitalType { get; private set; }
+
+    /// <summary>
+    /// 带子弹数据的夹具。构造函数的参数表末尾是 params,没法再追加可选参数,所以经线程内的一次性待用参数把开关交给构造函数(造完立刻清掉,不影响别的线程与别的夹具)。
+    /// </summary>
+    public static GunnerShapedFixture WithShots(GunShotSpec shots, string chrPath, string jobTag, string equipRoot, bool damageModel, params int[] jobs)
+    {
+        _pendingShots = shots;
+        try
+        {
+            return new GunnerShapedFixture(chrPath, jobTag, equipRoot, false, null, null, damageModel, jobs);
+        }
+        finally
+        {
+            _pendingShots = null;
+        }
+    }
+
+    /// <summary>把 <paramref name="tail"/> 接在 <paramref name="head"/> 后面(两段都是标记流脚本:各带两字节魔数,后一段的魔数不要)。</summary>
+    private static byte[] SpliceScripts(byte[] head, byte[] tail)
+    {
+        var merged = new byte[head.Length + tail.Length - 2];
+        Buffer.BlockCopy(head, 0, merged, 0, head.Length);
+        Buffer.BlockCopy(tail, 2, merged, head.Length, tail.Length - 2);
+        return merged;
+    }
+
+    /// <summary>子弹的 .ani:<paramref name="frames"/> 帧(默认两帧)各 100 毫秒、<paramref name="loop"/> 为真时循环,每帧一块框(子弹的是攻击框类型 15);帧偏移 (-3, -4)。</summary>
+    private static byte[] BuildShotAni(string image, (ushort Type, int[] Values) attackBox, bool loop = true, int frames = 2)
+    {
+        var specs = new List<TestData.AniFrameSpec>();
+        for (int k = 0; k < frames; k++)
+        {
+            var f = new TestData.AniFrameSpec { ImageIndex = 0, FrameIndex = k, X = -3, Y = -4 };
+            f.Props.Add((12, TestData.LE32(100)));
+            f.Boxes.Add(attackBox);
+            specs.Add(f);
+        }
+        return TestData.BuildAni(new[] { image }, loop ? new (ushort, byte[])[] { (0, new byte[] { 1 }) } : new (ushort, byte[])[0], specs);
+    }
+
+    private void AddShotData(List<(string Name, byte[] Data)> scripts, List<(string Name, byte[] Data)> images, string chrPath, string root, string jobTag)
+    {
+        GunShotSpec spec = _pendingShots;
+        if (spec == null)
+        {
+            return;
+        }
+        Shots = spec;
+        const string objDir = "passiveobject/gtest/";
+        const string aniRel = "animation/shot.ani";
+        string weaponRoot = AvatarImageRoot.Substring(0, AvatarImageRoot.LastIndexOf('/')) + "/weapon/gun";
+        var items = (List<LookItem>)LookItems;
+        var objectList = NewScript();
+
+        // 子弹的动画与图:攻击框是一块很高的板(见 GunShots),命中测试不依赖主角发射时离地多高
+        scripts.Add((objDir + aniRel, BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)15, new[] { -8, -8, -120, 16, 16, 400 }))));
+        images.Add((ShotBulletImage, BuildFramesImg(2, 240, 200, 20)));
+
+        // 一个跳射 .ptl:x 轴直线、速度、俯仰角(rotation angle 的 y 分量)、寿命、可选的落地方式,[object] 里写被动对象编号
+        void Ptl(string path, int speed, int pitch, int life, string landing, string objectType, params (string Path, int Arg)[] objects)
+        {
+            Script s = NewScript().Tag("[x axis]").Tag("[move type]").Str("[straight line]").Tag("[move variable 1]").Int(speed, speed)
+                .Tag("[rotation angle]").Int(0, pitch, 0).Tag("[life time]").Int(life);
+            if (landing != null)
+            {
+                s.Tag("[landing type]").Str(landing);
+            }
+            if (objectType != null)
+            {
+                s.Tag("[object type]").Str(objectType);
+            }
+            if (objects.Length > 0)
+            {
+                s.Tag("[object]");
+                foreach ((string objectPath, int arg) in objects)
+                {
+                    s.Str(objectPath).Int(arg);
+                }
+                s.Tag("[/object]");
+            }
+            scripts.Add((path, s.Build()));
+        }
+
+        // 一个被动对象:基础动画(可以指向不存在的文件、可以不写)、攻击信息(可以不写、可以指向不存在的文件)、时限、"动画播完就消失"
+        void Obj(string file, int id, string motion, string attack, int limitMs, bool onEnd = false)
+        {
+            Script s = NewScript();
+            if (motion != null)
+            {
+                s.Tag("[basic motion]").Str(motion);
+            }
+            if (attack != null)
+            {
+                s.Tag("[attack info]").Str(attack);
+            }
+            if (onEnd)
+            {
+                s.Tag("[object destroy condition]").Str("[on end of animation]");
+            }
+            else if (limitMs > 0)
+            {
+                s.Tag("[object destroy condition]").Str("[time limite]").Int(limitMs);
+            }
+            scripts.Add((objDir + file, s.Build()));
+            objectList.Int(id).Str("gtest/" + file);
+        }
+
+        LookItem Gun(int subType, string type = "[weapon]")
+        {
+            int b = 30 + subType;                        // 武器图的编号(与既有的 2 到 10 错开),文件 gun<B 四位>b.img
+            string equPath = root + "/weapon/gun/g2_gun_" + subType + ".equ";
+            scripts.Add((equPath, NewScript().Tag("[equipment type]").Str(type).Tag("[animation job]").Str(jobTag).Tag("[variation]").Int(3, b)
+                .Tag("[layer variation]").Int(2000).Str("gunb").Tag("[sub type]").Int(subType).Build()));
+            images.Add((weaponRoot + "/gun" + b.ToString("D4") + "b.img", BuildFramesImg(2, 100 + subType, 120, 90)));
+            var item = new LookItem(LookCodeBase + 40 + subType, 10, type, equPath);
+            items.Add(item);
+            return item;
+        }
+
+        // 资料表的一行(与本机数据同样的块结构);十个整数是编的(与 k 有关,看得出没有被解释)
+        Script etc = NewScript();
+        void Row(int subType, string jumpPtl)
+        {
+            etc.Tag("[sub type]").Int(subType).Tag("[integer]").Int(Enumerable.Range(0, 10).Select(i => subType * 10 + i).ToArray()).Tag("[/integer]")
+                .Tag("[string]").Str("particle/gtest/up" + subType + ".ptl", "particle/gtest/down" + subType + ".ptl", jumpPtl, GunShots.FireSoundA(subType),
+                    GunShots.FireSoundB(subType), GunShots.HitSound(subType), GunShots.HeadHitSound(subType)).Tag("[/string]");
+        }
+
+        var guns = new LookItem[5];
+        for (int k = 0; k < 5; k++)
+        {
+            int id = GunShots.ObjectIdBase + k;
+            Ptl(GunShots.JumpPtl(k), GunShots.Speed[k], GunShots.PitchDegrees[k], GunShots.PtlLifeMs[k], GunShots.VanishOnGround[k] ? "[vanish]" : null, "[passive object]", ("", id));
+            Obj("shot" + k + ".obj", id, aniRel, "attackinfo/shot" + k + ".atk", GunShots.ObjectLimitMs[k]);
+            scripts.Add((objDir + "attackinfo/shot" + k + ".atk", NewScript().Tag("[damage bonus]").Int(GunShots.Bonus[k])
+                .Tag("[damage reaction]").Tag("[damage]").Tag("[push aside]").Int(25).Build()));
+            Row(k, GunShots.JumpPtl(k));
+            guns[k] = Gun(k);
+        }
+        ShotGuns = guns;
+
+        // 行在、.ptl 文件不存在的枪;被动对象没有 [attack info] 的枪(用空中攻击自己的,见下面的 [jumpattack info])
+        Row(GunShots.MissingFileSubType, GunShots.MissingPtl);
+        ShotGunMissingFile = Gun(GunShots.MissingFileSubType);
+        Ptl(GunShots.FallbackPtl, GunShots.FallbackSpeed, 0, GunShots.PtlLifeMs[0], "[vanish]", "[passive object]", ("", GunShots.FallbackObjectId));
+        Obj("shotfallback.obj", GunShots.FallbackObjectId, aniRel, null, 0);
+        Row(GunShots.FallbackSubType, GunShots.FallbackPtl);
+        ShotGunFallback = Gun(GunShots.FallbackSubType);
+
+        // 原地爆发的枪:.ptl 里没有任何轴的运动(与本机数据里手炮的跳射同形),被动对象用第 0 把标准枪的攻击信息
+        scripts.Add((GunShots.StationaryPtl, NewScript().Tag("[life time]").Int(GunShots.StationaryLifeMs).Tag("[landing type]").Str("[vanish]")
+            .Tag("[object type]").Str("[passive object]").Tag("[object]").Str("").Int(GunShots.StationaryObjectId).Tag("[/object]").Build()));
+        Obj("shotstationary.obj", GunShots.StationaryObjectId, aniRel, "attackinfo/shot0.atk", 0);
+        Row(GunShots.StationarySubType, GunShots.StationaryPtl);
+        ShotGunStationary = Gun(GunShots.StationarySubType);
+
+        // 只给 HeroProjectileTemplate.Load 的单元测试用的 .ptl(不挂武器):每个都读不出子弹,另有一个"第二对才是被动对象"的
+        int firstId = GunShots.ObjectIdBase;
+        scripts.Add((GunShots.NotHorizontalPtl, NewScript().Tag("[x axis]").Tag("[move type]").Str("[straight line]").Tag("[move variable 1]").Int(800, 800)
+            .Tag("[y axis]").Tag("[move type]").Str("[straight line]").Tag("[move variable 1]").Int(100, 100)
+            .Tag("[life time]").Int(500).Tag("[object type]").Str("[passive object]").Tag("[object]").Str("").Int(firstId).Tag("[/object]").Build()));
+        Ptl(GunShots.ZeroSpeedPtl, 0, 0, 500, "[vanish]", "[passive object]", ("", firstId));
+        Ptl(GunShots.AnimationObjectPtl, 800, 0, 500, "[vanish]", "[animation]", ("", firstId));
+        Ptl(GunShots.NoObjectPtl, 800, 0, 500, "[vanish]", "[passive object]");
+        Ptl(GunShots.UnknownObjectPtl, 800, 0, 500, "[vanish]", "[passive object]", ("", 6999));
+        Ptl(GunShots.NoAnimationPtl, 800, 0, 500, "[vanish]", "[passive object]", ("", 6150));
+        Obj("badnoani.obj", 6150, "animation/missing.ani", "attackinfo/shot0.atk", 0);
+        Ptl(GunShots.NoMotionPtl, 800, 0, 500, "[vanish]", "[passive object]", ("", 6151));
+        Obj("badnomotion.obj", 6151, null, "attackinfo/shot0.atk", 0);
+        Ptl(GunShots.MissingAtkPtl, 800, 0, 500, "[vanish]", "[passive object]", ("", 6152));
+        Obj("badnoatk.obj", 6152, aniRel, "attackinfo/missing.atk", 0);
+        Ptl(GunShots.SecondEntryPtl, GunShots.SecondEntrySpeed, GunShots.SecondEntryPitch, GunShots.SecondEntryLifeMs, "[vanish]", "[passive object]",
+            ("gtest/a.ani", -1), ("", GunShots.ObjectIdBase + 2));
+        // 缺标签的退化(也不挂武器):x 轴直线与速度、被动对象,没有 [rotation angle]、[life time]、[landing type];第 0 把标准枪的被动对象没有时限,第 3 把的有
+        foreach (int k in new[] { 0, 3 })
+        {
+            scripts.Add((GunShots.BarePtl(k), NewScript().Tag("[x axis]").Tag("[move type]").Str("[straight line]").Tag("[move variable 1]").Int(GunShots.BareSpeed, GunShots.BareSpeed)
+                .Tag("[object type]").Str("[passive object]").Tag("[object]").Str("").Int(GunShots.ObjectIdBase + k).Tag("[/object]").Build()));
+        }
+
+        // ---- G-2 步 6(变异测试暴露的缺口)追加:全是新增的行、.ptl、被动对象与动画,上面那些枪的数据一个字节没动
+        // 行在、跳射槽是空串的枪;[equipment type] 写成大写 [WEAPON] 的枪(行里用第 0 把标准枪的 .ptl)
+        Row(GunShots.NoJumpSlotSubType, string.Empty);
+        ShotGunNoJumpSlot = Gun(GunShots.NoJumpSlotSubType);
+        Row(GunShots.CapitalTypeSubType, GunShots.JumpPtl(0));
+        ShotGunCapitalType = Gun(GunShots.CapitalTypeSubType, "[WEAPON]");
+
+        // 飞行只沿 y 轴或只沿 z 轴(x 轴不动):读不出子弹
+        foreach ((string path, string axis) in new[] { (GunShots.OnlyYPtl, "[y axis]"), (GunShots.OnlyZPtl, "[z axis]") })
+        {
+            scripts.Add((path, NewScript().Tag(axis).Tag("[move type]").Str("[straight line]").Tag("[move variable 1]").Int(800, 800)
+                .Tag("[life time]").Int(500).Tag("[object type]").Str("[passive object]").Tag("[object]").Str("").Int(firstId).Tag("[/object]").Build()));
+        }
+
+        // 落地方式写 [slide]、[stop]、[pierce]:都按穿透
+        foreach (string kind in GunShots.OtherLandings)
+        {
+            Ptl(GunShots.LandingPtl(kind), 500, -45, 500, "[" + kind + "]", "[passive object]", ("", firstId));
+        }
+
+        // [object] 里两个有效编号(第 1 把与第 4 把标准枪的):取第一个;编号 0 是有效编号(被动对象用第 0 把标准枪的攻击信息)
+        Ptl(GunShots.TwoValidPtl, 800, 0, 500, "[vanish]", "[passive object]", ("", GunShots.ObjectIdBase + 1), ("", GunShots.ObjectIdBase + 4));
+        Ptl(GunShots.ZeroIdPtl, 800, 0, 500, "[vanish]", "[passive object]", ("", GunShots.ZeroObjectId));
+        Obj("shotzero.obj", GunShots.ZeroObjectId, aniRel, "attackinfo/shot0.atk", 0);
+
+        // 基础动画读得到、可是一帧也没有
+        scripts.Add((objDir + "animation/empty.ani", BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)15, new[] { -8, -8, -120, 16, 16, 400 }), frames: 0)));
+        Ptl(GunShots.NoFramesPtl, 800, 0, 500, "[vanish]", "[passive object]", ("", GunShots.NoFramesObjectId));
+        Obj("badnoframes.obj", GunShots.NoFramesObjectId, "animation/empty.ani", "attackinfo/shot0.atk", 0);
+
+        // "动画播完就消失":不循环的两帧动画(总长 200 毫秒)与 [on end of animation];.ptl 寿命 1000 比动画长。另有一个动画循环的同款
+        scripts.Add((objDir + "animation/shotend.ani", BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)15, new[] { -8, -8, -120, 16, 16, 400 }), loop: false)));
+        Ptl(GunShots.AnimEndPtl, 500, 0, GunShots.AnimEndPtlLifeMs, null, "[passive object]", ("", GunShots.AnimEndObjectId));
+        Obj("shotend.obj", GunShots.AnimEndObjectId, "animation/shotend.ani", "attackinfo/shot0.atk", 0, onEnd: true);
+        Ptl(GunShots.AnimEndLoopingPtl, 500, 0, GunShots.AnimEndPtlLifeMs, null, "[passive object]", ("", GunShots.AnimEndLoopingObjectId));
+        Obj("shotendloop.obj", GunShots.AnimEndLoopingObjectId, aniRel, "attackinfo/shot0.atk", 0, onEnd: true);
+
+        // 攻击框左右不对称的子弹(看得出朝左时的镜像)
+        scripts.Add((objDir + "animation/shotasym.ani", BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)15, new[] { -2, -8, -120, 24, 16, 400 }))));
+        Ptl(GunShots.AsymPtl, 500, 0, 500, null, "[passive object]", ("", GunShots.AsymObjectId));
+        Obj("shotasym.obj", GunShots.AsymObjectId, "animation/shotasym.ani", "attackinfo/shot0.atk", 0);
+
+        // 可破坏的木桶(与出口那个空壳物件不同,放在 breakableobject 目录下):打 1 下就碎。基础动画一帧带受击框(类型 14)
+        const string crateDir = "passiveobject/mapobject/breakableobject/";
+        scripts.Add((crateDir + "gcrate.obj", NewScript()
+            .Tag("[width]").Int(20, 20).Tag("[layer]").Str("[normal]").Tag("[pass type]").Str("[do not pass]")
+            .Tag("[basic motion]").Str("animation/gstand.ani")
+            .Tag("[int data]").Int(1, 1, 1, 0, 0, 30, 1).Tag("[/int data]")
+            .Tag("[string data]").Str("", "", "", "", GunShots.CrateHitSound, GunShots.CrateCrashSound).Tag("[/string data]").Build()));
+        scripts.Add((crateDir + "animation/gstand.ani", BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)14, new[] { -10, -6, 0, 40, 12, 60 }), frames: 1)));
+        objectList.Int(GunShots.CrateObjectId).Str("MapObject/BreakableObject/GCrate.obj");
+
+        // 编号 −1 也有一行(指向第 0 把标准枪的被动对象):−1 是"没写被动对象编号"的哨兵值,读 .ptl 时不能拿它去查表
+        objectList.Int(-1).Str("gtest/shot0.obj");
+
+        // 资料表本身(可以不放:读不到资料表的世界)
+        if (spec.EtcFile)
+        {
+            scripts.Add((Dnf.Game.GunInfoTable.Path, etc.Build()));
+        }
+
+        // passiveobject.lst 末尾追加上面的被动对象(出口物件那十行不动)
+        int listAt = scripts.FindIndex(t => t.Name == "passiveobject/passiveobject.lst");
+        scripts[listAt] = (scripts[listAt].Name, SpliceScripts(scripts[listAt].Data, objectList.Build()));
+
+        // 空中攻击自己的攻击信息:角色脚本末尾追加 [jumpattack info](加成 JumpAttackBonus,与标准枪的都不同)
+        scripts.Add((ChrDir + "attackinfo/jump.atk", NewScript().Tag("[damage bonus]").Int(GunShots.JumpAttackBonus).Tag("[damage reaction]").Tag("[damage]")
+            .Tag("[push aside]").Int(10).Build()));
+        int chrAt = scripts.FindIndex(t => t.Name == chrPath);
+        scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[jumpattack info]").Str("attackinfo/jump.atk").Build()));
     }
 }
 

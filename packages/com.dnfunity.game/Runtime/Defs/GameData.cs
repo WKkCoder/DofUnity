@@ -603,6 +603,21 @@ namespace Dnf.Game
             }
         }
 
+        private GunInfoTable _gunInfo;
+
+        /// <summary>枪手各把枪的射击资料(etc/gunnerdefaultguninfo.etc,G-2);缺文件是空表(没有一把枪能射击)。</summary>
+        public GunInfoTable GunInfo
+        {
+            get
+            {
+                if (_gunInfo == null)
+                {
+                    _gunInfo = GunInfoTable.Parse(ReadScript(GunInfoTable.Path));
+                }
+                return _gunInfo;
+            }
+        }
+
         /// <summary>角色的等级成长(.chr 的 [initial value] 与 [growtype N] 块);<paramref name="chr"/> 为 null 返回没有数据的成长。</summary>
         public CharacterGrowth GetGrowth(CharacterDef chr)
         {
