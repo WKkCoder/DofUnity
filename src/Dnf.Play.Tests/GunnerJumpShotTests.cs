@@ -104,6 +104,24 @@ public class GunnerJumpShotTests
     }
 
     [Fact]
+    public void TheDelayAndTheGapAreTruncatedEvenWhereRoundingToEvenWouldGoUp()
+    {
+        // 倍率 0.5:47 × 0.5 = 23.5 → 23、63 × 0.5 = 31.5 → 31(四舍五入到偶数会是 24 与 32;上一条的 22.5 恰好舍到偶数 22,测不出来)
+        AssertPlan(GunnerJumpShot.PlanFor(Row(2, 5, 47, 63, 1000, 1000), false, 2.0, null), 2, 23, 31, 2.0, 2.0, 5);
+    }
+
+    [Fact]
+    public void AMicroscopicAttackRateStillMakesAPlanWhereZeroTimesStayZeroAndTheRestClamp()
+    {
+        // 攻速倍率是最小的正数:倍率 = 1 ÷ 它 = 无穷。0 × 无穷 = 非数,当 0(时间 0 还是 0,不是 1);10 × 无穷夹在 int 上限;
+        // 千分速度 = 截断(1000 × 极小) = 0 → 取下限 1 → 0.001
+        double tiny = double.Epsilon;
+
+        AssertPlan(GunnerJumpShot.PlanFor(Row(1, 0, 0, 0, 1000, 1000), false, tiny, null), 1, 0, 0, 0.001, 0.001, 0);
+        AssertPlan(GunnerJumpShot.PlanFor(Row(1, 0, 10, 0, 1000, 1000), false, tiny, null), 1, int.MaxValue, 0, 0.001, 0.001, 0);
+    }
+
+    [Fact]
     public void TheSpeedPermilleIsTruncatedAndNeverBelowOne()
     {
         // 起手千分速度 = 截断(1500 × 1.0) / 1000;收枪 = 截断(250 × 3.0 = 750) / 1000

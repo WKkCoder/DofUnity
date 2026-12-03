@@ -98,6 +98,31 @@ public sealed class GunShotLogPumpTests
     }
 
     [Fact]
+    public void Lines_that_wait_together_are_delivered_in_the_order_the_bullets_vanished()
+    {
+        // 第 1 把枪、怪物站在 360:第一发打中怪物(先消失,hit=1),第二发飞到寿命尽头没打中(后消失,hit=0)。整段都不取,最后一次取:两行按产生的先后交出
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, 1, 360);
+        for (int i = 0; i < SettleSteps; i++)
+        {
+            Step(s, i);
+        }
+        var received = new List<string>();
+        var pump = new GunShotLogPump(() => s, received.Add);
+
+        int delivered = pump.Pump();
+
+        Assert.Equal(2, delivered);
+        Assert.Equal(
+            new[]
+            {
+                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=1",
+                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=0",
+            },
+            received);
+    }
+
+    [Fact]
     public void Nothing_is_delivered_without_a_session_or_without_a_log()
     {
         var received = new List<string>();

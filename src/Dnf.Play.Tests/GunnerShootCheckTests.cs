@@ -41,13 +41,17 @@ public class GunnerShootCheckTests
     /// 独立于 <see cref="GunnerShoot.Fly"/> 的落地步:同样的起跳、同样的按键(离地后一直按到落地),自己数到主角第一次回到地面的那一步(按下攻击键的那一步是第 0 步)。
     /// 一次起跳里主角被每一发的冲量推着,落地的步数随开枪的数与时刻而变,所以每个会话都要自己跑一遍来取。
     /// </summary>
-    private static int LandingOracle(RoomCombatSession s)
+    private static int LandingOracle(RoomCombatSession s, int wait = 0)
     {
         TownHero hero = s.Hero;
         s.Update(10, 0, 0, false, true);
         while (hero.Z <= 0)
         {
             s.Update(10, 0, 0, false, false);
+        }
+        for (int i = 0; i < wait && hero.Z > 0; i++)
+        {
+            s.Update(10, 0, 0, false, false);                          // 离地后先空等 wait 步再开始按攻击键(ShootAtMonster 的 wait)
         }
         for (int step = 0; step < 1000; step++)
         {
@@ -473,6 +477,106 @@ public class GunnerShootCheckTests
         Assert.False(r.Once);
     }
 
+    // ------------------------------------------------------------------ G-2b 步 8:变异测试补的缺口(判据本身的探测)
+
+    /// <summary>每个探测的帮手:让会话里的主角站稳(上一次探测之后落地、恢复),再来下一次。</summary>
+    private static void Settle(RoomCombatSession s)
+    {
+        for (int i = 0; i < 60; i++)
+        {
+            s.Update(10, 0, 0, false, false);
+        }
+        Assert.Equal(0.0, s.Hero.Z);
+    }
+
+    [Fact]
+    public void ASecondProbeOnTheSameSessionReportsOnlyItsOwnDamageAndItsOwnHitCount()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[3], 360, 360);     // 3 号枪一次起跳 1 发;两只怪物各挨一发
+        GunnerShoot.HitReport first = GunnerShoot.ShootAtMonster(s, 0);
+        Assert.True(first.Hit);
+        Assert.True(first.Damage > 0);
+        Assert.Equal((first.Damage, 1), (s.TotalDamage, s.HeroShotHits));    // 前提:第一次探测之后,会话里已经有伤害和命中记录
+        long damageBefore = s.TotalDamage;
+        Settle(s);
+
+        GunnerShoot.HitReport second = GunnerShoot.ShootAtMonster(s, 0);
+
+        Assert.True(second.Airborne);
+        Assert.True(second.Hit);
+        Assert.Equal(s.TotalDamage - damageBefore, second.Damage);       // 第二次的伤害只算这一次探测里新增的
+        Assert.Equal(1, second.ShotHits);                                // 命中数也只算这一次(会话的累计是 2)
+        Assert.Equal(2, s.HeroShotHits);
+        Assert.Equal(1, second.Shots);
+        Assert.True(second.Once);
+        Assert.Equal(new[] { LogLine(2, 3, 1) }, second.Log);
+    }
+
+    [Fact]
+    public void OnlyTheFirstHitIsMeasuredEvenWhenALaterBulletBreaksACrateBehindTheMonster()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = w.CreateSessionWithCrates(w.NewHeroWearing(w.Fx.ShotGuns[1]), new[] { 420 }, 360);   // 怪物站在 360、木桶站在 420(受击框 x ∈ [410, 450])
+
+        GunnerShoot.HitReport r = GunnerShoot.ShootAtMonster(s, 0);
+
+        // 1 号枪两发:第一颗打中近处的怪物(怪物挨一击、放伤害数字),第二颗飞过死掉的怪物、打碎木桶(没有怪物挨打、没有数字)——记下来的是第一次命中
+        Assert.True(r.Hit);
+        Assert.True(r.Hurt);
+        Assert.True(r.Damage > 0);
+        Assert.Equal(s.TotalDamage, r.Damage);                           // 总伤害全是怪物挨的那一下
+        Assert.True(r.Popup);
+        Assert.True(r.Gone);
+        Assert.Equal((2, 2), (r.Shots, r.ShotHits));
+        Assert.Equal((1, 1, 1), (s.Hits, s.ObjectsHit, s.ObjectsDestroyed));
+        Assert.Equal(new[] { LogLine(2, 1, 1), LogLine(2, 1, 1) }, r.Log);
+        Assert.True(r.Once);
+    }
+
+    [Theory]
+    [InlineData(0, 3)]      // 0 号枪(起手 100、tA 40、tB 100):放行在按下之后第 13、23、33 步;起跳后马上按,落地之前三发都放得出
+    [InlineData(70, 1)]     // 空等 70 步再按:剩下的空中时间只够第一发
+    [InlineData(80, 0)]     // 空等 80 步:一发也来不及
+    public void WaitingBeforeThePressLeavesLessAirTimeForTheShots(int wait, int shots)
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        int landing = LandingOracle(Gunner(w, w.Fx.ShotGuns[0]), wait);
+        Assert.Equal(shots, new[] { 13, 23, 33 }.Count(step => step < landing));      // 参照:落地那一步到点的放行被打断
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+
+        GunnerShoot.HitReport r = GunnerShoot.ShootAtMonster(s, wait);
+
+        Assert.True(r.Airborne);
+        Assert.Equal(shots, r.Shots);
+        Assert.Equal(shots > 0, r.Fired);
+        Assert.Equal(shots, r.Log.Count);
+    }
+
+    [Fact]
+    public void AHeroThatCannotLeaveTheGroundIsReportedAsNotAirborneByBothProbes()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+
+        RoomCombatSession lying = Gunner(w, w.Fx.ShotGuns[0]);
+        lying.Update(10, 0, 0, false, false);
+        Assert.True(lying.Hero.BeginDown());                             // 倒地:起不了跳
+        GunnerShoot.FlightReport flight = GunnerShoot.Fly(lying, TemplateOf(w, 0));
+        Assert.False(flight.Airborne);
+        Assert.False(flight.Fired);
+        Assert.Equal(0, flight.Shots);
+        Assert.Empty(flight.Releases);
+
+        RoomCombatSession grounded = Gunner(w, w.Fx.ShotGuns[0], 360);
+        grounded.Hero.JumpPower = 0.0;                                   // 按了跳跃键也离不了地
+        GunnerShoot.HitReport hit = GunnerShoot.ShootAtMonster(grounded, 0);
+        Assert.False(hit.Airborne);
+        Assert.False(hit.Fired);
+        Assert.False(hit.Hit);
+        Assert.Equal(0, hit.Shots);
+        Assert.Empty(hit.Log);
+    }
+
     // ------------------------------------------------------------------ CheckSequence:把观察与节奏方案对一遍
 
     /// <summary>只要一份子弹配方(合成的观察不飞,用不上会话)。</summary>
@@ -806,6 +910,28 @@ public class GunnerShootCheckTests
         r.Releases[1].Step = 10;
         r.Releases[2].Step = 10;
         Assert.False(GunnerShoot.CheckSequence(r, plan, false, template, "枪")[TimesCheck].Ok);
+    }
+
+    [Fact]
+    public void TheHolsterIsNotDueWhenLandingCutTheShotsShortEvenIfTheNominalHolsterTimeIsEarlierThanLanding()
+    {
+        // 开火延迟 0、间隔 0:三发都在起手一结束就到点,可一步最多一发,放行步号顺延成 9、10、11;收枪的名义时刻(起手 + 3 × tB = 100 毫秒)在第 9 步,比第 11 步的落地早。
+        // 落地在第 11 步打断了第三发:发数没放够,不进收枪——不能只看"名义时刻早于落地"
+        var plan = new AirShotPlan(3, 0, 0, 1.0, 1.0, 0.0);
+        var r = new GunnerShoot.FlightReport { Airborne = true, OpeningBaseMs = 100.0, Shots = 2, LandingStep = 11 };
+        r.Releases.Add(new GunnerShoot.ReleaseReport { Step = 9, Hand = 1, Number = 1 });
+        r.Releases.Add(new GunnerShoot.ReleaseReport { Step = 10, Hand = 2, Number = 2 });
+        HeroProjectileTemplate template = AnyTemplate();
+
+        List<(bool Ok, string What)> checks = GunnerShoot.CheckSequence(r, plan, false, template, "枪");
+
+        Assert.True(checks[ShotCountCheck].Ok);                          // 前提:该开 2 枪(第三发的第 11 步就是落地那一步)
+        Assert.True(checks[TimesCheck].Ok);
+        Assert.True(checks[HandsCheck].Ok);
+        Assert.True(checks[HolsterCheck].Ok);                            // 观察没进收枪(ReachedHolster 缺省为假)= 该没进
+
+        r.ReachedHolster = true;                                         // 观察说进了收枪,可是发数没放够
+        Assert.False(GunnerShoot.CheckSequence(r, plan, false, template, "枪")[HolsterCheck].Ok);
     }
 
     [Fact]

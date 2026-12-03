@@ -1278,9 +1278,11 @@ internal sealed class GunnerShapedFixture : IDisposable
             scripts.Add((animDir + "gs_left.ani", BuildAni(bodyImage, false, (1, GunShots.HandFrameMs, true, null), (0, GunShots.HandFrameMs, true, null))));
             scripts.Add((animDir + "gs_end.ani", BuildAni(bodyImage, false, (0, GunShots.EndFrameMs, true, null), (1, GunShots.EndFrameMs, true, null))));
             chrAt = scripts.FindIndex(t => t.Name == chrPath);
+            // G-2b 变异测试补的缺口:spec.BrokenAirMotion(5 到 8)那一个动作写成读不到的路径,另外三个照常
+            string Etc(int index, string path) => spec.BrokenAirMotion == index ? "animation/gs_missing.ani" : path;
             scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[etc motion]")
                 .Str("animation/gs_pad0.ani", "animation/gs_pad1.ani", "animation/gs_pad2.ani", "animation/gs_pad3.ani", "animation/gs_pad4.ani",
-                    GunShots.ReadyAni, GunShots.RightAni, GunShots.LeftAni, GunShots.EndAni).Build()));
+                    Etc(5, GunShots.ReadyAni), Etc(6, GunShots.RightAni), Etc(7, GunShots.LeftAni), Etc(8, GunShots.EndAni)).Build()));
         }
         if (spec.RatesFile)
         {

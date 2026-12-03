@@ -935,6 +935,33 @@ public class HeroShotSessionTests
         AssertNoShot(s);
     }
 
+    [Fact]
+    public void OnlyAGunnerSessionThatHasShotDataHooksTheHeroToTheSequenceDelegates()
+    {
+        // 联网枪手(职业 2 与 5)装了子弹数据:主角挂上"问方案"与"攻击键按着吗"两个委托
+        foreach (int job in new[] { 2, 5 })
+        {
+            using var w = new GunnerLookWorld(GunShotSpec.Standard, job);
+            RoomCombatSession gunner = Gunner(w, w.Fx.ShotGuns[0]);
+            Assert.NotNull(gunner.Hero.AirShotPlanSource);
+            Assert.NotNull(gunner.Hero.AirShotAttackHeld);
+        }
+        // 鬼剑士(职业 0)带着同一份子弹数据:什么也不挂(空中攻击与没有这个功能时一字不差)
+        using (var w = new GunnerLookWorld(GunShotSpec.Standard, 0))
+        {
+            RoomCombatSession swordsman = w.CreateSession(w.NewHero(), false, 360);
+            Assert.Null(swordsman.Hero.AirShotPlanSource);
+            Assert.Null(swordsman.Hero.AirShotAttackHeld);
+        }
+        // 枪手档案、可是没有子弹数据(null):也什么都不挂
+        var jump = new HeroStrikeInfo(-50, 0, false);
+        using var arena = new RoomCombatTests.Arena(new[] { (900, 100) }, chr: AvatarFixture.ActionChrPath, jump: jump, monsterSpeed: 0);
+        arena.Session.UseJobProfile(JobCombatProfile.For(2));
+        arena.Session.UseHeroShots(null);
+        Assert.Null(arena.Session.Hero.AirShotPlanSource);
+        Assert.Null(arena.Session.Hero.AirShotAttackHeld);
+    }
+
     // ------------------------------------------------------------------ 取枪与枪口
 
     [Fact]

@@ -7,11 +7,12 @@ namespace Dnf.Play.Tests;
 /// </summary>
 internal sealed class GunShotSpec
 {
-    private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true)
+    private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1)
     {
         EtcFile = etcFile;
         AirMotions = airMotions;
         RatesFile = ratesFile;
+        BrokenAirMotion = brokenAirMotion;
     }
 
     /// <summary>标准的一套:有 <c>etc/gunnerdefaultguninfo.etc</c>、角色脚本的跳射四个动作(G-2b)与女性系数小表(G-2b)。</summary>
@@ -26,8 +27,24 @@ internal sealed class GunShotSpec
     /// <summary>G-2b:没有 <c>data/skill/gunner.sd</c>(女性系数读不到):按 1.0。</summary>
     public static GunShotSpec WithoutRatesFile { get; } = new GunShotSpec(true, ratesFile: false);
 
+    /// <summary>
+    /// G-2b 变异测试补的缺口:角色脚本的 <c>[etc motion]</c> 里跳射四个动作只有下标 <paramref name="etcIndex"/>(5 到 8)那一个写成读不到的路径、另外三个都读得到:
+    /// 序列要四个动作齐了才走,缺任何一个都只是普通的空中攻击。
+    /// </summary>
+    public static GunShotSpec WithoutAirMotion(int etcIndex)
+    {
+        if (etcIndex < 5 || etcIndex > 8)
+        {
+            throw new ArgumentOutOfRangeException(nameof(etcIndex), etcIndex, "跳射的四个动作是 [etc motion] 的下标 5 到 8");
+        }
+        return new GunShotSpec(true, brokenAirMotion: etcIndex);
+    }
+
     /// <summary>是否放 <c>etc/gunnerdefaultguninfo.etc</c>。</summary>
     public bool EtcFile { get; }
+
+    /// <summary><c>[etc motion]</c> 里被写成读不到的路径的那一个跳射动作的下标(5 到 8);-1 是四个都读得到。</summary>
+    public int BrokenAirMotion { get; }
 
     /// <summary>是否在角色脚本里放 <c>[etc motion]</c>(含跳射四个动作的 .ani)。</summary>
     public bool AirMotions { get; }
