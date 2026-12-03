@@ -247,6 +247,49 @@ public class HeroShotSessionTests
         Assert.Equal(new[] { LogLine(2, 1, 0) }, Log(s));
     }
 
+    [Fact]
+    public void AStationaryGunsBulletStaysAtTheMuzzleUntilItsLifeEndsThenLogsAMiss()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary);        // 跳射 .ptl 没有任何轴的运动:速度 0,寿命 360
+
+        Jump(s, FireSteps);
+        double muzzleZ = s.Hero.Z + 48;
+        HeroProjectile shot = Assert.Single(s.HeroShots);
+        Assert.Equal(GunShots.StationarySubType, shot.Gun);
+        Assert.Equal((340.0, 100.0), (shot.X, shot.Y));                 // 主角 x 300 + 枪口前移 40;开枪那一步也飞了第一段,可是速度是 0
+        Assert.Equal(muzzleZ, shot.Z, 6);
+
+        Idle(s, 34);                                                    // 开枪那一步 10,再 34 步 = 350,还差一步到寿命 360
+        Assert.Same(shot, Assert.Single(s.HeroShots));
+        Assert.Equal((340.0, 100.0), (shot.X, shot.Y));
+        Assert.Equal(muzzleZ, shot.Z, 6);
+        Assert.Empty(Log(s));
+
+        Idle(s, 1);
+
+        Assert.Empty(s.HeroShots);
+        Assert.Equal(new[] { LogLine(2, GunShots.StationarySubType, 0) }, Log(s));
+        Assert.Contains(Cues(s), c => c.Key == GunShots.FireSoundA(GunShots.StationarySubType));
+    }
+
+    [Fact]
+    public void AStationaryGunsBulletHurtsAMonsterRightInFrontOfTheMuzzleThroughTheNormalStrikePath()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary, 345);   // 受击框 x ∈ [335, 375],子弹攻击框 x ∈ [332, 348]:开枪那一步就相交
+        MonsterActor monster = s.Monsters[0];
+
+        Jump(s, FireSteps);
+
+        Assert.Equal((1, 1), (s.HeroShotHits, s.Hits));
+        Assert.Empty(s.HeroShots);
+        Assert.InRange(s.TotalDamage, 1, 100);
+        Assert.NotEmpty(s.Popups);
+        Assert.False(monster.IsAlive);                                  // 夹具里怪物生命值 1
+        Assert.Equal(new[] { LogLine(2, GunShots.StationarySubType, 1) }, Log(s));
+    }
+
     // ------------------------------------------------------------------ 命中:走普攻同一条结算
 
     [Fact]

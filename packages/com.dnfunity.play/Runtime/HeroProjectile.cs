@@ -37,7 +37,7 @@ namespace Dnf.Play
         /// <summary>.ptl 的 [rotation angle] 的 y 分量(度);子弹的飞行方向在"向前"与"向上"组成的平面里抬这么多角度,负数是向下。</summary>
         public int PitchDegrees { get; }
 
-        /// <summary>沿飞行方向的速度(像素/秒,取 .ptl 的 x 轴直线运动;单位与怪物投射物一样是推断)。</summary>
+        /// <summary>沿飞行方向的速度(像素/秒,取 .ptl 的 x 轴直线运动;单位与怪物投射物一样是推断)。原地爆发的枪(三个轴都不动,见 <see cref="Load"/>)是 0。</summary>
         public double Speed { get; }
 
         /// <summary>水平分量:<see cref="Speed"/> × cos(俯仰角);朝左时 x 方向取负。</summary>
@@ -56,9 +56,18 @@ namespace Dnf.Play
         public HeroStrikeInfo Strike => _flight.Strike;
 
         /// <summary>
+        /// 三个轴都没写运动(.ptl 里没有 [x axis] 一类的块):放出来的东西不动,留在发射点直到寿命到了。本机数据里手炮的跳射就是这个样子(只有寿命、落地方式与一个被动对象),
+        /// 占位:按"原地爆发、速度 0"理解(被动对象自己的动画可能带位移,这一版不解释)。
+        /// </summary>
+        private static bool IsStationary(ParticleDef flight)
+        {
+            return flight.X.Type == ParticleMoveType.Stop && flight.Y.Type == ParticleMoveType.Stop && flight.Z.Type == ParticleMoveType.Stop;
+        }
+
+        /// <summary>
         /// 按一份枪的 .ptl(PVF 根目录下的完整路径)配出子弹模板;读不出任何一环都返回 null(这把枪不射击):
-        /// .ptl 不存在、飞行不是"只沿 x 轴直线飞"、速度不是正数、[object type] 不是被动对象、[object] 里没有编号、编号不在 passiveobject.lst、
-        /// 被动对象的基础动画读不到或没有帧。被动对象的编号只从 .ptl 的 [object] 里读,代码里不写死任何编号。
+        /// .ptl 不存在、飞行既不是"只沿 x 轴、速度为正的直线"也不是"三个轴都不动"(<see cref="IsStationary"/>,速度 0、子弹留在枪口)、[object type] 不是被动对象、
+        /// [object] 里没有编号、编号不在 passiveobject.lst、被动对象的基础动画读不到或没有帧。被动对象的编号只从 .ptl 的 [object] 里读,代码里不写死任何编号。
         /// </summary>
         /// <param name="fallbackStrike">被动对象没有 [attack info](写成空串)或它指向的 .atk 读不到时用的攻击信息(宿主给的是空中攻击自己的)。</param>
         public static HeroProjectileTemplate Load(DnfAssets assets, GameData data, string particlePath, HeroStrikeInfo fallbackStrike)
@@ -68,7 +77,7 @@ namespace Dnf.Play
                 return null;
             }
             ParticleDef flight = data.GetParticle(particlePath);
-            if (flight == null || !flight.IsPlainHorizontalShot || flight.X.StraightSpeed <= 0.0)
+            if (flight == null || !(IsStationary(flight) || (flight.IsPlainHorizontalShot && flight.X.StraightSpeed > 0.0)))
             {
                 return null;
             }

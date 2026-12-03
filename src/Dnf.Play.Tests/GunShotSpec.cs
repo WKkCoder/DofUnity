@@ -2,7 +2,7 @@ namespace Dnf.Play.Tests;
 
 /// <summary>
 /// 神枪手线 G-2(跳跃射击)的合成数据开关:交给 <see cref="GunnerShapedFixture.WithShots"/> 就在夹具里多放一整套枪手子弹数据——
-/// <c>etc/gunnerdefaultguninfo.etc</c>(五把枪各一行,外加两行特殊的)、每把枪的跳射 .ptl、被动对象 .obj 与攻击信息 .atk、子弹的动画与图、七件合成武器。
+/// <c>etc/gunnerdefaultguninfo.etc</c>(五把枪各一行,外加三行特殊的)、每把枪的跳射 .ptl、被动对象 .obj 与攻击信息 .atk、子弹的动画与图、八件合成武器。
 /// 不给(<c>null</c>,夹具原来的用法)时夹具的数据与追加之前逐字节相同。全部是合成的:路径、编号、标签都是编的,与真实数据无关。
 /// </summary>
 internal sealed class GunShotSpec
@@ -69,6 +69,18 @@ internal static class GunShots
 
     /// <summary>被动对象没有 [attack info] 的枪的 [sub type]:能射击,伤害用空中攻击的攻击信息。</summary>
     public const int FallbackSubType = 26;
+
+    /// <summary>
+    /// "原地爆发"枪的武器 [sub type]:跳射 .ptl 里没有任何轴的运动(与本机数据里手炮的跳射同形:只有寿命、落地方式与一个被动对象),子弹留在枪口直到寿命到了;
+    /// 被动对象用第 0 把标准枪的攻击信息(加成 <c>Bonus[0]</c>)。
+    /// </summary>
+    public const int StationarySubType = 27;
+
+    public const int StationaryObjectId = 6127;
+
+    public const int StationaryLifeMs = 360;
+
+    public const string StationaryPtl = "particle/gtest/stationary.ptl";
 
     /// <summary>后备枪的速度、俯仰角、寿命(与第 0 把一样,只差攻击信息)。</summary>
     public const int FallbackSpeed = 1000;

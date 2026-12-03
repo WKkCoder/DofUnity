@@ -974,7 +974,7 @@ internal sealed class GunnerShapedFixture : IDisposable
 
     // ====================================================================== G-2:枪手跳跃射击的子弹数据
     // 追加在夹具原有数据之外,只有 WithShots 造的夹具才有(别的用法数据与追加之前逐字节相同):etc 资料表、每把枪的跳射 .ptl、被动对象 .obj 与攻击信息 .atk、
-    // 子弹的动画与图、七件合成武器(部位 10,武器 [sub type] 见 GunShots)、角色脚本里空中攻击自己的攻击信息 [jumpattack info]。参数的字面数全在 GunShots 里。
+    // 子弹的动画与图、八件合成武器(部位 10,武器 [sub type] 见 GunShots)、角色脚本里空中攻击自己的攻击信息 [jumpattack info]。参数的字面数全在 GunShots 里。
 
     /// <summary>子弹的图(PVF 里的图包路径;动画里写的是去掉 sprite/ 的写法)。</summary>
     public const string ShotBulletImage = "sprite/gtest/shot/bullet.img";
@@ -993,6 +993,9 @@ internal sealed class GunnerShapedFixture : IDisposable
 
     /// <summary>武器 [sub type] 是 <see cref="GunShots.FallbackSubType"/>:被动对象没有 [attack info],子弹用空中攻击自己的。</summary>
     public LookItem ShotGunFallback { get; private set; }
+
+    /// <summary>武器 [sub type] 是 <see cref="GunShots.StationarySubType"/>:跳射 .ptl 没有任何轴的运动,子弹留在枪口直到寿命到了。</summary>
+    public LookItem ShotGunStationary { get; private set; }
 
     /// <summary>
     /// 带子弹数据的夹具。构造函数的参数表末尾是 params,没法再追加可选参数,所以经线程内的一次性待用参数把开关交给构造函数(造完立刻清掉,不影响别的线程与别的夹具)。
@@ -1137,6 +1140,13 @@ internal sealed class GunnerShapedFixture : IDisposable
         Obj("shotfallback.obj", GunShots.FallbackObjectId, aniRel, null, 0);
         Row(GunShots.FallbackSubType, GunShots.FallbackPtl);
         ShotGunFallback = Gun(GunShots.FallbackSubType);
+
+        // 原地爆发的枪:.ptl 里没有任何轴的运动(与本机数据里手炮的跳射同形),被动对象用第 0 把标准枪的攻击信息
+        scripts.Add((GunShots.StationaryPtl, NewScript().Tag("[life time]").Int(GunShots.StationaryLifeMs).Tag("[landing type]").Str("[vanish]")
+            .Tag("[object type]").Str("[passive object]").Tag("[object]").Str("").Int(GunShots.StationaryObjectId).Tag("[/object]").Build()));
+        Obj("shotstationary.obj", GunShots.StationaryObjectId, aniRel, "attackinfo/shot0.atk", 0);
+        Row(GunShots.StationarySubType, GunShots.StationaryPtl);
+        ShotGunStationary = Gun(GunShots.StationarySubType);
 
         // 只给 HeroProjectileTemplate.Load 的单元测试用的 .ptl(不挂武器):每个都读不出子弹,另有一个"第二对才是被动对象"的
         int firstId = GunShots.ObjectIdBase;

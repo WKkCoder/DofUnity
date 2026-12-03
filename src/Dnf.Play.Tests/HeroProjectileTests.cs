@@ -91,6 +91,42 @@ public class HeroProjectileTests
     }
 
     [Fact]
+    public void AParticleWithNoMotionOnAnyAxisLoadsAsAStationaryBurstWithSpeedZero()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        HeroProjectileTemplate t = Load(w, GunShots.StationaryPtl);          // 与本机数据里手炮的跳射同形:没有任何轴的块,只有寿命、落地方式与一个被动对象
+
+        Assert.NotNull(t);
+        Assert.Equal(0.0, t.Speed);
+        Assert.Equal(0.0, t.HorizontalSpeed);
+        Assert.Equal(0.0, t.VerticalSpeed);
+        Assert.Equal(GunShots.StationaryLifeMs, t.LifeMs);
+        Assert.True(t.VanishOnGround);
+        Assert.Equal(GunShots.Bonus[0], t.Strike.DamageBonus);               // 被动对象指向第 0 把标准枪的攻击信息
+        Assert.Equal(BulletAni, t.Flight.AniPath);
+    }
+
+    [Fact]
+    public void AStationaryBulletStaysWhereItIsAndVanishesWhenItsLifeEnds()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        var p = new HeroProjectile(Load(w, GunShots.StationaryPtl), GunShots.StationarySubType, 340, 100, 60, false);
+
+        Steps(p, 35);                                                         // 350 毫秒:位置一动不动,还差一步到寿命 360
+
+        Assert.Equal((340.0, 100.0, 60.0), (p.X, p.Y, p.Z));
+        Assert.Equal(350.0, p.AgeMs);
+        Assert.False(p.Finished);
+        Assert.Single(p.AttackBoxes());                                       // 攻击框还在原地(x ∈ [332, 348])
+
+        Steps(p, 1);
+
+        Assert.True(p.Finished);
+        Assert.Equal((340.0, 100.0, 60.0), (p.X, p.Y, p.Z));
+        Assert.Empty(p.AttackBoxes());
+    }
+
+    [Fact]
     public void TheAttackInfoFallsBackWhenTheObjectHasNoneOrItsFileIsMissingAndIsNotUsedOtherwise()
     {
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
