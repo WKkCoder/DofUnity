@@ -2512,6 +2512,7 @@ namespace Dnf.Client
             NoteRevive();
             NoteGold();
             NoteClear();
+            PumpGunShotLog();                        // G-2b:联网枪手系的开枪日志(只在 -dnfjobcombat 生效的联网副本里取,别处直接返回)
             if (_progress != null && _flow.Stage != GameStage.Dungeon)
             {
                 _progress.AdvanceCooldowns(deltaMs);     // 副本外(城镇、结算)药水冷却也照墙钟走,城镇底栏上的遮罩才会退;副本里由房间会话推进,不重复算
