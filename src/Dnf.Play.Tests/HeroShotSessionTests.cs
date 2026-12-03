@@ -290,6 +290,147 @@ public class HeroShotSessionTests
         Assert.Equal(new[] { LogLine(2, GunShots.StationarySubType, 1) }, Log(s));
     }
 
+    // ---- 手炮(原地爆发枪)的会话层用例,接力补全(G-2 步 5):逐步不动并与带速度的枪对照、朝左、画面、不穿透、与带速度的枪种行并存各选各的
+
+    private static List<string> FireCues(RoomCombatSession s)
+    {
+        return Cues(s).Where(c => c.Key != null && c.Key.StartsWith("gs_fire_")).Select(c => c.Key).ToList();
+    }
+
+    [Fact]
+    public void AStationaryBulletNeverMovesWhileAMovingGunsBulletAdvancesEveryStepAndTheStationaryOneStaysUntilItsLifeEnds()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession still = Gunner(w, w.Fx.ShotGunStationary);    // 速度 0、寿命 360
+        RoomCombatSession moving = Gunner(w, w.Fx.ShotGuns[0]);        // 速度 1000、俯仰 0、寿命 500:每步水平飞 10 像素
+
+        Jump(still, FireSteps);
+        Jump(moving, FireSteps);
+        HeroProjectile a = Assert.Single(still.HeroShots);
+        HeroProjectile b = Assert.Single(moving.HeroShots);
+        double muzzleZ = still.Hero.Z + 48;
+        Assert.Equal(muzzleZ, moving.Hero.Z + 48, 6);                   // 两个主角一模一样地起跳:枪口一样高
+
+        for (int n = 2; n <= 35; n++)                                   // 开枪那一步是第 1 段;第 n 段之后年龄 10 × n,35 段 = 350 毫秒,还差一步到寿命 360
+        {
+            Idle(still, 1);
+            Idle(moving, 1);
+            Assert.Same(a, Assert.Single(still.HeroShots));             // 原地爆发的一直在场
+            Assert.Equal((340.0, 100.0), (a.X, a.Y));                   // 一动不动:x = 主角 300 + 枪口前移 40
+            Assert.Equal(muzzleZ, a.Z, 6);
+            Assert.Equal(10.0 * n, a.AgeMs);
+            Assert.Equal(340 + 10.0 * n, b.X, 6);                       // 带速度的每步 10 像素
+            Assert.Equal(muzzleZ, b.Z, 6);
+            Assert.Equal(10.0 * n, b.AgeMs);
+        }
+
+        Idle(still, 1);                                                 // 第 36 段:年龄 360 = 寿命
+        Idle(moving, 1);
+
+        Assert.Empty(still.HeroShots);
+        Assert.True(a.Finished);
+        Assert.False(a.Hit);
+        Assert.Equal((340.0, 100.0), (a.X, a.Y));                       // 消失时也还在枪口
+        Assert.Same(b, Assert.Single(moving.HeroShots));                // 带速度的寿命 500,这时还在飞
+        Assert.Equal(340 + 360.0, b.X, 6);                              // 36 段各 10 像素
+    }
+
+    [Fact]
+    public void FacingLeftAStationaryBulletSitsAtTheMirroredMuzzleAndStaysThere()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary);
+        for (int i = 0; i < 5; i++)
+        {
+            s.Update(10, -1, 0);                                        // 向左走几步:面朝左
+        }
+        s.Update(10, 0, 0);
+        Assert.True(s.Hero.FacingLeft);
+        double heroX = s.Hero.X;
+
+        Jump(s, FireSteps);
+
+        HeroProjectile shot = Assert.Single(s.HeroShots);
+        Assert.True(shot.FacingLeft);
+        Assert.Equal(heroX - 40, shot.X, 6);                            // 枪口在主角左边 40;速度 0,开枪那一步也没有飞
+        Assert.Equal(100.0, shot.Y, 6);
+        Idle(s, 20);
+        Assert.Equal(heroX - 40, shot.X, 6);
+        Assert.Equal(210.0, shot.AgeMs);                                // 开枪那一步 10 毫秒,再 20 步
+    }
+
+    [Fact]
+    public void AStationaryBulletInFrontOfTwoMonstersHurtsOnlyTheFirstOneAndVanishes()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary, 345, 350);   // 受击框 x ∈ [335, 375] 与 [340, 380],子弹攻击框 x ∈ [332, 348]:两个都相交
+
+        Jump(s, FireSteps);
+
+        Assert.Equal((1, 1), (s.HeroShotHits, s.Hits));
+        Assert.False(s.Monsters[0].IsAlive);                            // 怪物表里第一个打得到的挨了一击(夹具里生命值 1)
+        Assert.True(s.Monsters[1].IsAlive);                             // 不穿透:第二个一根毛也没少
+        Assert.Equal(s.Monsters[1].HpMax, s.Monsters[1].Hp);
+        Assert.Empty(s.HeroShots);
+        Assert.Equal(new[] { LogLine(2, GunShots.StationarySubType, 1) }, Log(s));
+        Idle(s, 40);
+        Assert.Equal((1, 1), (s.HeroShotHits, s.Hits));                 // 之后也没有补刀
+        Assert.Equal(s.Monsters[1].HpMax, s.Monsters[1].Hp);
+    }
+
+    [Fact]
+    public void AStationaryBulletIsDrawnInPlaceAndStopsBeingDrawnWhenItsLifeEnds()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary);
+        Assert.DoesNotContain(s.Build(0), sp => sp.AnimationPath == BulletAni);
+
+        Jump(s, FireSteps);
+        SceneSprite first = s.Build(0).Single(sp => sp.AnimationPath == BulletAni);
+        Idle(s, 20);
+        SceneSprite later = s.Build(0).Single(sp => sp.AnimationPath == BulletAni);
+
+        Assert.Equal(first.ScreenX, later.ScreenX);                     // 原地:屏幕位置不跟着挪(带速度的那一条在 ABulletInTheAirIsDrawnAndMovesAcrossTheScreen 里挪了)
+        Assert.Equal(first.ScreenY, later.ScreenY);
+        Idle(s, 14);                                                    // 开枪那一步 10 毫秒,再 20 + 14 步 = 350 毫秒,还差一步到寿命 360
+        Assert.Single(s.Build(0), sp => sp.AnimationPath == BulletAni);
+        Idle(s, 1);
+        Assert.DoesNotContain(s.Build(0), sp => sp.AnimationPath == BulletAni);   // 年龄 360 = 寿命:不再画
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void TheStationaryRowAndAMovingRowInTheSameTableEachFireTheirOwnBulletByTheWornWeaponsSubType(int k)
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);         // 表里同时有原地爆发的行(27)与五个带速度的行(0 到 4)
+        GunInfoTable table = DataOf(w.Assets).GunInfo;
+        RoomCombatSession still = Gunner(w, w.Fx.ShotGunStationary);
+        RoomCombatSession moving = Gunner(w, w.Fx.ShotGuns[k]);
+
+        Assert.Equal(GunShots.StationarySubType, RoomCombatSession.GunRowOf(table, still.Hero).SubType);
+        Assert.Equal(GunShots.StationaryPtl, RoomCombatSession.GunRowOf(table, still.Hero).JumpParticle);
+        Assert.Equal(k, RoomCombatSession.GunRowOf(table, moving.Hero).SubType);
+        Assert.Equal(GunShots.JumpPtl(k), RoomCombatSession.GunRowOf(table, moving.Hero).JumpParticle);
+
+        Jump(still, FireSteps);
+        Jump(moving, FireSteps);
+
+        HeroProjectile a = Assert.Single(still.HeroShots);
+        HeroProjectile b = Assert.Single(moving.HeroShots);
+        Assert.Equal((GunShots.StationarySubType, 0.0, GunShots.StationaryLifeMs, GunShots.Bonus[0]), (a.Gun, a.Template.Speed, a.Template.LifeMs, a.Strike.DamageBonus));
+        Assert.Equal((k, (double)GunShots.Speed[k], GunShots.LifeMs[k], GunShots.Bonus[k]), (b.Gun, b.Template.Speed, b.Template.LifeMs, b.Strike.DamageBonus));
+        Assert.Equal(GunShots.StationaryPtl, a.Template.Flight.Particle.Path);
+        Assert.Equal(GunShots.JumpPtl(k), b.Template.Flight.Particle.Path);
+        Assert.Equal(new[] { GunShots.FireSoundA(GunShots.StationarySubType) }, FireCues(still));    // 各放各的枪声 A,不串行
+        Assert.Equal(new[] { GunShots.FireSoundA(k) }, FireCues(moving));
+        Assert.True(b.X > a.X);                                         // 开枪那一步:带速度的已经飞出去,原地爆发的还在枪口
+        Assert.Equal(340.0, a.X);
+    }
+
     // ------------------------------------------------------------------ 命中:走普攻同一条结算
 
     [Fact]
@@ -374,6 +515,46 @@ public class HeroShotSessionTests
         Assert.Empty(s.HeroShots);
         arena.Steps(20);
         Assert.Equal((1, 1), (s.Hits, s.HeroShotHits));                 // 同一颗不再打第二次
+    }
+
+    /// <summary>原地爆发枪(<see cref="GunShots.StationaryPtl"/>)的子弹配方,从一个独立的合成世界里读出来。</summary>
+    private static HeroProjectileTemplate StationaryTemplate()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        HeroProjectileTemplate t = HeroProjectileTemplate.Load(w.Assets, DataOf(w.Assets), GunShots.StationaryPtl, Fallback);
+        Assert.NotNull(t);
+        Assert.Equal(0.0, t.Speed);
+        return t;
+    }
+
+    [Fact]
+    public void AStationaryBulletInsideAMonstersBoxHurtsItExactlyOnceThroughTheNormalDamagePathThenVanishes()
+    {
+        // 怪物生命值 1000(打得死不了),所以"只伤一次"看得出:子弹原地不动,若打中后没消失,它在 360 毫秒的寿命里会一步一步地再打
+        using var arena = new RoomCombatTests.Arena(new[] { (340, 100) }, hp: 1000, frozen: true);
+        RoomCombatSession s = arena.Session;
+        MonsterActor m = s.Monsters[0];
+        var shot = new HeroProjectile(StationaryTemplate(), GunShots.StationarySubType, 320, 100, 20, false);   // 攻击框 x ∈ [312, 328],怪物受击框 [310, 350]:不用飞就相交
+        Assert.True(s.AddHeroShot(shot));
+
+        s.Update(10, 0, 0);
+
+        Assert.Equal((1, 1, 1), (s.Hits, s.HeroShotHits, s.Combo));
+        Assert.InRange(s.TotalDamage, 27, 28);                          // 被动对象用第 0 把标准枪的攻击信息(加成 10):25.3 × (100 + 10) / 100 = 27.83,大于 0
+        Assert.Equal(1000 - (int)s.TotalDamage, m.Hp);
+        Assert.Equal(MonsterPhase.Hurt, m.Phase);
+        Assert.Same(m, s.Target);
+        HitPopup popup = Assert.Single(s.Popups);
+        Assert.Equal((int)s.TotalDamage, popup.Value);
+        Assert.Equal(DamageNumberFlags.AttackerIsHero, popup.Flags & DamageNumberFlags.AttackerIsHero);
+        Assert.True(shot.Finished);
+        Assert.True(shot.Hit);
+        Assert.Empty(s.HeroShots);
+
+        int hpAfterTheHit = m.Hp;
+        arena.Steps(30);                                                // 年龄 20…310 毫秒,都在寿命 360 之内:子弹若还在这里,每一步都会再打一次
+        Assert.Equal((1, 1), (s.Hits, s.HeroShotHits));
+        Assert.Equal(hpAfterTheHit, m.Hp);
     }
 
     [Fact]
