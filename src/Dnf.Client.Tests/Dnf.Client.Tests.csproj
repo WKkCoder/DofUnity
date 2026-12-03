@@ -73,6 +73,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- G-2(跳跃射击):GunnerShapedFixture 追加的子弹数据(WithShots)用到的开关与合成枪参数(GunShotSpec、GunShots),只依赖 GunnerShapedFixture 本身。单独成组,别的线加链接时互不挨着 -->
+    <Compile Include="..\Dnf.Play.Tests\GunShotSpec.cs" Link="GunShotSpec.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 
