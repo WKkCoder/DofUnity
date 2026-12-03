@@ -271,6 +271,34 @@ public class OnlineLookLogPollerTests
         Assert.Empty(poller.Poll(rig.Session));
     }
 
+    /// <summary>
+    /// 当前线程连调 <paramref name="calls"/> 次 <paramref name="action"/> 分配的字节数:先预热(即时编译与静态初始化的分配不计入),再量若干轮,取最少的一轮
+    /// (同 <c>JobCombatLookCombatTests.BestAllocated</c> 的做法)。真有"每次调用都分配"时每一轮都会分配;运行时偶发的一次性分配(机器忙、整套测试并行时才会
+    /// 落进某一轮,实测一次 328 字节)不会被算进来。<paramref name="total"/> 是所有调用返回值之和(调用方断言它是 0,证明量的确实是"没有要写的"那条路)。
+    /// </summary>
+    private static long BestAllocated(Func<int> action, int calls, out int total)
+    {
+        int sum = 0;
+        for (int i = 0; i < 200; i++)                                                      // 预热(即时编译)
+        {
+            sum += action();
+        }
+
+        long best = long.MaxValue;
+        for (int round = 0; round < 8; round++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < calls; i++)
+            {
+                sum += action();
+            }
+            best = Math.Min(best, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        total = sum;
+        return best;
+    }
+
     /// <summary>宿主每帧都问一次:没有要写的时候不能分配内存(返回同一个空表、不去读每次调用都新建一张表的 LookWhy 与 LookClone)。</summary>
     [Fact]
     public void PollingWithNothingToWriteAllocatesNothing()
@@ -280,18 +308,7 @@ public class OnlineLookLogPollerTests
         rig.Apply(rig.World.Slot(CloneWorld.ContainerCoat, CloneWorld.UnknownCode), rig.World.Slot(CloneWorld.ContainerShoes));
         Assert.Equal(5, poller.Poll(rig.Session).Count);
 
-        int total = 0;
-        for (int i = 0; i < 200; i++)                                                      // 预热(即时编译)
-        {
-            total += poller.Poll(rig.Session).Count;
-        }
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 20000; i++)
-        {
-            total += poller.Poll(rig.Session).Count;
-        }
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = BestAllocated(() => poller.Poll(rig.Session).Count, 3000, out int total);
 
         Assert.Equal(0, total);
         Assert.Equal(0L, allocated);
@@ -302,19 +319,8 @@ public class OnlineLookLogPollerTests
     {
         using var rig = new Rig();
         var poller = new OnlineLookLogPoller();
-        int total = 0;
-        for (int i = 0; i < 200; i++)
-        {
-            total += poller.Poll(rig.Session).Count;
-        }
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 20000; i++)
-        {
-            total += poller.Poll(rig.Session).Count;
-            total += poller.Poll(null).Count;
-        }
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = BestAllocated(() => poller.Poll(rig.Session).Count + poller.Poll(null).Count, 3000, out int total);
 
         Assert.Equal(0, total);
         Assert.Equal(0L, allocated);
@@ -369,18 +375,7 @@ public class OnlineLookLogPollerTests
         Assert.Empty(rig.Session.LookClone);
         Assert.Empty(poller.Poll(rig.Session));                                            // 变空那一次:读一次表,什么也不写
 
-        int total = 0;
-        for (int i = 0; i < 200; i++)                                                      // 预热(即时编译)
-        {
-            total += poller.Poll(rig.Session).Count;
-        }
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 20000; i++)
-        {
-            total += poller.Poll(rig.Session).Count;
-        }
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = BestAllocated(() => poller.Poll(rig.Session).Count, 3000, out int total);
 
         Assert.Equal(0, total);
         Assert.Equal(0L, allocated);
