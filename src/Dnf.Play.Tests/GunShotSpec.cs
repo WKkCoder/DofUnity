@@ -7,19 +7,33 @@ namespace Dnf.Play.Tests;
 /// </summary>
 internal sealed class GunShotSpec
 {
-    private GunShotSpec(bool etcFile)
+    private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true)
     {
         EtcFile = etcFile;
+        AirMotions = airMotions;
+        RatesFile = ratesFile;
     }
 
-    /// <summary>标准的一套:有 <c>etc/gunnerdefaultguninfo.etc</c>。</summary>
+    /// <summary>标准的一套:有 <c>etc/gunnerdefaultguninfo.etc</c>、角色脚本的跳射四个动作(G-2b)与女性系数小表(G-2b)。</summary>
     public static GunShotSpec Standard { get; } = new GunShotSpec(true);
 
     /// <summary>子弹数据都在,只是没有 <c>etc/gunnerdefaultguninfo.etc</c>(枪手资料表读不到:没有一把枪能射击)。</summary>
     public static GunShotSpec WithoutEtcFile { get; } = new GunShotSpec(false);
 
+    /// <summary>G-2b:资料表与子弹都在,可是角色脚本没有 <c>[etc motion]</c>(跳射准备、右手、左手、收枪四个动作读不到):没有一把枪能走开枪序列,空中攻击只是普通的空中攻击。</summary>
+    public static GunShotSpec WithoutAirMotions { get; } = new GunShotSpec(true, airMotions: false);
+
+    /// <summary>G-2b:没有 <c>data/skill/gunner.sd</c>(女性系数读不到):按 1.0。</summary>
+    public static GunShotSpec WithoutRatesFile { get; } = new GunShotSpec(true, ratesFile: false);
+
     /// <summary>是否放 <c>etc/gunnerdefaultguninfo.etc</c>。</summary>
     public bool EtcFile { get; }
+
+    /// <summary>是否在角色脚本里放 <c>[etc motion]</c>(含跳射四个动作的 .ani)。</summary>
+    public bool AirMotions { get; }
+
+    /// <summary>是否放 <c>data/skill/gunner.sd</c>(女性两个系数)。</summary>
+    public bool RatesFile { get; }
 }
 
 /// <summary>
@@ -57,6 +71,68 @@ internal static class GunShots
 
     /// <summary>子弹攻击信息(.atk)的 [damage bonus]。</summary>
     public static readonly int[] Bonus = { 10, 20, 30, 40, 50 };
+
+    // ---- G-2b:跳射的节奏(合成,枪资料表一行十个整数里跳射用到的六个;每把枪各不相同,看得出"取的是哪一行、哪一个下标")。
+    //      期望值全靠手算:男性、攻速倍率 1.0 时,起手 = 100 ÷ (挥击基数 ÷ 1000) 毫秒、tA = 开火延迟、tB = tA + 间隔、收枪 = 200 ÷ (收枪基数 ÷ 1000) 毫秒。
+
+    /// <summary>每次起跳最多几发(整数 [1]):3、2、3、1、4。</summary>
+    public static readonly int[] MaxShots = { 3, 2, 3, 1, 4 };
+
+    /// <summary>跳射冲量(整数 [2])。</summary>
+    public static readonly int[] Impulse = { 60, 30, 90, 150, 20 };
+
+    /// <summary>开火延迟 tA(整数 [3],毫秒)。</summary>
+    public static readonly int[] DelayMs = { 40, 30, 50, 60, 20 };
+
+    /// <summary>开火后到可接下一发的间隔(整数 [4],毫秒;tB = tA + 它)。</summary>
+    public static readonly int[] GapMs = { 60, 50, 70, 80, 40 };
+
+    /// <summary>收枪动画的千分速度基数(整数 [5]):收枪 .ani 总长 200 毫秒 ÷ (基数 ÷ 1000)。</summary>
+    public static readonly int[] HolsterBase = { 1000, 500, 800, 400, 1000 };
+
+    /// <summary>挥击(起手)动画的千分速度基数(整数 [9]):起手 .ani 总长 100 毫秒 ÷ (基数 ÷ 1000)。</summary>
+    public static readonly int[] SwingBase = { 1000, 500, 800, 2000, 1250 };
+
+    /// <summary>资料表一行的十个整数:[0]、[6]、[7]、[8] 是编的(= 武器 [sub type] × 10 + 下标,看得出没有被解释),跳射用到的六个是上面的合成节奏(第 k 把标准枪各取各的;特殊的行与第 0 把一样)。</summary>
+    public static int[] RowInts(int subType)
+    {
+        int k = subType >= 0 && subType < SubTypes.Length ? subType : 0;
+        var ints = new int[10];
+        for (int i = 0; i < ints.Length; i++)
+        {
+            ints[i] = subType * 10 + i;
+        }
+        ints[1] = MaxShots[k];
+        ints[2] = Impulse[k];
+        ints[3] = DelayMs[k];
+        ints[4] = GapMs[k];
+        ints[5] = HolsterBase[k];
+        ints[9] = SwingBase[k];
+        return ints;
+    }
+
+    /// <summary>女性的两个节奏系数(<c>data/skill/gunner.sd</c> 的 <c>[float]</c> 块,二进制能精确表示):开火延迟倍率 0.75、拔枪速度倍率 1.25。</summary>
+    public const float FemaleShootDelayRate = 0.75f;
+
+    public const float FemaleDrawSpeedRate = 1.25f;
+
+    /// <summary>角色脚本 <c>[etc motion]</c> 里跳射的四个动作(下标 5 到 8):准备(单帧 10000 毫秒定住帧)、右手(2 帧各 50)、左手(2 帧各 50)、收枪(2 帧各 100);下标 0 到 4 是占位的假路径(读不到,不会被用)。</summary>
+    public const string ReadyAni = "animation/gs_ready.ani";
+
+    public const string RightAni = "animation/gs_right.ani";
+
+    public const string LeftAni = "animation/gs_left.ani";
+
+    public const string EndAni = "animation/gs_end.ani";
+
+    public const int ReadyHoldMs = 10000;
+
+    public const int HandFrameMs = 50;
+
+    public const int EndFrameMs = 100;
+
+    /// <summary>空中攻击自己的动画 <c>animation/jumpattack.ani</c> 的总长(夹具里一帧 100 毫秒):起手阶段播它。</summary>
+    public const int OpeningAniMs = 100;
 
     /// <summary>被动对象编号(passiveobject.lst);第 k 把枪是 <c>ObjectIdBase + k</c>。</summary>
     public const int ObjectIdBase = 6100;
@@ -180,6 +256,31 @@ internal static class GunShots
     public const string NoFramesPtl = "particle/gtest/bad_noframes.ptl";
 
     public const int NoFramesObjectId = 6162;
+
+    /// <summary>
+    /// G-2b 追加:被动对象的基础动画只有一帧(循环、带攻击框):读得出、也能飞能打(G-2 变异测试里唯一没杀掉的变异体——把"一帧也没有"的判断改成"帧数不多于一"——就出在这里)。
+    /// 速度 500、俯仰 0、寿命 500、落地消失,被动对象用第 0 把标准枪的攻击信息。
+    /// </summary>
+    public const string SingleFramePtl = "particle/gtest/oneframe.ptl";
+
+    public const int SingleFrameObjectId = 6164;
+
+    /// <summary>
+    /// G-2b 追加:陡射枪(武器 [sub type] <see cref="SteepSubType"/>,资料表里的行节奏与第 0 把标准枪一样):速度 <see cref="SteepSpeed"/>、俯仰 <see cref="SteepPitch"/>°、
+    /// 寿命 <see cref="SteepLifeMs"/>、落地消失,被动对象用第 0 把标准枪的攻击信息。子弹从离地一百多像素的枪口斜着往下打,在寿命到之前落地消失
+    /// (五把标准枪里没有哪一把在寿命里落得了地,<c>gunner-check shoot</c> 的"落地"这个消失原因就靠它测)。
+    /// </summary>
+    public const int SteepSubType = 30;
+
+    public const int SteepObjectId = 6165;
+
+    public const string SteepPtl = "particle/gtest/steep.ptl";
+
+    public const int SteepSpeed = 500;
+
+    public const int SteepPitch = -45;
+
+    public const int SteepLifeMs = 1000;
 
     /// <summary>
     /// 被动对象写了 [on end of animation]、动画是两帧各 100 毫秒不循环的(总长 200 毫秒),.ptl 寿命 <see cref="AnimEndPtlLifeMs"/>(比动画长):子弹在动画播完时(200 毫秒)消失,不等寿命。

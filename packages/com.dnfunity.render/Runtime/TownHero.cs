@@ -276,7 +276,7 @@ namespace Dnf.Render
     /// <see cref="DefaultSpeedFactorY"/>。竖直方向的标定值只有引擎常量预测的一半,原因没有查到(E-073 的未知项),所以两个轴各用各的系数。
     /// 连按方向键的时间窗(300 毫秒)、起跳公式、重力、空中速度、落地帧时长都是代码读出来的,没有用原版录像逐帧核对。
     /// </summary>
-    public sealed class TownHero
+    public sealed partial class TownHero
     {
         public const int ObjectId = -2;
 
@@ -1596,11 +1596,11 @@ namespace Dnf.Render
         // 空中攻击此刻的动画、路径与时间轴:换成技能的那一击用技能的动作,其余用 [jumpattack motion]
         private bool JumpAttackIsSkill => Motion == HeroMotion.JumpAttack && _jumpSkillId != 0 && _jumpSkillMotion != null;
 
-        private AniFile AirAttackAni => JumpAttackIsSkill ? _jumpSkillMotion.Ani : _jumpAttack;
+        private AniFile AirAttackAni => JumpAttackIsSkill ? _jumpSkillMotion.Ani : AirShotMotion?.Ani ?? _jumpAttack;
 
-        private string AirAttackPath => JumpAttackIsSkill ? _jumpSkillMotion.Path : _jumpAttackPath;
+        private string AirAttackPath => JumpAttackIsSkill ? _jumpSkillMotion.Path : AirShotMotion?.Path ?? _jumpAttackPath;
 
-        private AniTimeline AirAttackTimeline => JumpAttackIsSkill ? _jumpSkillMotion.Timeline : _jumpAttackTimeline;
+        private AniTimeline AirAttackTimeline => JumpAttackIsSkill ? _jumpSkillMotion.Timeline : AirShotMotion?.Timeline ?? _jumpAttackTimeline;
 
         /// <summary>
         /// 直接放一个空中攻击强化类技能(快捷键放;证据 E-150):只在腾空的跳跃状态里、这一跳还没用过空中攻击时放得出来
@@ -1635,6 +1635,7 @@ namespace Dnf.Render
             _motionMs = 0;
             _airAttackUsed = true;
             SwingNumber++;
+            AirShotStart(skillMotion == null);
         }
 
         /// <summary>攻击键在空中按下的那一刻:先问技能要不要接管(<see cref="TakeOverJumpAttack"/>),不接管就是普通的空中攻击。</summary>
@@ -3117,7 +3118,8 @@ namespace Dnf.Render
                 FinishLandingIfDone();
                 return;
             }
-            if (Motion == HeroMotion.JumpAttack && _motionMs >= JumpAttackDurationMs)
+            AirShotAdvance(deltaMs, dirX, attackPressed);
+            if (Motion == HeroMotion.JumpAttack && !AirShotActive && _motionMs >= JumpAttackDurationMs)
             {
                 Motion = HeroMotion.Jump;
             }

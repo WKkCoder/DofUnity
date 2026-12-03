@@ -1632,7 +1632,6 @@ namespace Dnf.Play
                 if (hero.IsAttacking)
                 {
                     EmitSwingCues(hero);
-                    TryFireJumpShot(hero);       // 联网枪手的空中攻击开一枪(G-2):不满足条件是空操作
                 }
             }
         }

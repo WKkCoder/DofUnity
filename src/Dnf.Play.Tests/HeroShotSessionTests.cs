@@ -8,21 +8,21 @@ using Dnf.Script;
 namespace Dnf.Play.Tests;
 
 /// <summary>
-/// 联网枪手的"跳跃射击"在战斗会话里(G-2):空中攻击的新一击开始时按武器的 [sub type] 在资料表里取行、配出子弹、放枪声;
-/// 子弹按速度与俯仰角飞、寿命到了消失、打中怪物走和普攻同一条结算(伤害数字、受击)并消失、一颗子弹只打一次;一次跳跃一枪;子弹有上限;
-/// 没有武器、没有行、不是枪手档案、没有资料表、读不出配方时与没有这个功能的会话行为逐项相同。
+/// 联网枪手的"跳跃射击"在战斗会话里(G-2、G-2b):空中攻击的新一击开始时按武器的 [sub type] 在资料表里取行、配出开枪序列方案与子弹;
+/// 序列到点放行时(起手 → 准备 → 放行)从枪口生成子弹、放枪声;子弹按速度与俯仰角飞、寿命到了消失、打中怪物走和普攻同一条结算(伤害数字、受击)并消失、一颗子弹只打一次;
+/// 一次起跳最多开资料表里的发数、子弹有上限;没有武器、没有行、不是枪手档案、没有资料表、读不出配方或动作时与没有这个功能的会话行为逐项相同。
 /// <para>
-/// 数据全是合成的(<see cref="GunShots"/> 与 <see cref="GunShotSpec"/>:五把枪,速度 1000 / 800 / 600 / 500 / 400、俯仰 0 / −30 / +30 / −45 / 0、寿命 500 / 400 / 600 / 700 / 800,伤害加成 10 到 50)。
-/// 主角站在 (300, 100) 朝右,受击框高 80(枪口高度 = 离地高度 + 0.6 × 80 = 离地 + 48);起跳要先蹲 100 毫秒:第 0 步按跳跃键,第 10 步离地,第 12 步按攻击键时离地 ≈ 16.6 像素。
+/// 数据全是合成的(<see cref="GunShots"/> 与 <see cref="GunShotSpec"/>:五把枪,速度 1000 / 800 / 600 / 500 / 400、俯仰 0 / −30 / +30 / −45 / 0、寿命 500 / 400 / 600 / 700 / 800,伤害加成 10 到 50;
+/// 节奏:发数 3 / 2 / 3 / 1 / 4、开火延迟 40 / 30 / 50 / 60 / 20、间隔 60 / 50 / 70 / 80 / 40 毫秒,挥击与收枪的千分速度基数见 <see cref="GunShots"/>)。
+/// 主角站在 (300, 100) 朝右;起跳要先蹲 100 毫秒:第 0 步按跳跃键,第 10 步离地,第 12 步按攻击键时离地 ≈ 16.6 像素。
 /// 子弹的攻击框是 x ∈ ±8、y ∈ ±8、z 从 −120 起高 400;怪物站在 (360, 100) 时受击框 x ∈ [350, 390]、y ∈ [94, 106]、z ∈ [0, 60],生命值 1。
+/// 枪口位置的规则(G-2b,台账 E-517):男性右手 (30 + 7, +4, 83 + 7 + 4) = (37, +4, 94)、左手 (30, −4, 83 − 4 = 79);女性两只手都是 (38, 0, 67)。
 /// </para>
 /// </summary>
 public class HeroShotSessionTests
 {
-    /// <summary>第 12 步按攻击键(主角已离地);这一步就是开枪那一步。</summary>
+    /// <summary>第 12 步按攻击键(主角已离地):空中攻击的挥击从这一步开始;第一发在起手 + 准备(开火延迟)之后放行,随枪而定,见 <see cref="JumpUntilFired"/>。</summary>
     private const int AttackStep = 12;
-
-    private const int FireSteps = AttackStep + 1;
 
     private const string BulletAni = "passiveobject/gtest/animation/shot.ani";
 
@@ -48,6 +48,25 @@ public class HeroShotSessionTests
         {
             s.Update(10, 0, 0, i == attackAt, i == 0);
         }
+    }
+
+    /// <summary>
+    /// 跳起来、第 <paramref name="attackAt"/> 步按攻击键,每步 10 毫秒一直走到又多出一颗子弹为止(最多 300 步);返回走了几步。
+    /// 开出第一发的那一步就是返回前的最后一步(子弹年龄 10 毫秒)。
+    /// </summary>
+    private static int JumpUntilFired(RoomCombatSession s, int attackAt = AttackStep)
+    {
+        long before = s.HeroShotsFired;
+        for (int i = 0; i < 300; i++)
+        {
+            s.Update(10, 0, 0, i == attackAt, i == 0);
+            if (s.HeroShotsFired > before)
+            {
+                return i + 1;
+            }
+        }
+        Assert.Fail("300 步之内没有开出枪");
+        return -1;
     }
 
     private static void Idle(RoomCombatSession s, int steps)
@@ -82,17 +101,18 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
 
-        Jump(s, FireSteps);
+        int steps = JumpUntilFired(s);
 
+        Assert.Equal(26, steps);                                        // 第 12 步起手(100 毫秒 ÷ 挥击速度 1.0),第 22 到 25 步准备 40 毫秒:第 25 步放行(手算见 HeroShotSequenceTests)
         Assert.Equal(HeroAttackKind.Jump, s.Hero.AttackKind);
         Assert.Equal(1, s.HeroShotsFired);
         HeroProjectile shot = Assert.Single(s.HeroShots);
         Assert.Equal(0, shot.Gun);
         Assert.False(shot.FacingLeft);
         Assert.Equal(10, shot.AgeMs);                                   // 开枪那一步子弹已经飞了第一段
-        Assert.Equal(300 + 40 + 10, shot.X, 6);                         // 主角 x 300 + 枪口前移 40 + 第一段 10(速度 1000 像素/秒 × 0.01 秒)
-        Assert.Equal(100, shot.Y, 6);
-        Assert.Equal(s.Hero.Z + 48, shot.Z, 6);                         // 枪口高度 = 离地 + 0.6 × 受击框高 80;俯仰 0,第一段没有升降
+        Assert.Equal(300 + 37 + 10, shot.X, 6);                         // 主角 x 300 + 男性右手枪口前移 30 + 7 + 第一段 10(速度 1000 像素/秒 × 0.01 秒)
+        Assert.Equal(100 + 4, shot.Y, 6);                               // 男性右手(相位 1):纵深 +4
+        Assert.Equal(s.Hero.Z + 94, shot.Z, 6);                         // 枪口高度 = 离地 + 83 + 7 + 4;俯仰 0,第一段没有升降
         List<SoundCue> cues = Cues(s);
         Assert.Single(cues, c => c.Key == GunShots.FireSoundA(0) && c.Kind == SoundCueKind.Effect);
         Assert.Equal(0, s.HeroShotHits);
@@ -110,18 +130,18 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[k]);
 
-        Jump(s, FireSteps);
-        double muzzleZ = s.Hero.Z + 48;
+        JumpUntilFired(s);
+        double muzzleZ = s.Hero.Z + 94;
         HeroProjectile shot = Assert.Single(s.HeroShots);
-        Assert.Equal(340 + StepX[k], shot.X, 6);
+        Assert.Equal(337 + StepX[k], shot.X, 6);
         Assert.Equal(muzzleZ + StepZ[k], shot.Z, 6);
 
         Idle(s, 5);                                                     // 再飞 5 步:共 6 段
         Assert.Same(shot, Assert.Single(s.HeroShots));
         Assert.Equal(60, shot.AgeMs);
-        Assert.Equal(340 + 6 * StepX[k], shot.X, 6);
+        Assert.Equal(337 + 6 * StepX[k], shot.X, 6);
         Assert.Equal(muzzleZ + 6 * StepZ[k], shot.Z, 6);
-        Assert.Equal(100, shot.Y, 6);
+        Assert.Equal(104, shot.Y, 6);
     }
 
     [Fact]
@@ -137,13 +157,13 @@ public class HeroShotSessionTests
         Assert.True(s.Hero.FacingLeft);
         double heroX = s.Hero.X;
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         HeroProjectile shot = Assert.Single(s.HeroShots);
         Assert.True(shot.FacingLeft);
-        Assert.Equal(heroX - 40 - 10, shot.X, 6);
+        Assert.Equal(heroX - 37 - 10, shot.X, 6);                       // 朝左:男性右手枪口前移 37 镜像到主角左边
         Idle(s, 1);
-        Assert.Equal(heroX - 40 - 20, shot.X, 6);
+        Assert.Equal(heroX - 37 - 20, shot.X, 6);
     }
 
     [Theory]
@@ -157,7 +177,7 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[k]);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         HeroProjectile shot = Assert.Single(s.HeroShots);
         Assert.Equal(k, shot.Gun);
@@ -176,7 +196,7 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGunFallback);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         HeroProjectile shot = Assert.Single(s.HeroShots);
         Assert.Equal(GunShots.FallbackSubType, shot.Gun);
@@ -190,12 +210,12 @@ public class HeroShotSessionTests
     {
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
         HeroProjectileTemplate first = Assert.Single(s.HeroShots).Template;
         Idle(s, 150);                                                   // 子弹早已消失、主角落地站稳
         Assert.Empty(s.HeroShots);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         Assert.Equal(2, s.HeroShotsFired);
         Assert.Same(first, Assert.Single(s.HeroShots).Template);
@@ -211,7 +231,7 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, job);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
         Idle(s, 48);                                                    // 寿命 500 毫秒:开枪那一步 10,再 48 步 = 490,还差一步
         HeroProjectile shot = Assert.Single(s.HeroShots);
         Assert.Equal(490, shot.AgeMs);
@@ -231,19 +251,22 @@ public class HeroShotSessionTests
     [Fact]
     public void ABulletThatFallsToTheGroundVanishesWhenItsHeightIsNoLongerPositive()
     {
+        // 旧写法(G-2,占位):从枪口(主角离地 16 像素左右时的 + 48)真开一枪,等它落地。
+        // 新写法(G-2b):放行时主角已经在 100 像素上下(第 1 把:起手 200 + 准备 30 毫秒),枪口高 190 以上,俯仰 −30° 每步降 4 像素要 47 步以上,而寿命只有 400 毫秒:真开的枪等不到落地。
+        // "高度不再为正就消失"这条规则改为直接放一颗低的子弹来测(走同一条步进与日志路径)
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
-        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[1]);             // 俯仰 −30°、落地消失:每步降 4 像素
-        Jump(s, FireSteps);
-        double muzzleZ = s.Hero.Z + 48;
-        int updates = (int)Math.Ceiling(muzzleZ / 4);                   // 第 n 段之后高度是 muzzleZ − 4n,第一次不大于 0 的那一段就是最后一段
-        HeroProjectile shot = Assert.Single(s.HeroShots);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[1]);
+        HeroProjectileTemplate t = HeroProjectileTemplate.Load(w.Assets, DataOf(w.Assets), GunShots.JumpPtl(1), Fallback);
+        var shot = new HeroProjectile(t, 1, 400, 100, 22, false);       // 俯仰 −30°、落地消失:每步降 4 像素;高度 22:第 5 段之后还剩 2,第 6 段降到 −2
+        Assert.True(s.AddHeroShot(shot));
 
-        Idle(s, updates - 2);                                           // 开枪那一步算第 1 段,这里累计到第 updates − 1 段:还在飞
+        Idle(s, 5);
         Assert.Same(shot, Assert.Single(s.HeroShots));
         Assert.True(shot.Z > 0);
         Idle(s, 1);
 
         Assert.Empty(s.HeroShots);
+        Assert.True(shot.Finished);
         Assert.Equal(new[] { LogLine(2, 1, 0) }, Log(s));
     }
 
@@ -253,16 +276,16 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary);        // 跳射 .ptl 没有任何轴的运动:速度 0,寿命 360
 
-        Jump(s, FireSteps);
-        double muzzleZ = s.Hero.Z + 48;
+        JumpUntilFired(s);
+        double muzzleZ = s.Hero.Z + 94;
         HeroProjectile shot = Assert.Single(s.HeroShots);
         Assert.Equal(GunShots.StationarySubType, shot.Gun);
-        Assert.Equal((340.0, 100.0), (shot.X, shot.Y));                 // 主角 x 300 + 枪口前移 40;开枪那一步也飞了第一段,可是速度是 0
+        Assert.Equal((337.0, 104.0), (shot.X, shot.Y));                 // 主角 x 300 + 男性右手枪口前移 37、纵深 + 4;开枪那一步也飞了第一段,可是速度是 0
         Assert.Equal(muzzleZ, shot.Z, 6);
 
         Idle(s, 34);                                                    // 开枪那一步 10,再 34 步 = 350,还差一步到寿命 360
         Assert.Same(shot, Assert.Single(s.HeroShots));
-        Assert.Equal((340.0, 100.0), (shot.X, shot.Y));
+        Assert.Equal((337.0, 104.0), (shot.X, shot.Y));
         Assert.Equal(muzzleZ, shot.Z, 6);
         Assert.Empty(Log(s));
 
@@ -277,10 +300,10 @@ public class HeroShotSessionTests
     public void AStationaryGunsBulletHurtsAMonsterRightInFrontOfTheMuzzleThroughTheNormalStrikePath()
     {
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
-        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary, 345);   // 受击框 x ∈ [335, 375],子弹攻击框 x ∈ [332, 348]:开枪那一步就相交
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary, 345);   // 受击框 x ∈ [335, 375],子弹攻击框 x ∈ [329, 345](枪口 337):开枪那一步就相交
         MonsterActor monster = s.Monsters[0];
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         Assert.Equal((1, 1), (s.HeroShotHits, s.Hits));
         Assert.Empty(s.HeroShots);
@@ -304,22 +327,22 @@ public class HeroShotSessionTests
         RoomCombatSession still = Gunner(w, w.Fx.ShotGunStationary);    // 速度 0、寿命 360
         RoomCombatSession moving = Gunner(w, w.Fx.ShotGuns[0]);        // 速度 1000、俯仰 0、寿命 500:每步水平飞 10 像素
 
-        Jump(still, FireSteps);
-        Jump(moving, FireSteps);
+        JumpUntilFired(still);
+        JumpUntilFired(moving);
         HeroProjectile a = Assert.Single(still.HeroShots);
         HeroProjectile b = Assert.Single(moving.HeroShots);
-        double muzzleZ = still.Hero.Z + 48;
-        Assert.Equal(muzzleZ, moving.Hero.Z + 48, 6);                   // 两个主角一模一样地起跳:枪口一样高
+        double muzzleZ = still.Hero.Z + 94;
+        Assert.Equal(muzzleZ, moving.Hero.Z + 94, 6);                   // 两个主角一模一样地起跳:枪口一样高
 
         for (int n = 2; n <= 35; n++)                                   // 开枪那一步是第 1 段;第 n 段之后年龄 10 × n,35 段 = 350 毫秒,还差一步到寿命 360
         {
             Idle(still, 1);
             Idle(moving, 1);
             Assert.Same(a, Assert.Single(still.HeroShots));             // 原地爆发的一直在场
-            Assert.Equal((340.0, 100.0), (a.X, a.Y));                   // 一动不动:x = 主角 300 + 枪口前移 40
+            Assert.Equal((337.0, 104.0), (a.X, a.Y));                   // 一动不动:x = 主角 300 + 男性右手枪口前移 37,y = 100 + 4
             Assert.Equal(muzzleZ, a.Z, 6);
             Assert.Equal(10.0 * n, a.AgeMs);
-            Assert.Equal(340 + 10.0 * n, b.X, 6);                       // 带速度的每步 10 像素
+            Assert.Equal(337 + 10.0 * n, b.X, 6);                       // 带速度的每步 10 像素
             Assert.Equal(muzzleZ, b.Z, 6);
             Assert.Equal(10.0 * n, b.AgeMs);
         }
@@ -330,9 +353,9 @@ public class HeroShotSessionTests
         Assert.Empty(still.HeroShots);
         Assert.True(a.Finished);
         Assert.False(a.Hit);
-        Assert.Equal((340.0, 100.0), (a.X, a.Y));                       // 消失时也还在枪口
+        Assert.Equal((337.0, 104.0), (a.X, a.Y));                       // 消失时也还在枪口
         Assert.Same(b, Assert.Single(moving.HeroShots));                // 带速度的寿命 500,这时还在飞
-        Assert.Equal(340 + 360.0, b.X, 6);                              // 36 段各 10 像素
+        Assert.Equal(337 + 360.0, b.X, 6);                              // 36 段各 10 像素
     }
 
     [Fact]
@@ -348,14 +371,14 @@ public class HeroShotSessionTests
         Assert.True(s.Hero.FacingLeft);
         double heroX = s.Hero.X;
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         HeroProjectile shot = Assert.Single(s.HeroShots);
         Assert.True(shot.FacingLeft);
-        Assert.Equal(heroX - 40, shot.X, 6);                            // 枪口在主角左边 40;速度 0,开枪那一步也没有飞
-        Assert.Equal(100.0, shot.Y, 6);
+        Assert.Equal(heroX - 37, shot.X, 6);                            // 枪口在主角左边 37(男性右手);速度 0,开枪那一步也没有飞
+        Assert.Equal(104.0, shot.Y, 6);
         Idle(s, 20);
-        Assert.Equal(heroX - 40, shot.X, 6);
+        Assert.Equal(heroX - 37, shot.X, 6);
         Assert.Equal(210.0, shot.AgeMs);                                // 开枪那一步 10 毫秒,再 20 步
     }
 
@@ -363,9 +386,9 @@ public class HeroShotSessionTests
     public void AStationaryBulletInFrontOfTwoMonstersHurtsOnlyTheFirstOneAndVanishes()
     {
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
-        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary, 345, 350);   // 受击框 x ∈ [335, 375] 与 [340, 380],子弹攻击框 x ∈ [332, 348]:两个都相交
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary, 345, 350);   // 受击框 x ∈ [335, 375] 与 [340, 380],子弹攻击框 x ∈ [329, 345](枪口 337):两个都相交
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         Assert.Equal((1, 1), (s.HeroShotHits, s.Hits));
         Assert.False(s.Monsters[0].IsAlive);                            // 怪物表里第一个打得到的挨了一击(夹具里生命值 1)
@@ -385,7 +408,7 @@ public class HeroShotSessionTests
         RoomCombatSession s = Gunner(w, w.Fx.ShotGunStationary);
         Assert.DoesNotContain(s.Build(0), sp => sp.AnimationPath == BulletAni);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
         SceneSprite first = s.Build(0).Single(sp => sp.AnimationPath == BulletAni);
         Idle(s, 20);
         SceneSprite later = s.Build(0).Single(sp => sp.AnimationPath == BulletAni);
@@ -416,8 +439,8 @@ public class HeroShotSessionTests
         Assert.Equal(k, RoomCombatSession.GunRowOf(table, moving.Hero).SubType);
         Assert.Equal(GunShots.JumpPtl(k), RoomCombatSession.GunRowOf(table, moving.Hero).JumpParticle);
 
-        Jump(still, FireSteps);
-        Jump(moving, FireSteps);
+        JumpUntilFired(still);
+        JumpUntilFired(moving);
 
         HeroProjectile a = Assert.Single(still.HeroShots);
         HeroProjectile b = Assert.Single(moving.HeroShots);
@@ -428,7 +451,7 @@ public class HeroShotSessionTests
         Assert.Equal(new[] { GunShots.FireSoundA(GunShots.StationarySubType) }, FireCues(still));    // 各放各的枪声 A,不串行
         Assert.Equal(new[] { GunShots.FireSoundA(k) }, FireCues(moving));
         Assert.True(b.X > a.X);                                         // 开枪那一步:带速度的已经飞出去,原地爆发的还在枪口
-        Assert.Equal(340.0, a.X);
+        Assert.Equal(337.0, a.X);
     }
 
     // ------------------------------------------------------------------ 命中:走普攻同一条结算
@@ -441,7 +464,15 @@ public class HeroShotSessionTests
         MonsterActor monster = s.Monsters[0];
         Assert.Equal(1, monster.Hp);
 
-        Jump(s, FireSteps);                                             // 开枪那一步子弹飞到 x ≈ 346.9,攻击框 [338.9, 354.9] 与怪物受击框 [350, 390] 相交
+        JumpUntilFired(s);                                              // 第 34 步放行:子弹从枪口 337 飞到 x ≈ 343.9,横向已经与怪物受击框 [350, 390] 相交
+        Assert.Equal(0, s.Hits);                                        // 旧断言(G-2):开枪那一步就命中。放行时主角离地 101 像素,枪口高 195 − 4:攻击框的下沿 = 子弹高 − 120 还在怪物受击框顶 60 之上
+        int extra = 0;
+        while (s.Hits == 0 && extra < 20)
+        {
+            Idle(s, 1);                                                 // 子弹俯仰 −30°,每步降 4 像素
+            extra++;
+        }
+        Assert.Equal(3, extra);                                         // 离地 101.4 + 94 − 4 = 191.4 → 187.4 → 183.4 → 179.4:第 3 步后下沿 59.4 ≤ 60,开始相交
 
         Assert.Equal((1, 1, 1), (s.Hits, s.HeroShotHits, s.Kills));
         Assert.Equal(0, monster.Hp);
@@ -468,7 +499,7 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession hit = Gunner(w, w.Fx.ShotGuns[1], 360);
         RoomCombatSession miss = Gunner(w, w.Fx.ShotGuns[1]);
-        for (int i = 0; i < 30; i++)
+        for (int i = 0; i < 40; i++)                                    // 第 1 把枪第 34 步放行(起手 200 毫秒 + 准备 30 毫秒),多走几步
         {
             hit.Update(10, 0, 0, i == AttackStep, i == 0);
             miss.Update(10, 0, 0, i == AttackStep, i == 0);
@@ -515,6 +546,29 @@ public class HeroShotSessionTests
         Assert.Empty(s.HeroShots);
         arena.Steps(20);
         Assert.Equal((1, 1), (s.Hits, s.HeroShotHits));                 // 同一颗不再打第二次
+    }
+
+    [Fact]
+    public void ASingleFrameBulletFliesIntoAMonsterAndHurtsItThroughTheNormalDamagePath()
+    {
+        // G-2b 补测(G-2 变异测试的幸存者:动画只有一帧就被当成"没有帧"):单帧子弹模板读得出,放进会话照样飞、打中、走普攻的结算
+        HeroProjectileTemplate template;
+        using (var w = new GunnerLookWorld(GunShotSpec.Standard, 2))
+        {
+            template = HeroProjectileTemplate.Load(w.Assets, DataOf(w.Assets), GunShots.SingleFramePtl, Fallback);
+        }
+        Assert.NotNull(template);
+        using var arena = new RoomCombatTests.Arena(new[] { (340, 100) }, hp: 1000, frozen: true);
+        RoomCombatSession s = arena.Session;
+        var shot = new HeroProjectile(template, 0, 300, 100, 20, false);
+        Assert.True(s.AddHeroShot(shot));
+
+        s.Update(10, 0, 0);                                             // 速度 500:第一步飞到 x = 305,攻击框 [297, 313] 与怪物受击框 [310, 350] 相交
+
+        Assert.Equal((1, 1, 1), (s.Hits, s.HeroShotHits, s.Combo));
+        Assert.InRange(s.TotalDamage, 27, 28);                          // 被动对象指向第 0 把标准枪的攻击信息(加成 10):25.3 × (100 + 10) / 100 = 27.83
+        Assert.True(shot.Hit);
+        Assert.Empty(s.HeroShots);
     }
 
     /// <summary>原地爆发枪(<see cref="GunShots.StationaryPtl"/>)的子弹配方,从一个独立的合成世界里读出来。</summary>
@@ -688,17 +742,19 @@ public class HeroShotSessionTests
     // ------------------------------------------------------------------ 一次跳跃一枪;只有空中攻击才开枪
 
     [Fact]
-    public void OneJumpFiresOneBulletEvenWhenTheAttackKeyStaysDown()
+    public void WhileTheAttackKeyStaysDownOneJumpFiresTheRowsMaximumNumberOfBulletsAndNoMore()
     {
+        // 旧断言(G-2,占位):一次跳跃一枪(HeroShotsFired == 1)。新断言(G-2b,E-517):按住攻击键时一次起跳最多开资料表整数 [1] 那么多发(第 4 把:4 发),之后收枪;落地后的是地面普攻,不开枪
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[4]);
 
-        for (int i = 0; i < 150; i++)                                   // 整个跳跃(≈ 93 步)里每一步都按攻击键,落地后接着按
+        for (int i = 0; i < 150; i++)                                   // 整个跳跃里每一步都按攻击键,落地后接着按
         {
             s.Update(10, 0, 0, i >= AttackStep, i == 0);
         }
 
-        Assert.Equal(1, s.HeroShotsFired);                              // 空中只有一击;落地后的是地面普攻,不开枪
+        Assert.Equal(GunShots.MaxShots[4], s.HeroShotsFired);
+        Assert.Equal(4, s.HeroShotsFired);
     }
 
     [Fact]
@@ -714,10 +770,10 @@ public class HeroShotSessionTests
         Assert.Equal(0, s.HeroShotsFired);
         Assert.DoesNotContain(Cues(s), c => c.Key != null && c.Key.StartsWith("gs_fire_"));
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
         Assert.Equal(1, s.HeroShotsFired);
         Idle(s, 150);
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
         Assert.Equal(2, s.HeroShotsFired);
     }
 
@@ -905,27 +961,6 @@ public class HeroShotSessionTests
         Assert.Null(RoomCombatSession.GunRowOf(DataOf(noTable.Assets).GunInfo, Gunner(noTable, noTable.Fx.ShotGuns[0]).Hero));   // 资料表读不到:空表,没有行
     }
 
-    [Fact]
-    public void TheMuzzleIsAheadOfTheHeroAtChestHeightAndFallsBackWhenThereIsNoHurtBox()
-    {
-        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
-        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
-        TownHero hero = s.Hero;
-        Assert.Empty(HeroHurtBoxes.At(hero));                           // 站着的待机动作没有受击框:头顶按脚下 + 100 算
-
-        RoomCombatSession.MuzzleOf(hero, out double x, out double y, out double z);
-
-        Assert.Equal(300 + 40, x, 6);
-        Assert.Equal(100, y, 6);
-        Assert.Equal(0 + 0.6 * 100, z, 6);
-
-        Jump(s, FireSteps);                                             // 空中攻击那一帧的受击框高 80:枪口在离地 + 0.6 × 80
-        Assert.NotEmpty(HeroHurtBoxes.At(hero));
-        RoomCombatSession.MuzzleOf(hero, out x, out y, out z);
-        Assert.Equal(300 + 40, x, 6);
-        Assert.Equal(hero.Z + 0.6 * 80, z, 6);
-    }
-
     // ------------------------------------------------------------------ 子弹上限
 
     [Fact]
@@ -943,7 +978,8 @@ public class HeroShotSessionTests
         Assert.False(s.AddHeroShot(new HeroProjectile(t, 4, 1000, 100, 50, false)));
         Assert.Equal((16, 16), (s.HeroShots.Count, s.HeroShotsFired));
 
-        Jump(s, FireSteps);                                             // 子弹满着:空中攻击开不了枪,也没有枪声
+        Jump(s, 40);                                                    // 子弹满着:第 21 步照常放行(序列照走),可是子弹生成被拒绝,也没有枪声
+        Assert.Equal(1L, s.Hero.AirShotReleases);
         Assert.Equal((16, 16), (s.HeroShots.Count, s.HeroShotsFired));
         Assert.DoesNotContain(Cues(s), c => c.Key == GunShots.FireSoundA(4));
 
@@ -977,7 +1013,7 @@ public class HeroShotSessionTests
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
         Assert.DoesNotContain(s.Build(0), sp => sp.AnimationPath == BulletAni);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
         SceneSprite first = s.Build(0).Single(sp => sp.AnimationPath == BulletAni);
         Idle(s, 10);
         SceneSprite later = s.Build(0).Single(sp => sp.AnimationPath == BulletAni);
@@ -1102,26 +1138,34 @@ public class HeroShotSessionTests
         Assert.NotNull(row);
         Assert.Equal(GunShots.CapitalTypeSubType, row.SubType);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         Assert.Equal(1, s.HeroShotsFired);                              // 大写的 [WEAPON] 照样是武器、照样射击
         Assert.Contains(Cues(s), c => c.Key == GunShots.FireSoundA(GunShots.CapitalTypeSubType));
     }
 
     [Fact]
-    public void TheFireSoundComesAfterTheSwingSoundInTheSameStep()
+    public void TheSwingSoundPlaysWhenTheAttackStartsAndTheFireSoundOnlyAtTheRelease()
     {
+        // 旧断言(G-2,占位):挥动声与开枪声在同一步、挥动声在前。新断言(G-2b):挥动声在起手那一步(第 12 步),开枪声在放行那一步(第 1 把枪:起手 100 ÷ 0.5 = 200 毫秒、准备 30 毫秒,第 34 步),中间没有开枪声
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[1]);              // 第 1 把:武器声音表有项,空中攻击挥动放 sw_a
 
-        Jump(s, FireSteps);
+        var heard = new List<(int Step, string Key)>();
+        for (int i = 0; i < 40; i++)
+        {
+            s.Update(10, 0, 0, i == AttackStep, i == 0);
+            foreach (SoundCue c in Cues(s))
+            {
+                if (c.Kind == SoundCueKind.Effect)
+                {
+                    heard.Add((i, c.Key));
+                }
+            }
+        }
 
-        List<SoundCue> cues = Cues(s);
-        int swing = cues.FindIndex(c => c.Key == GunnerShapedFixture.GunSounds[0] && c.Kind == SoundCueKind.Effect);
-        int fire = cues.FindIndex(c => c.Key == GunShots.FireSoundA(1) && c.Kind == SoundCueKind.Effect);
-        Assert.True(swing >= 0, "没有挥动声");
-        Assert.True(fire >= 0, "没有开枪声");
-        Assert.True(swing < fire, "先挥动、后开枪:挥动声在前(" + swing + ")、开枪声在后(" + fire + ")");
+        Assert.Equal(new[] { 12 }, heard.Where(h => h.Key == GunnerShapedFixture.GunSounds[0]).Select(h => h.Step).ToArray());
+        Assert.Equal(new[] { 34 }, heard.Where(h => h.Key == GunShots.FireSoundA(1)).Select(h => h.Step).ToArray());
     }
 
     [Fact]
@@ -1151,7 +1195,7 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);              // 子弹动画:两帧各 100 毫秒、循环
 
-        Jump(s, FireSteps);                                             // 子弹年龄 10 毫秒
+        JumpUntilFired(s);                                             // 子弹年龄 10 毫秒
         SceneSprite first = s.Build(0).Single(sp => sp.AnimationPath == BulletAni);
         Assert.Equal(0, first.AniFrame);
         Assert.False(first.Mirrored);                                   // 朝右:不镜像
@@ -1168,7 +1212,7 @@ public class HeroShotSessionTests
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
         Idle(s, 14);                                                    // 子弹年龄 150 毫秒,一直没人画过它
 
         Assert.Equal(1, s.Build(0).Single(sp => sp.AnimationPath == BulletAni).AniFrame);   // 第一次画就快进到年龄 150 对应的第 1 帧
@@ -1186,7 +1230,7 @@ public class HeroShotSessionTests
         s.Update(10, 0, 0);
         Assert.True(s.Hero.FacingLeft);
 
-        Jump(s, FireSteps);
+        JumpUntilFired(s);
 
         Assert.True(Assert.Single(s.HeroShots).FacingLeft);
         Assert.True(s.Build(0).Single(sp => sp.AnimationPath == BulletAni).Mirrored);

@@ -5,30 +5,21 @@ using Dnf.Data;
 using Dnf.Game;
 using Dnf.Render;
 
-// 本项目自己的设计(G-2,神枪手线第 2 件):联网枪手在副本里"跳跃射击"(最小子弹)的会话一侧。
-// 空中按攻击键(空中攻击的新一击开始)时,按穿着的武器的 [sub type] 在枪手资料表(GunInfoTable,etc/gunnerdefaultguninfo.etc)里取这把枪的行,
+// 本项目自己的设计(G-2 起、G-2b 校准,神枪手线):联网枪手在副本里"跳跃射击"(最小子弹)的会话一侧。
+// 空中按攻击键(空中攻击的新一击开始)时,主角(TownHero)问会话要不要走开枪序列:会话按穿着的武器的 [sub type] 在枪手资料表(GunInfoTable,etc/gunnerdefaultguninfo.etc)里取这把枪的行,
+// 行里六个整数 + 性别 + 主角的攻速倍率算出一份节奏方案(GunnerJumpShot.PlanFor,G-2b:tA/tB、发数上限、起手与收枪速度、冲量),主角按它走"起手 → 准备 → 放行 → 再来一发 → 收枪"
+// (TownHero.AirShot.cs,规则来自台账 E-517 第 (6) 条);每次"放行"会话在主角此刻的位置加上性别 × 相位的枪口偏移(GunnerJumpShot.MuzzleOffset,E-517 第 (5) 条)处,
 // 用行里"跳跃"那条粒子脚本(.ptl)配出一颗子弹(HeroProjectile):速度、俯仰角、寿命都来自它;飞行、寿命、落地与命中后消失走 HeroProjectile 现成的逻辑;
-// 打中怪物走和普攻同一条结算(Strike:伤害数字、受击、命中声、击杀与掉落),打中可破坏物件走 StrikeBreakable;开枪放一声枪声;每颗子弹消失时记一行脱敏日志。
+// 打中怪物走和普攻同一条结算(Strike:伤害数字、受击、命中声、击杀与掉落),打中可破坏物件走 StrikeBreakable;每发放一声枪声 A;每颗子弹消失时记一行脱敏日志(宿主取走,见 TownDemo.GunShot.cs)。
 // 整个文件只在"联网枪手的会话(职业档案是枪手)+ 穿着资料表里有行的枪 + 空中攻击"时才有作用:没开关、鬼剑士、离线、没武器、没行、没资料表、读不出子弹配方时,
-// 发射是空操作、子弹表恒为空,每一步的开销是几个空循环,会话与以前一字不差。
-// 不做(调研报告 S-10 的 M1b 以后):地面上下射击、换弹与弹药、技能、爆头、散布、精确枪口、枪手的真实成长。每个手感参数各自标"占位"。
+// 方案是 null、主角不挂委托、子弹表恒为空,每一步的开销是几个空循环,会话与以前一字不差。
+// 不做(调研报告 S-10 的 M1b 以后):地面上下射击、换弹与弹药、技能、爆头、散布、枪手的真实成长;命中后的消失、穿透、伤害、击退仍是 G-2 的占位(原版在服务端结算)。
 namespace Dnf.Play
 {
     public sealed partial class RoomCombatSession
     {
-        /// <summary>主角的子弹同时最多的颗数:保险值(占位;一次跳跃只开一枪,正常到不了)。</summary>
+        /// <summary>主角的子弹同时最多的颗数:保险值(占位;一次跳跃最多 L 发、子弹寿命不到一秒,下一跳起跳之前它们大多已经消失,正常到不了)。</summary>
         public const int MaxHeroShots = 16;
-
-        /// <summary>
-        /// 枪口离主角脚下的水平距离(像素,朝主角面朝的方向):占位——没有读出原版的枪口位置,取一个大致落在枪前面的距离(精确枪口是 S-10 的 M1b 以后)。
-        /// </summary>
-        public const double MuzzleForward = 40.0;
-
-        /// <summary>枪口高度占"脚下到头顶"的比例:占位——没有读出原版枪口的高度,取一个大致在胸口的位置;头顶是主角当前帧受击框的最高点。</summary>
-        public const double MuzzleHeightRatio = 0.6;
-
-        /// <summary>主角这一帧没有受击框、量不出头顶时,头顶按脚下多高算(像素,占位)。</summary>
-        public const int MuzzleFallbackHeadHeight = 100;
 
         /// <summary>开枪日志没人取走时最多留几行,满了丢最旧的(保险值)。</summary>
         public const int MaxGunShotLogLines = 64;
@@ -37,6 +28,9 @@ namespace Dnf.Play
         private readonly Dictionary<string, HeroProjectileTemplate> _shotTemplates = new Dictionary<string, HeroProjectileTemplate>(StringComparer.Ordinal);
         private readonly List<string> _gunShotLog = new List<string>();
         private GameData _shotData;
+        private long _releasesSeen;                 // 已经处理过的放行次数(与 TownHero.AirShotReleases 比较)
+        private GunInfoRow _airRow;                 // 这一击空中攻击的枪行与子弹配方(PlanAirShot 摆下,放行时用)
+        private HeroProjectileTemplate _airTemplate;
 
         /// <summary>主角打出来、还在飞的子弹(G-2)。</summary>
         public IReadOnlyList<HeroProjectile> HeroShots => _heroShots;
@@ -49,33 +43,77 @@ namespace Dnf.Play
 
         /// <summary>
         /// 装上子弹要用的数据(<see cref="Create"/> 在造好会话后调用):枪手资料表与每把枪的子弹配方都从它读。没有它(缺省、测试里直接 new 出来的会话)就不射击。
+        /// 联网枪手的会话(职业档案是枪手)还把"问方案"与"攻击键按着吗"两个委托挂到主角上(<see cref="TownHero.AirShotPlanSource"/>、<see cref="TownHero.AirShotAttackHeld"/>);
+        /// 别的会话什么也不挂,主角的空中攻击与以前一字不差。
         /// </summary>
         internal void UseHeroShots(GameData data)
         {
             _shotData = data;
+            TownHero hero = _room.Hero;
+            _releasesSeen = hero.AirShotReleases;
+            if (data != null && _profile != null && JobCombatProfile.IsGunner(_profile.Job))
+            {
+                hero.AirShotPlanSource = PlanAirShot;
+                hero.AirShotAttackHeld = AttackKeyHeld;
+            }
+        }
+
+        /// <summary>攻击键此刻是不是按着(电平;宿主每步把按键状态放进 <see cref="SkillsHeld"/>)。</summary>
+        private bool AttackKeyHeld()
+        {
+            return (SkillsHeld & SkillKeys.Attack) != SkillKeys.None;
         }
 
         /// <summary>
-        /// 空中攻击的新一击开始时试着开一枪(<see cref="EmitHeroCues"/> 在挥击开始的那一步调用,一次跳跃只有一击,所以一次跳跃至多一枪)。条件缺一个就什么也不做:
-        /// 子弹数据没装、不是联网枪手的会话(职业档案不是枪手)、这一击不是空中攻击、没穿武器、武器的 [sub type] 在资料表里没有行、这把枪读不出子弹配方、子弹已满。
-        /// 开枪的时刻、位置都是占位:挥击开始那一步就开(没有等到某一帧),枪口见 <see cref="MuzzleOf"/>。
+        /// 空中攻击的新一击开始时主角来问:这一击要不要走开枪序列。条件缺一个就返回 null(普通的空中攻击,没有子弹):
+        /// 子弹数据没装、不是联网枪手的会话(职业档案不是枪手)、没穿武器、武器的 [sub type] 在资料表里没有行、这把枪读不出子弹配方、行里的整数读不出方案(<see cref="GunnerJumpShot.PlanFor"/>)。
+        /// 方案按主角此刻的攻速倍率算(序列里攻速倍率不会变:只有不在攻击时才改它)。
         /// </summary>
-        private void TryFireJumpShot(TownHero hero)
+        private AirShotPlan PlanAirShot(TownHero hero)
         {
-            if (_shotData == null || _profile == null || !JobCombatProfile.IsGunner(_profile.Job) || hero.AttackKind != HeroAttackKind.Jump)
+            _airRow = null;
+            _airTemplate = null;
+            if (_shotData == null || _profile == null || !JobCombatProfile.IsGunner(_profile.Job))
             {
-                return;
+                return null;
             }
             GunInfoRow row = GunRowOf(_shotData.GunInfo, hero);
             HeroProjectileTemplate template = row == null ? null : ShotTemplateOf(row);
             if (template == null)
             {
+                return null;
+            }
+            AirShotPlan plan = GunnerJumpShot.PlanFor(row, _profile.Job == JobCombatProfile.FemaleGunnerJob, hero.AttackAnimationRate, _shotData.GunnerRates);
+            if (plan == null)
+            {
+                return null;
+            }
+            _airRow = row;
+            _airTemplate = template;
+            return plan;
+        }
+
+        /// <summary>
+        /// 主角每"放行"一次(<see cref="TownHero.AirShotReleases"/> 加一)就开一枪:子弹出生在主角此刻的位置加上性别 × 相位的枪口偏移(<see cref="GunnerJumpShot.MuzzleOffset"/>),
+        /// 面朝主角面朝的方向,放枪声 A(<see cref="StepHeroShots"/> 每步开头调用;放行在主角更新里、同一步,所以这一步新子弹也飞第一段)。子弹已满时这一枪不开(也不放声音)。
+        /// </summary>
+        private void FireReleasedShots()
+        {
+            TownHero hero = _room.Hero;
+            long total = hero.AirShotReleases;
+            if (total == _releasesSeen)
+            {
                 return;
             }
-            MuzzleOf(hero, out double x, out double y, out double z);
-            if (AddHeroShot(new HeroProjectile(template, row.SubType, x, y, z, hero.FacingLeft)))
+            _releasesSeen = total;
+            if (_airRow == null || _airTemplate == null || _profile == null)
             {
-                _sounds.Add(row.FireSoundA, SoundCueKind.Effect);      // 枪声取行里的第一条(占位:第二条与命中声标签读下来了、这一版不用)
+                return;
+            }
+            GunnerJumpShot.MuzzleOffset(_profile.Job == JobCombatProfile.FemaleGunnerJob, hero.AirShotReleaseHand, hero.FacingLeft, out double dx, out double dy, out double dz);
+            if (AddHeroShot(new HeroProjectile(_airTemplate, _airRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft)))
+            {
+                _sounds.Add(_airRow.FireSoundA, SoundCueKind.Effect);      // 枪声取行里的第一条(占位:第二条与命中声标签读下来了、这一版不用)
             }
         }
 
@@ -104,19 +142,6 @@ namespace Dnf.Play
         }
 
         /// <summary>
-        /// 枪口的世界位置(占位):x 是主角的 x 朝面朝的方向挪 <see cref="MuzzleForward"/>,y 同主角,
-        /// z 是离地高度加上 <see cref="MuzzleHeightRatio"/> 乘"脚下到头顶"(头顶取主角当前帧受击框的最高点,这一帧没有受击框时按脚下加 <see cref="MuzzleFallbackHeadHeight"/> 算)。
-        /// </summary>
-        internal static void MuzzleOf(TownHero hero, out double x, out double y, out double z)
-        {
-            double feet = Math.Round(hero.Z);
-            int head = HeroHurtBoxes.HeadHeight(hero, (int)feet + MuzzleFallbackHeadHeight);
-            x = hero.X + (hero.FacingLeft ? -MuzzleForward : MuzzleForward);
-            y = hero.Y;
-            z = hero.Z + MuzzleHeightRatio * (head - feet);
-        }
-
-        /// <summary>
         /// 一把枪的子弹配方(按它的跳射 .ptl 路径缓存,读不出也缓存成 null:这把枪这一局不再去读);行里没有跳射 .ptl 返回 null。
         /// 子弹的攻击信息读不到时的后备是空中攻击自己的(<see cref="JumpStrike"/>)。
         /// </summary>
@@ -136,7 +161,7 @@ namespace Dnf.Play
         }
 
         /// <summary>
-        /// 把一颗子弹放进场(<see cref="TryFireJumpShot"/> 用;测试也用它直接放子弹来测命中结算与上限)。子弹已满(<see cref="MaxHeroShots"/>)或 null 时不放、返回 false;
+        /// 把一颗子弹放进场(<see cref="FireReleasedShots"/> 用;测试也用它直接放子弹来测命中结算与上限)。子弹已满(<see cref="MaxHeroShots"/>)或 null 时不放、返回 false;
         /// 放进去了才记一枪(<see cref="HeroShotsFired"/>)。
         /// </summary>
         internal bool AddHeroShot(HeroProjectile shot)
@@ -152,10 +177,11 @@ namespace Dnf.Play
 
         /// <summary>
         /// 子弹各走一步(按墙钟,与主角的被动对象一样不受主角的命中停顿冻结)、判命中、收走已经消失的并记日志(<see cref="Step"/> 在主角的被动对象打完怪物之后调用)。
-        /// 开枪那一步也走这一步(占位:子弹出生那一步就飞第一段,没有"出生后静止一步")。
+        /// 开枪(放行)那一步也走这一步(占位:子弹出生那一步就飞第一段,没有"出生后静止一步")。
         /// </summary>
         private void StepHeroShots(double deltaMs)
         {
+            FireReleasedShots();
             for (int i = 0; i < _heroShots.Count; i++)
             {
                 _heroShots[i].Update(deltaMs);
@@ -259,7 +285,7 @@ namespace Dnf.Play
 
         /// <summary>
         /// 把攒下的开枪日志行(<see cref="GunShotLogLine"/>,按子弹消失的先后)倒进 <paramref name="into"/> 并清空;没有就什么也不加。
-        /// 宿主(联网副本)每隔一会儿取一次写进日志;这一版宿主还没接(见 G-2 的报告)。
+        /// 宿主(联网副本)每步取一次打进日志(G-2b 起 <c>TownDemo.GunShot.cs</c> 接上了)。
         /// </summary>
         public void DrainGunShotLog(List<string> into)
         {
