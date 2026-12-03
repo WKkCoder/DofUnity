@@ -121,8 +121,20 @@ internal sealed class GunnerLookWorld : IDisposable
 
     // ------------------------------------------------------------------ 房间会话
 
-    /// <summary>五块全可走的瓦片、没有怪物与背景的一间空房(怪物由出生点计划给);<paramref name="objects"/> 是摆在房里的被动物件(G-2 步 6 追加,缺省没有)。</summary>
-    public static RoomMap EmptyMap(IReadOnlyList<PassivePlacement> objects = null)
+    /// <summary>五块全可走的瓦片、没有怪物与背景的一间空房(怪物由出生点计划给)。</summary>
+    public static RoomMap EmptyMap()
+    {
+        var tiles = new List<TileFile>();
+        for (int i = 0; i < 5; i++)
+        {
+            tiles.Add(new TileFile("t" + i, new List<KeyValuePair<string, int>>(), 80, new byte[14 * 6]));
+        }
+        return new RoomMap("map/test/job-look.map", "[normal]", tiles, 50, 80, 120, new List<RoomBackground>(), new List<MapAnimation>(),
+            new List<int[]> { null, null, null, null }, null);
+    }
+
+    /// <summary>同 <see cref="EmptyMap()"/>,房里另摆 <paramref name="objects"/>(被动物件;G-2 步 6 追加)。</summary>
+    public static RoomMap EmptyMapWith(IReadOnlyList<PassivePlacement> objects)
     {
         var tiles = new List<TileFile>();
         for (int i = 0; i < 5; i++)
@@ -155,7 +167,7 @@ internal sealed class GunnerLookWorld : IDisposable
     {
         var crates = crateXs.Select(x => new PassivePlacement(GunShots.CrateObjectId, x, 100, 0)).ToList();
         RoomCombatSession s = HostedRoomCombat.CreateJobSession(
-            Assets, EmptyMap(crates), new List<RoomGate>(), 300, 100, false, 1, false, progress, PlanAt(monsterXs), Job);
+            Assets, EmptyMapWith(crates), new List<RoomGate>(), 300, 100, false, 1, false, progress, PlanAt(monsterXs), Job);
         Assert.NotNull(s);
         return s;
     }
