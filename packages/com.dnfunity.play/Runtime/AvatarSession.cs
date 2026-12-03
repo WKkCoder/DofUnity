@@ -58,6 +58,7 @@ namespace Dnf.Play
         private readonly uint[] _onlineAvatarClear = new uint[AvatarWardrobe.PartCount];             // 服务端时装:每个部位已处理到哪个清除装扮号(S-7;与 _onlineAvatarCode 一起是"不重判"的比对键)
         private readonly AvatarCloneLook?[] _onlineAvatarClone = new AvatarCloneLook?[AvatarWardrobe.PartCount]; // S-7:容器自己读不出的部位,清除装扮这条线的结果(其余部位是 null)
         private readonly ItemInfo[] _onlineAvatarDonor = new ItemInfo[AvatarWardrobe.PartCount];     // S-7:该部位现在穿着的是被克隆的那一件(不是清单里的容器)时,那一件的物品;否则 null
+        private int _lookCloneVersion;                                                           // S-9:克隆记录表(_onlineAvatarClone)内容变过几次;只在 AlignOnlineAvatars 里、对账前后内容不同时加一
         private AvatarSkip _weaponWhy;                                                               // 按职业模式:服务端武器没穿上的原因(同上;只有 AlignJobWeapon 记,鬼剑士老路不记)
         private OnlineLookReport? _lookReport;
         private IAvatarLookRule _rule;                                                           // 按职业模式在城镇那一关之外多问的一关(G-1b,副本用);城镇的会话是 null,什么也不多问
@@ -192,6 +193,16 @@ namespace Dnf.Play
                 return clone;
             }
         }
+
+        /// <summary>
+        /// "克隆表"(<see cref="LookClone"/> 背后那张按部位的记录表)内容变过几次(S-9,只读,初值 0):每次 <c>Sync</c> 里对账外观清单(<c>AlignOnlineAvatars</c>)之后,
+        /// 只要有任何一个部位的记录与对账之前不同(多了一项、少了一项,或同一个部位的 <see cref="AvatarCloneLook.State"/>、<see cref="AvatarCloneLook.Used"/>、<see cref="AvatarCloneLook.DonorReason"/> 变了)就加一;
+        /// 内容没变(包括整张表一直是空的、清单变了而表没变)不加。
+        /// 它是给宿主"每帧问一次要不要重写克隆日志行"用的:读它不分配内存,而 <see cref="LookClone"/> 每次调用都新建一张表、不能每帧用来比较。
+        /// 外观与服务端数据的对账(<see cref="LookReport"/>)变不变与它无关:种子阶段(紧凑记录起步,清除装扮号都是 0)之后详细视图到了,
+        /// <see cref="LookReport"/> 可以一个字都不变,而这里的记录已经变了。
+        /// </summary>
+        public int LookCloneVersion => _lookCloneVersion;
 
         /// <summary>这个会话是不是按服务端职业显示外观(<see cref="ForJob"/> 造的)。</summary>
         public bool IsJobLook => _look != null;
@@ -442,6 +453,9 @@ namespace Dnf.Play
         /// 容器自己画得出来就画容器(号码不参与);只有容器自己<b>读不出来</b>、且进度侧把号码解析成了同部位的装备(<see cref="AvatarCloneState.Resolved"/>)时,
         /// 才对被指向的那一件做同样三关(读取 → 规则 → 穿上),过了就改画它(假设 H,待真服验证)。
         /// </para>
+        /// <para>
+        /// S-9:这一遍对账之后,克隆记录表的内容与对账之前不同,<see cref="LookCloneVersion"/> 加一(只在清单版本变了的这一遍里比,不是每帧;表没变不加)。
+        /// </para>
         /// </summary>
         private void AlignOnlineAvatars()
         {
@@ -451,6 +465,7 @@ namespace Dnf.Play
                 return;
             }
             _avatarSeen = version;
+            AvatarCloneLook?[] cloneBefore = (AvatarCloneLook?[])_onlineAvatarClone.Clone();           // S-9:只在清单版本变了的这一次拷一份,用来看克隆表有没有变(不是每帧)
             var wanted = new ItemInfo[AvatarWardrobe.PartCount];
             foreach (ItemInfo info in Progress.OnlineAvatarItems)
             {
@@ -532,6 +547,25 @@ namespace Dnf.Play
                     _onlineAvatarShown[part] = null;
                 }
             }
+            if (CloneTableChanged(cloneBefore, _onlineAvatarClone))
+            {
+                _lookCloneVersion++;
+            }
+        }
+
+        /// <summary>S-9:两张克隆记录表(逐部位)内容有没有差别:某个部位"有没有这一项"不同,或都有但 <see cref="AvatarCloneLook"/> 的内容不同,就是变了。(internal:测试逐部位直接验它。)</summary>
+        internal static bool CloneTableChanged(AvatarCloneLook?[] before, AvatarCloneLook?[] after)
+        {
+            for (int part = 0; part < after.Length; part++)
+            {
+                AvatarCloneLook? was = before[part];
+                AvatarCloneLook? now = after[part];
+                if (was.HasValue != now.HasValue || (now.HasValue && !was.Value.Equals(now.Value)))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>

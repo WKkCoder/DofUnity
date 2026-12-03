@@ -471,8 +471,10 @@ namespace Dnf.Play
 
         /// <summary>
         /// "克隆时装"这条线上一个部位的日志行(S-7,假设 H 待真服验证):<c>DNF_ONLINE stage=town event=lookclone part=&lt;0..9&gt; clear=&lt;词&gt;</c>。
-        /// 词:<c>zero</c>(号码是 0 或全 1,没有克隆)、<c>unknown</c>(号码在目录里解析不了:查不到或查到的不是装备)、<c>part</c>(查到了装备但部位对不上这个槽)、
+        /// 词:<c>zero</c>(号码是 0 或全 1,没有克隆)、<c>absent</c>(号码有效但目录里查不到:没登记、或登记了脚本读不出,含大于 int 最大值的;S-9 起,原来的 <c>unknown</c> 拆成这一个与下一个)、
+        /// <c>notequip</c>(目录里查到了物品,但它不是装备)、<c>part</c>(查到了装备但部位对不上这个槽)、
         /// <c>used</c>(号码指向的那件已经改画上了)、<c>skipped</c>(解析成了、但被指向的那件没画上;后面追加 <c> why=&lt;词&gt;</c>,词表同 <see cref="AvatarSkip.ReasonToken"/>)。
+        /// 不认识的状态取值(防御分支,正常不会出现)仍写 <c>unknown</c>。
         /// 只有枚举词与整数,<b>不含清除装扮号、物品编号、路径、层名、名字</b>;不含 <c> event=fail</c>、<c> result=fail </c>、<c>Exception:</c>、<c>Exception at</c>(联网验收脚本的日志校验把它们当失败)。
         /// </summary>
         public static string LookClone(AvatarCloneLook clone)
@@ -529,6 +531,12 @@ namespace Dnf.Play
                 case AvatarCloneState.NotCloned:
                     word = "zero";
                     break;
+                case AvatarCloneState.Absent:
+                    word = "absent";
+                    break;
+                case AvatarCloneState.NotEquipment:
+                    word = "notequip";
+                    break;
                 case AvatarCloneState.WrongPart:
                     word = "part";
                     break;
@@ -536,7 +544,7 @@ namespace Dnf.Play
                     word = clone.Used ? "used" : "skipped";
                     break;
                 default:
-                    word = "unknown";                                                         // Unknown;不认识的取值也写 unknown
+                    word = "unknown";                                                         // 不认识的取值(防御分支,枚举里已没有 Unknown)
                     break;
             }
             string line = "DNF_ONLINE stage=" + stage + " event=lookclone part=" + clone.Part.ToString(CultureInfo.InvariantCulture) + " clear=" + word;

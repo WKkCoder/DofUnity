@@ -138,7 +138,7 @@ public sealed class JobCombatLookCloneTests
         GunnerShapedFixture fx = c.Fx;
         HeroProgress progress = c.Hero(
             Entry(Waist, Points(fx.ShoesA)),                 // 号码指向的是鞋(部位 5),容器是腰饰(部位 7):part
-            Entry(Breast, UnknownCode),                      // 目录里没有的号:unknown
+            Entry(Breast, UnknownCode),                      // 目录里没有的号:absent
             Entry(Coat, Points(fx.CoatA)),                   // 画上了:used
             Entry(Cap, 0));                                  // 没有号:zero
 
@@ -159,7 +159,7 @@ public sealed class JobCombatLookCloneTests
             {
                 Clone + "part=0 clear=zero",
                 Clone + "part=3 clear=used",
-                Clone + "part=6 clear=unknown",
+                Clone + "part=6 clear=absent",
                 Clone + "part=7 clear=part",
             },
             s.JobLookCloneLogLines);
@@ -256,7 +256,7 @@ public sealed class JobCombatLookCloneTests
         JobCombatLook look = JobCombatLook.TryCreate(c.World.Assets, progress, JobCombatProfile.For(job), hero);
         Assert.NotNull(look);
         Assert.True(look.Active);
-        Assert.Equal(new[] { Clone + "part=3 clear=unknown" }, look.CloneLogLines);
+        Assert.Equal(new[] { Clone + "part=3 clear=absent" }, look.CloneLogLines);
 
         // 灵气的图片被截断:同步时抛异常,外观链失败。上衣容器那一条(清单与号码都没变,不重判)的记录还留在里面那条城镇的链里,
         // 但已失败的外观链不再写任何逐件的行(主角退回基础外观,joblook 那一行已经记了"全部跳过")
@@ -264,7 +264,7 @@ public sealed class JobCombatLookCloneTests
         look.Sync(hero);
 
         Assert.False(look.Active);
-        Assert.Equal(new[] { new AvatarCloneLook(3, AvatarCloneState.Unknown, false, AvatarSkipReason.None) }, look.Session.LookClone);
+        Assert.Equal(new[] { new AvatarCloneLook(3, AvatarCloneState.Absent, false, AvatarSkipReason.None) }, look.Session.LookClone);
         Assert.NotNull(look.CloneLogLines);
         Assert.Empty(look.CloneLogLines);
         Assert.Empty(look.WhyLogLines);
@@ -282,7 +282,7 @@ public sealed class JobCombatLookCloneTests
         HeroProgress progress = c.Hero(Entry(Coat, UnknownCode));
         RoomCombatSession s = c.Session(progress);
 
-        Assert.Equal(new[] { Clone + "part=3 clear=unknown" }, s.JobLookCloneLogLines);
+        Assert.Equal(new[] { Clone + "part=3 clear=absent" }, s.JobLookCloneLogLines);
         Assert.Equal<OnlineLookReport?>(new OnlineLookReport(job, OnlineWeaponLook.None, 1, 0), s.JobLookReport);
         Assert.Equal(LookExpect.Base(c.World), GunnerLookWorld.Print(s.Hero.Outfit));
 
@@ -314,7 +314,7 @@ public sealed class JobCombatLookCloneTests
     // ------------------------------------------------------------------ 日志里只有枚举词与整数
 
     private static readonly Regex Allowed = new Regex(
-        "^DNF_ONLINE stage=dungeon event=lookclone part=[0-9] clear=(zero|unknown|part|used|skipped why=(none|read|part|novariation|nolayers|image|skinimage|rule|wear))$",
+        "^DNF_ONLINE stage=dungeon event=lookclone part=[0-9] clear=(zero|absent|notequip|part|used|skipped why=(none|read|part|novariation|nolayers|image|skinimage|rule|wear))$",
         RegexOptions.CultureInvariant);
 
     private static readonly string[] FailMarkers = { " event=fail", " result=fail ", "Exception:", "Exception at" };

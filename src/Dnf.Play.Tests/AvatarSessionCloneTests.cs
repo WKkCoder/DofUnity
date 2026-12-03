@@ -150,7 +150,7 @@ public class AvatarSessionCloneTests
             {
                 Look(0, AvatarCloneState.Resolved, used: false, donorReason: AvatarSkipReason.NoVariation),
                 Look(3, AvatarCloneState.Resolved, used: true),
-                Look(5, AvatarCloneState.Unknown),
+                Look(5, AvatarCloneState.Absent),
             },
             rig.Session.LookClone);                                                       // 自己画得出来的裤子(部位 4)不在表里;按部位升序
         Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 4, 2), rig.Session.LookReport);      // 下发 4 件,画上 2 件(被指向的上衣与自己的裤子)
@@ -258,8 +258,8 @@ public class AvatarSessionCloneTests
                 Look(0, AvatarCloneState.NotCloned),
                 Look(3, AvatarCloneState.WrongPart),
                 Look(4, AvatarCloneState.NotCloned),
-                Look(7, AvatarCloneState.Unknown),
-                Look(8, AvatarCloneState.Unknown),
+                Look(7, AvatarCloneState.Absent),
+                Look(8, AvatarCloneState.NotEquipment),
             },
             rig.Session.LookClone);
         Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 5, 0), rig.Session.LookReport);
@@ -371,7 +371,7 @@ public class AvatarSessionCloneTests
 
         // 号码改成查不到的:重判,被指向的那件脱掉,记容器自己的原因
         rig.Apply(rig.World.Slot(CloneWorld.ContainerCoat, CloneWorld.UnknownCode));
-        Assert.Equal(new[] { Look(3, AvatarCloneState.Unknown) }, rig.Session.LookClone);
+        Assert.Equal(new[] { Look(3, AvatarCloneState.Absent) }, rig.Session.LookClone);
         Assert.Equal(new[] { NoVariation(3) }, rig.Session.LookWhy);
         Assert.Equal(BarePaths(), rig.Paths());
         Assert.Equal(new OnlineLookReport(2, OnlineWeaponLook.None, 1, 0), rig.Session.LookReport);
@@ -389,7 +389,7 @@ public class AvatarSessionCloneTests
         using var rig = new Rig();
 
         rig.Apply(rig.World.Slot(CloneWorld.ContainerCoat, CloneWorld.UnknownCode));
-        Assert.Equal(new[] { Look(3, AvatarCloneState.Unknown) }, rig.Session.LookClone);
+        Assert.Equal(new[] { Look(3, AvatarCloneState.Absent) }, rig.Session.LookClone);
 
         // 号码没变(同样是 UnknownCode),物品换成画得出来的上衣:重判,画容器自己,克隆记录清掉
         rig.Apply(rig.World.Slot(WardrobeFixture.CoatOne, CloneWorld.UnknownCode));
@@ -567,7 +567,7 @@ public class AvatarSessionCloneTests
     {
         Assert.Equal(AvatarSkipReason.MissingImage, Look(3, AvatarCloneState.Resolved, used: false, donorReason: AvatarSkipReason.MissingImage).DonorReason);
         Assert.Equal(AvatarSkipReason.None, Look(3, AvatarCloneState.Resolved, used: true, donorReason: AvatarSkipReason.MissingImage).DonorReason);
-        foreach (AvatarCloneState state in new[] { AvatarCloneState.NotCloned, AvatarCloneState.Unknown, AvatarCloneState.WrongPart })
+        foreach (AvatarCloneState state in new[] { AvatarCloneState.NotCloned, AvatarCloneState.Absent, AvatarCloneState.NotEquipment, AvatarCloneState.WrongPart })
         {
             Assert.Equal(AvatarSkipReason.None, Look(3, state, used: false, donorReason: AvatarSkipReason.MissingImage).DonorReason);
         }
