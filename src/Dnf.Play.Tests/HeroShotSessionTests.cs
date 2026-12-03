@@ -1072,6 +1072,26 @@ public class HeroShotSessionTests
     }
 
     [Fact]
+    public void AnOutfitWithTwoWeaponsUsesTheFirstOneWhoseSubTypeHasARow()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        GunInfoTable table = DataOf(w.Assets).GunInfo;
+        TownHero hero = Gunner(w, w.Fx.ShotGuns[2]).Hero;
+        AvatarItem noRow = Assert.Single(Gunner(w, w.Fx.GunNoConst).Hero.Outfit.Items, i => i.EquipmentType == "[weapon]");   // [sub type] 5:表里没有这一行
+        AvatarOutfit worn = hero.Outfit;
+
+        // 外观的构造函数不限制武器的件数:先排一件表里没有行的武器,再排那把有行的枪
+        hero.Outfit = new AvatarOutfit(worn.Class, worn.SkinNumber, new[] { noRow }.Concat(worn.Items));
+        Assert.Equal(2, hero.Outfit.Items.Count(i => i.EquipmentType == "[weapon]"));
+        Assert.Null(table.Row(noRow.SubType));
+
+        GunInfoRow row = RoomCombatSession.GunRowOf(table, hero);
+
+        Assert.NotNull(row);                                                    // 第一件武器没有行,不就此认定"没有枪":接着找下一件
+        Assert.Equal(2, row.SubType);
+    }
+
+    [Fact]
     public void TheWeaponTypeTagIsComparedIgnoringCase()
     {
         using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);

@@ -1234,6 +1234,9 @@ internal sealed class GunnerShapedFixture : IDisposable
         scripts.Add((crateDir + "animation/gstand.ani", BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)14, new[] { -10, -6, 0, 40, 12, 60 }), frames: 1)));
         objectList.Int(GunShots.CrateObjectId).Str("MapObject/BreakableObject/GCrate.obj");
 
+        // 编号 −1 也有一行(指向第 0 把标准枪的被动对象):−1 是"没写被动对象编号"的哨兵值,读 .ptl 时不能拿它去查表
+        objectList.Int(-1).Str("gtest/shot0.obj");
+
         // 资料表本身(可以不放:读不到资料表的世界)
         if (spec.EtcFile)
         {

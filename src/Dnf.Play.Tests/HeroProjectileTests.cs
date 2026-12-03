@@ -465,4 +465,13 @@ public class HeroProjectileTests
         Aabb below = Assert.Single(new HeroProjectile(t, 0, -100.5, 100.5, -0.5, false).AttackBoxes());
         Assert.Equal((-103, -79, 92, 108, -121, 279), (below.MinX, below.MaxX, below.MinY, below.MaxY, below.MinZ, below.MaxZ));
     }
+
+    [Fact]
+    public void NoObjectEntryMeansNoBulletEvenWhenTheObjectListHappensToHaveTheKeyMinusOne()
+    {
+        // 夹具的 passiveobject.lst 里放了一行编号 −1(指向一个好好的被动对象):−1 是"没写被动对象编号"的哨兵,读 .ptl 时不能拿它去查表
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        Assert.NotNull(DataOf(w.Assets).GetPassiveObject(-1));                   // 前提:表里真有这一行
+        Assert.Null(Load(w, GunShots.NoObjectPtl));                              // 被动对象类型、可是没有 [object]:读不出子弹
+    }
 }
