@@ -296,6 +296,23 @@ public class GunnerAimTargetTests : IDisposable
     }
 
     [Fact]
+    public void WithoutAnActLibraryThereIsNoHeroActEntityYetTheHeroTeamStillComesFromTheDefaultRule()
+    {
+        // 房间会话平时接着 .act 程序库(主角有自己的 .act 实体);撤掉之后没有这个实体,组装目标表要借一份临时的来读主角队号(默认规则:主角种类 = 0),不能抛
+        RoomCombatSession s = Session(Blob(450), Blob(480));
+        Assert.NotNull(s.HeroEntity);                         // 前提:平时是接着的
+        s.AttachActs(null);
+        Assert.Null(s.HeroEntity);
+        s.Monsters[1].SetActTeam(0);                          // 乙与主角同队
+
+        List<GunnerAimTarget> first = Targets(s);
+        List<GunnerAimTarget> second = Targets(s);            // 第二次:借来的那一份已经有了,答案一样
+
+        Assert.Equal(new[] { true, false }, first.Select(t => t.Hostile).ToArray());
+        Assert.Equal(new[] { true, false }, second.Select(t => t.Hostile).ToArray());
+    }
+
+    [Fact]
     public void MappingANullMonsterIsAnArgumentError()
     {
         Assert.Throws<ArgumentNullException>(() => RoomCombatSession.ToAimTarget(null, null, 0));

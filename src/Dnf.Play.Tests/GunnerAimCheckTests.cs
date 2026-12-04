@@ -599,6 +599,138 @@ public class GunnerAimCheckTests : IDisposable
         Assert.Contains(Failed(GunnerAimCheck.CheckAir(nonZero, "空房间", true)), f => f.Contains("空房间里有"));
     }
 
+    // ------------------------------------------------------------------ 跳射:提前返回、下限与单项
+
+    [Fact]
+    public void AJumpRunThatNeverLeftTheGroundReportsExactlyOneFailureBecauseTheJudgementStopsEarly()
+    {
+        // 没起跳:提前返回,只出"没有离地"一条;不提前返回的话,"一枪没开""没有恰好问一次"也跟着报,会多出杂音
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.AirRun r = Air(ctx, "390,105,130");
+        r.Airborne = false;
+        r.Fired = 0;
+        r.Spy.Fires.Clear();
+        r.Spy.Queries.Clear();
+
+        List<string> failed = Failed(GunnerAimCheck.CheckAir(r, "没起跳", false));
+
+        Assert.Single(failed);
+        Assert.Contains("没有离地", failed[0]);
+    }
+
+    [Fact]
+    public void AJumpRunWithNoShotAtAllIsReportedAsNoShotAndNeverPassesTheAskedOnceJudgementVacuously()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.AirRun r = Air(ctx, "390,105,130");
+        Assert.True(r.Airborne);
+        r.Fired = 0;
+        r.Spy.Fires.Clear();                                // 开枪数 0 = 回调数 0,也不能算过
+        r.Spy.Queries.Clear();
+
+        List<string> failed = Failed(GunnerAimCheck.CheckAir(r, "一枪没开", false));
+
+        Assert.Contains(failed, f => f.Contains("一枪没开"));
+        Assert.Contains(failed, f => f.Contains("恰好问一次"));  // 没有放行,"每次放行恰好问一次"也不能空过
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheAskedOnceJudgementReportsARepeatedOrMissingQuestionOnEachOfTheTwoAimPorts(bool pitch)
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.AirRun repeated = Air(ctx, "390,105,130");
+        repeated.Spy.Queries.Add(repeated.Spy.Queries.First(q => q.IsPitch == pitch));              // 这个口多问一次
+        GunnerAimCheck.AirRun missing = Air(ctx, "390,105,130");
+        missing.Spy.Queries.Remove(missing.Spy.Queries.First(q => q.IsPitch == pitch));            // 这个口少问一次
+
+        Assert.Contains(Failed(GunnerAimCheck.CheckAir(repeated, "多问", false)), f => f.Contains("恰好问一次"));
+        Assert.Contains(Failed(GunnerAimCheck.CheckAir(missing, "少问", false)), f => f.Contains("恰好问一次"));
+    }
+
+    [Fact]
+    public void AnAnswerTheRecomputeSaysIsNotFoundMustBeZeroEvenIfTheExpectedNumberIsNotZero()
+    {
+        // 重算说"没找到"时,答案必须是 0;期望值字段若还留着(与答案相同),也得报——"没找到"与"期望值"是两条独立的要求
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.AirRun r = Air(ctx, "390,105,130");
+        Assert.Contains(r.Spy.Queries, q => q.Value != 0.0);                                         // 前提:有一个不为零的答案
+        GunnerAimCheck.AirQuery query = r.Spy.Queries.First(q => q.Value != 0.0);
+        Assert.Equal(query.ExpectValue, query.Value);
+        query.ExpectFound = false;
+
+        Assert.Contains(Failed(GunnerAimCheck.CheckAir(r, "没找到", false)), f => f.Contains("重算的答案不一致"));
+    }
+
+    [Fact]
+    public void AJumpBulletMarkedAsAGroundBulletIsReportedOnItsOwn()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.AirRun r = Air(ctx, "390,105,130");
+        GunnerAimCheck.AirFire fire = r.Spy.Fires[0];
+        Assert.False(fire.Shot.Ground);
+        fire.Shot = Rebullet(fire.Shot, ground: true);                                              // 只改地面标记,两个修正原样
+
+        List<string> failed = Failed(GunnerAimCheck.CheckAir(r, "地面标记", false));
+
+        Assert.Single(failed);
+        Assert.Contains("子弹带的修正", failed[0]);
+    }
+
+    // ------------------------------------------------------------------ 跳射俯仰规则:边界与"找到才判"
+
+    // 仰角恰好在整数边界之下约 5e-11 度:向零取整得 39,四舍五入得 40;规则两侧都接受(边界容差 1e-9 度)
+    private const int BoundaryDz = 276193;
+    private const int BoundaryDistance = 329154;
+
+    private static GunnerAimCheck.AirQuery PitchQuery(double value, bool found, int dz, int distance)
+    {
+        return new GunnerAimCheck.AirQuery { Number = 1, IsPitch = true, Value = value, ExpectFound = found, ExpectDz = dz, ExpectDistance = distance };
+    }
+
+    private (int Judged, int Bad) Rule(int basePitch, params GunnerAimCheck.AirQuery[] queries)
+    {
+        GunnerAimCheck.AirRun shell = Air(CtxOf(2, 0), "");                                         // 只借一个现成的 Spy,换上自己编的询问
+        shell.Spy.Queries.Clear();
+        shell.Spy.Queries.AddRange(queries);
+        return GunnerAimCheck.PitchRule(shell, basePitch);
+    }
+
+    [Fact]
+    public void TheBoundaryElevationReallySitsBetweenItsTwoRoundings()
+    {
+        double elevation = Math.Atan2(BoundaryDz, BoundaryDistance) * 180.0 / Math.PI;
+
+        Assert.Equal(39.0, Math.Truncate(elevation));
+        Assert.Equal(40.0, Math.Round(elevation));
+        Assert.InRange(Math.Abs(elevation - 40.0), 1e-14, 1e-9);
+    }
+
+    [Theory]
+    [InlineData(37, 2, 0)]                                // 向零取整一侧:39 − 37
+    [InlineData(37, 3, 0)]                                // 四舍五入一侧:40 − 37
+    [InlineData(37, 1, 1)]
+    [InlineData(37, 4, 1)]
+    [InlineData(34, 4, 0)]                                // 两侧都夹到 +4
+    [InlineData(34, 5, 1)]
+    [InlineData(34, 6, 1)]                                // 另一侧没夹取的 6 不算数(夹取之后只能是 4)
+    public void ThePitchRuleAcceptsBothRoundingsOfAnElevationOnAnIntegerBoundaryAndClampsBoth(int basePitch, int value, int expectedBad)
+    {
+        (int judged, int bad) = Rule(basePitch, PitchQuery(value, true, BoundaryDz, BoundaryDistance));
+
+        Assert.Equal((1, expectedBad), (judged, bad));
+    }
+
+    [Fact]
+    public void ThePitchRuleOnlyJudgesQueriesWhereATargetWasFound()
+    {
+        // 没找到的询问(即使带着正的距离量)不判:判了的话 0 与"夹(26 − 0, ±4)= 4"对不上
+        (int judged, int bad) = Rule(0, PitchQuery(0.0, false, 50, 100));
+
+        Assert.Equal((0, 0), (judged, bad));
+    }
+
     [Fact]
     public void ABulletThatHasAlreadyFlownIsNotJudgedAgainstTheReleasePointButAFreshOneIs()
     {
