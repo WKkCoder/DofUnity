@@ -438,4 +438,83 @@ public class ShotScatterSessionTests
 
         Assert.True(firsts.Count >= 6, "12 个种子的第一发 (方位角, 偏角) 应当很分散,实际只有 " + firsts.Count + " 种");
     }
+
+    // ------------------------------------------------------------------ 变异补测(接力):固定种子的手算序列;开枪只动自己那一路随机;空中放行信息的手与序号
+
+    private static (int Azimuth, int Radius, int Yaw, int Pitch)[] Key(IEnumerable<ScatterOffset> offsets)
+    {
+        return offsets.Select(x => (x.Azimuth, x.Radius, x.Yaw, x.Pitch)).ToArray();
+    }
+
+    [Fact]
+    public void TheSessionsOwnScatterStreamIsTheClientLcgOverTheDerivedSeedAndEachDrawIsItsRawValueModuloTheBound()
+    {
+        // 固定种子的手算序列(外部脚本照定义推的)。会话种子取 7:这一路的初始种子 = 7 × 668265263 + 2654435761,对 2 的 32 次方取模,得 3037325306;
+        // 客户端线性同余(ClientRandom)的前八个原始值(每一发先后各取一个):
+        //   1948955250、534904687;761603479、987578079;190923621、2059520972;2015463592、2084352261。
+        // 第 0 把枪的上射:方位角抽签的上界是 360,偏角抽签的上界是 260(见类注释);每次抽签 = 原始值 取余 上界:
+        //   方位角抽签依次 210、79、141、352;偏角抽签依次 187、59、132、121
+        //   (上界各多 1 的写法会得到 2、335、107、231 与 64、15、248、258:一定是别的数)。
+        // 偏角(半径)= 累积表里第一个不小于偏角抽签的下标,都小于它就取半径上限;偏移 = 半径 × float32 三角值,向零取整:
+        //   第一发:抽签超出表中的前几项,半径取上限;水平 −4.33、俯仰 −2.50,取整后是 (−4, −2)
+        //   第二发:第一个 ≥ 59 的累积值是 103,半径 3;水平 0.57、俯仰 2.94 → (0, 2)
+        //   第三、四发:第一个 ≥ 132 与 ≥ 121 的都是 172,半径 4;水平 −3.11 与 3.96、俯仰 2.52 与 −0.56 → (−3, 2) 与 (3, 0)
+        // 这个测试把"种子派生常量"(668265263、2654435761:本项目自己任意选的占位)也钉住了:换常量要同步改上面的字面数。
+        using var w = new GunnerLookWorld(GunShotSpec.WithShootingFeel, 2);
+        GunnerShapedFixture.LookItem gun = w.Fx.ShotGuns[0];
+
+        List<HeroProjectile> shots = HoldAttack(Seeded(w, gun, 7), 110);
+
+        Assert.Equal(4, shots.Count);
+        Assert.Equal(new[] { (210, 5, -4, -2), (79, 3, 0, 2), (141, 4, -3, 2), (352, 4, 3, 0) }, Key(shots.Select(b => b.Scatter)));
+    }
+
+    [Fact]
+    public void FiringOnTheGroundAndInTheAirAdvancesOnlyTheScatterStreamAndLeavesEveryOtherRandomSequenceWhereItWas()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.WithShootingFeel, 2);
+        GunnerShapedFixture.LookItem gun = w.Fx.ShotGuns[0];
+        // 前提:快照读得到自己那一路(散布)与别的六路(怪物语音、.act 声音、.act 粒子、三路掉落)
+        string[] streams = { "_scatterSeed", "_voiceSeed", "_actSoundSeed", "_actParticleSeed", "_dropRandom", "_itemRandom", "_objectRandom" };
+        foreach (bool air in new[] { false, true })
+        {
+            RoomCombatSession s = Seeded(w, gun, 7);
+            SortedDictionary<string, uint> before = SessionRandomStates.Snapshot(s);
+            Assert.All(streams, name => Assert.Contains(name, before.Keys));
+
+            if (air)
+            {
+                Assert.NotNull(FireInTheAir(s));
+            }
+            else
+            {
+                Assert.Equal(4, HoldAttack(s, 110).Count);                             // 地面一整轮:三发连发 + 终结弹
+            }
+
+            SortedDictionary<string, uint> after = SessionRandomStates.Snapshot(s);
+            string[] moved = before.Keys.Where(k => before[k] != after[k]).ToArray();
+            Assert.Equal(new[] { "_scatterSeed" }, moved);                             // 动了的只有散布自己那一路:开枪之后别的序列的下一个值与没开枪时相同
+        }
+    }
+
+    [Fact]
+    public void EveryAirReleaseHandsTheAimItsHandItsRunningNumberAndItsGunSoTheNumberCountsOnWhileTheHandAlternates()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.WithShootingFeel, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[4]);                         // 第 4 把:一次起跳最多 4 发(右、左、右、左)
+        var aim = new FixedAirAim();
+        s.AirShotAim = aim;
+        s.ScatterRandom = ScatterDraws.Cycle(0, 0).Next;
+        s.Hero.JumpPower *= 3.0;                                                   // 跳得高一点,一次起跳放得完 4 发
+
+        for (int i = 0; i < 600 && s.Hero.AirShotReleases < 4; i++)
+        {
+            s.SkillsHeld = i >= 12 ? SkillKeys.Attack : SkillKeys.None;            // 第 12 步按下攻击键并一直按着
+            s.Update(10, 0, 0, i == 12, i == 0);
+        }
+
+        Assert.Equal(4L, s.Hero.AirShotReleases);
+        // (手, 序号, 枪):第 3 发起序号与手不同(右手的第 3 发是 (1, 3))
+        Assert.Equal(new[] { (1, 1, 4), (2, 2, 4), (1, 3, 4), (2, 4, 4) }, aim.After.Select(a => (a.Release.Hand, a.Release.Number, a.Release.Gun)).ToArray());
+    }
 }

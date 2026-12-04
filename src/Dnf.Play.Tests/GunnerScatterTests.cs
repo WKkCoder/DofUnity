@@ -259,4 +259,55 @@ public class GunnerScatterTests
         Assert.True(drawn.IsZero);
         Assert.NotEqual(default(ScatterOffset), drawn);
     }
+
+    // ------------------------------------------------------------------ 变异补测(接力):IsZero 要两个偏移都是 0;抽样永远不问 ≤ 0 的上界
+
+    [Theory]
+    // 水平偏移、俯仰偏移、是否算"零偏移":只有两个都是 0 才算;只有一个轴是 0 的仍然是散布
+    [InlineData(0, 0, true)]
+    [InlineData(0, 3, false)]          // 只有水平偏移是 0
+    [InlineData(0, -3, false)]
+    [InlineData(2, 0, false)]          // 只有俯仰偏移是 0
+    [InlineData(-2, 0, false)]
+    [InlineData(2, 3, false)]
+    [InlineData(-1, -1, false)]
+    public void IsZeroNeedsBothOffsetsToBeZeroAndASingleZeroAxisIsStillAScatter(int yaw, int pitch, bool zero)
+    {
+        var offset = new ScatterOffset(yaw, pitch, 123, 45, 6);            // 滚转、方位角、半径取别的值:它们不参与 IsZero
+
+        Assert.Equal(zero, offset.IsZero);
+        Assert.Equal(zero, new ScatterOffset(yaw, pitch, 0, 0, 0).IsZero);
+    }
+
+    [Theory]
+    // 方位角抽签、偏角抽签(直径 11:偏角 3 或 5);四个方向各有一个轴被截成 0
+    [InlineData(0, 100)]               // 方位角 0°:(+3, 0),只有俯仰是 0
+    [InlineData(90, 100)]              // 方位角 90°:(0, +3),只有水平是 0
+    [InlineData(180, 259)]             // 方位角 180°:(−5, 0)
+    [InlineData(270, 259)]             // 方位角 270°:(0, −5)
+    public void ASampleWhoseOffsetIsZeroOnOnlyOneAxisIsNotAZeroOffset(int azimuthDraw, int radiusDraw)
+    {
+        ScatterOffset s = Sample(11, azimuthDraw, radiusDraw);
+
+        Assert.True((s.Yaw == 0) != (s.Pitch == 0), "前提:恰好一个轴的偏移是 0,实际 (" + s.Yaw + ", " + s.Pitch + ")");
+        Assert.False(s.IsZero);
+    }
+
+    [Fact]
+    public void ASampleOnlyEverAsksTheRandomSourceForABoundOfAtLeastOneAndAtMostTwoTimes()
+    {
+        // 会话自己那一路随机数(RoomCombatSession.NextScatterRandom)对 bound ≤ 0 返回 0、不做除法:这条防护"到不了"——
+        // 穷举每个正直径(含超出累积表的):抽样问的上界都是 360 或 累积[半径上限] + 1(≥ 1),一次抽样问一到两次
+        for (int diameter = 1; diameter <= 2 * GunnerScatter.TableLength + 8; diameter++)
+        {
+            var draws = ScatterDraws.Cycle(0);
+            GunnerScatter.Sample(diameter, draws.Next);
+
+            Assert.InRange(draws.Calls, 1, 2);
+            foreach (int bound in draws.Bounds)
+            {
+                Assert.True(bound >= 1, "直径 " + diameter + " 问了上界 " + bound);
+            }
+        }
+    }
 }
