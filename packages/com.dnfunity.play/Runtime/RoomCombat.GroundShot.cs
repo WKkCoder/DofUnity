@@ -180,12 +180,51 @@ namespace Dnf.Play
             bool down = release.Stance == GroundStance.Down;
             GunnerGroundShot.MuzzleOffset(_profile.Job == JobCombatProfile.FemaleGunnerJob, down, release.IsFinisher, hero.FacingLeft, out double dx, out double dy, out double dz);
             double correction = _groundAim.PitchCorrectionDegrees(hero, release);
-            var shot = new HeroProjectile(down ? _groundDown : _groundUp, _groundRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft, correction, ground: true);
+            HeroProjectileTemplate template = down ? _groundDown : _groundUp;
+            ScatterOffset scatter = HeroShotRoom ? DrawScatter(template) : default;    // M3b-1:一颗子弹抽一次;放不下(子弹已满)就不开枪、也不抽
+            // 发射角 = .ptl 基准角 + IGroundShotAim 的修正 + 散布(HeroProjectile.ComposeAngles 唯一的合成处);水平方向的瞄准修正是 M3b-2 的口子,这里恒 0
+            var shot = new HeroProjectile(template, _groundRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft, correction, ground: true,
+                yawCorrectionDegrees: 0.0, scatter: scatter);
             if (AddHeroShot(shot))
             {
                 _sounds.Add(release.IsFinisher ? _groundRow.FireSoundB : _groundRow.FireSoundA, SoundCueKind.Effect);
                 _groundAim.AfterFire(hero, release, shot);
             }
+        }
+
+        // ---- 圆形散布的随机源(M3b-1 A)
+        private uint _scatterSeed;
+        private Func<int, int> _scatterRandom;
+        private Func<int, int> _scatterDefault;
+
+        /// <summary>
+        /// 圆形散布的随机源(M3b-1):<c>rand(n)</c> 返回 [0, n) 的整数。缺省 null = 会话自己的一路(客户端同款线性同余 <see cref="ClientRandom"/>,种子由会话种子派生,与别的随机数分开,
+        /// 所以散布不扰动怪物、伤害与掉落的随机序列);测试与核对工具注入固定序列。.ptl 没有圆形项的枪(<see cref="HeroProjectileTemplate.Scatters"/> 为假)一次也不抽。
+        /// </summary>
+        public Func<int, int> ScatterRandom
+        {
+            get { return _scatterRandom; }
+            set { _scatterRandom = value; }
+        }
+
+        private int NextScatterRandom(int bound)
+        {
+            int r = ClientRandom.Next(ref _scatterSeed);
+            return bound > 0 ? r % bound : 0;
+        }
+
+        /// <summary>这一颗子弹的圆形散布:配方没有圆形项(<see cref="HeroProjectileTemplate.Scatters"/> 为假)是 <c>default</c>,不抽随机数;否则按 <see cref="GunnerScatter.Sample"/> 抽一次。</summary>
+        private ScatterOffset DrawScatter(HeroProjectileTemplate template)
+        {
+            if (template == null || !template.Scatters)
+            {
+                return default;
+            }
+            if (_scatterDefault == null)
+            {
+                _scatterDefault = NextScatterRandom;
+            }
+            return GunnerScatter.Sample(template.ScatterDiameterDegrees, _scatterRandom ?? _scatterDefault);
         }
     }
 }

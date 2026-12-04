@@ -1022,6 +1022,9 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>M3a(B)追加:门控缺一条的枪,键是武器 [sub type](<see cref="GunShots.GroundGateSubTypes"/>);只有地面链的规格有,否则是 null。</summary>
     public IReadOnlyDictionary<int, LookItem> GroundGateGuns { get; private set; }
 
+    /// <summary>M3b-1 追加:散布与水平角的特殊枪,键是武器 [sub type](<see cref="GunShots.ScatterSpecialSubTypes"/>);只有 <see cref="GunShotSpec.WithShootingFeel"/> 的世界有,否则是 null。</summary>
+    public IReadOnlyDictionary<int, LookItem> ScatterGuns { get; private set; }
+
     /// <summary>变异补测:武器 [sub type] 是 <see cref="GunShots.GroundFallbackSubType"/>:上射与下射 .ptl 都是"后备"那份,被动对象没有 [attack info];只有地面链的规格有,否则是 null。</summary>
     public LookItem ShotGunGroundFallback { get; private set; }
 
@@ -1089,11 +1092,24 @@ internal sealed class GunnerShapedFixture : IDisposable
         scripts.Add((objDir + aniRel, BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)15, new[] { -8, -8, -120, 16, 16, 400 }))));
         images.Add((ShotBulletImage, BuildFramesImg(2, 240, 200, 20)));
 
+        // M3b-1:下一个 Ptl(...) 要带的"范围类型 + 圆锥直径"与水平角(rotation angle 的 x 分量);用一次就清回缺省(不带),别的 .ptl 的字节不变
+        string pendingRange = null;
+        int pendingVariable = 0;
+        int pendingYaw = 0;
+
         // 一个跳射 .ptl:x 轴直线、速度、俯仰角(rotation angle 的 y 分量)、寿命、可选的落地方式,[object] 里写被动对象编号
         void Ptl(string path, int speed, int pitch, int life, string landing, string objectType, params (string Path, int Arg)[] objects)
         {
             Script s = NewScript().Tag("[x axis]").Tag("[move type]").Str("[straight line]").Tag("[move variable 1]").Int(speed, speed)
-                .Tag("[rotation angle]").Int(0, pitch, 0).Tag("[life time]").Int(life);
+                .Tag("[rotation angle]").Int(pendingYaw, pitch, 0);
+            pendingYaw = 0;
+            if (pendingRange != null)
+            {
+                s.Tag("[rotation angle range type]").Str(pendingRange).Tag("[rotation angle variable]").Int(pendingVariable, 0);
+                pendingRange = null;
+                pendingVariable = 0;
+            }
+            s.Tag("[life time]").Int(life);
             if (landing != null)
             {
                 s.Tag("[landing type]").Str(landing);
@@ -1170,6 +1186,11 @@ internal sealed class GunnerShapedFixture : IDisposable
         for (int k = 0; k < 5; k++)
         {
             int id = GunShots.ObjectIdBase + k;
+            if (spec.Feel && GunShots.ScatterJump[k] > 0)
+            {
+                pendingRange = "[circle]";
+                pendingVariable = GunShots.ScatterJump[k];
+            }
             Ptl(GunShots.JumpPtl(k), GunShots.Speed[k], GunShots.PitchDegrees[k], GunShots.PtlLifeMs[k], GunShots.VanishOnGround[k] ? "[vanish]" : null, "[passive object]", ("", id));
             Obj("shot" + k + ".obj", id, aniRel, "attackinfo/shot" + k + ".atk", GunShots.ObjectLimitMs[k]);
             scripts.Add((objDir + "attackinfo/shot" + k + ".atk", NewScript().Tag("[damage bonus]").Int(GunShots.Bonus[k])
@@ -1179,7 +1200,17 @@ internal sealed class GunnerShapedFixture : IDisposable
             if (spec.GroundChain)
             {
                 // M3a:上射与下射的 .ptl(速度、俯仰各不相同,落地方式不写 = 穿透;被动对象与这把枪的跳射是同一个)
+                if (spec.Feel && GunShots.ScatterUp[k] > 0)
+                {
+                    pendingRange = "[circle]";
+                    pendingVariable = GunShots.ScatterUp[k];
+                }
                 Ptl(GunShots.UpPtl(k), GunShots.GroundUpSpeed[k], GunShots.GroundUpPitch[k], GunShots.GroundLifeMs, null, "[passive object]", ("", id));
+                if (spec.Feel && GunShots.ScatterDown[k] > 0)
+                {
+                    pendingRange = "[circle]";
+                    pendingVariable = GunShots.ScatterDown[k];
+                }
                 Ptl(GunShots.DownPtl(k), GunShots.GroundDownSpeed[k], GunShots.GroundDownPitch[k], GunShots.GroundLifeMs, null, "[passive object]", ("", id));
             }
         }
@@ -1282,6 +1313,26 @@ internal sealed class GunnerShapedFixture : IDisposable
         {
             Row(GunShots.QuickSubType, GunShots.JumpPtl(0));
             ShotGunQuick = Gun(GunShots.QuickSubType, attackSpeed: GunShots.QuickAttackSpeed);
+        }
+
+        // M3b-1追加:散布与水平角的四把特殊枪(只有 WithShootingFeel 的规格才放;行节奏与第 0 把标准枪一样,被动对象用第 0 把的,上射、下射、跳射三份 .ptl 写法相同,速度、俯仰、寿命取第 0 把上射的)
+        if (spec.Feel)
+        {
+            var feel = new Dictionary<int, LookItem>();
+            foreach (int subType in GunShots.ScatterSpecialSubTypes)
+            {
+                foreach (string slot in new[] { "up", "down", "jump" })
+                {
+                    pendingRange = subType == GunShots.YawSubType ? null : subType == GunShots.ScatterRectangleSubType ? "[rectangle]" : "[circle]";
+                    pendingVariable = subType == GunShots.ScatterRectangleSubType ? 9 : subType == GunShots.ScatterTinySubType ? 1 : 0;
+                    pendingYaw = subType == GunShots.YawSubType ? GunShots.YawBaseDegrees : 0;
+                    Ptl(GunShots.ScatterSpecialPtl(subType, slot), GunShots.GroundUpSpeed[0], GunShots.GroundUpPitch[0], GunShots.GroundLifeMs, null, "[passive object]",
+                        ("", GunShots.ObjectIdBase));
+                }
+                Row(subType, GunShots.ScatterSpecialPtl(subType, "jump"), upPtl: GunShots.ScatterSpecialPtl(subType, "up"), downPtl: GunShots.ScatterSpecialPtl(subType, "down"));
+                feel[subType] = Gun(subType);
+            }
+            ScatterGuns = feel;
         }
 
         // M3a(B)追加:门控缺一条的五把枪(只有地面链的规格才放;行与第 0 把标准枪同形,只差那一条:下射或上射 .ptl 读不到、整数块只有九个、上射或下射槽是空串)
