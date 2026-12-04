@@ -8,7 +8,7 @@ namespace Dnf.Play.Tests;
 internal sealed class GunShotSpec
 {
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
-        bool groundChain = false, int brokenGroundMotion = -1)
+        bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false)
     {
         EtcFile = etcFile;
         AirMotions = airMotions;
@@ -18,6 +18,9 @@ internal sealed class GunShotSpec
         QuickGun = quickGun;
         GroundChain = groundChain;
         BrokenGroundMotion = brokenGroundMotion;
+        Feel = feel;
+        MuzzleFlash = muzzleFlash;
+        MuzzleSmoke = muzzleSmoke;
     }
 
     /// <summary>标准的一套:有 <c>etc/gunnerdefaultguninfo.etc</c>、角色脚本的跳射四个动作(G-2b)与女性系数小表(G-2b)。</summary>
@@ -85,6 +88,33 @@ internal sealed class GunShotSpec
     /// 另有五把"门控缺一条"的枪(<see cref="GunShots.GroundGateSubTypes"/>)。别的规格不放这些,夹具的数据与追加之前逐字节相同。
     /// </summary>
     public static GunShotSpec WithGroundChain { get; } = new GunShotSpec(true, groundChain: true);
+
+    /// <summary>
+    /// M3b-1:地面链的世界(<see cref="WithGroundChain"/>)再加上"手感层"的合成数据:五把标准枪的上射、下射、跳射 .ptl 里带圆形散布项(<see cref="GunShots.ScatterUp"/> 等,第 3 把没有),
+    /// 另有四把特殊枪(范围类型是矩形、圆形直径 0、直径 1、只写了水平角)。别的规格不放这些,夹具的数据与追加之前逐字节相同。
+    /// </summary>
+    public static GunShotSpec WithShootingFeel { get; } = new GunShotSpec(true, groundChain: true, feel: true);
+
+    /// <summary>M3b-1:是否放"手感层"的合成数据(圆形散布项、特殊枪)。</summary>
+    public bool Feel { get; }
+
+    /// <summary>
+    /// M3b-1(B):"手感层"的世界(<see cref="WithShootingFeel"/>)再加枪口火光(十二个)与火枪烟尘(四个)的合成动画:单帧、不循环,时长是编的(<see cref="GunShots.FlashMs"/>、<see cref="GunShots.SmokeMs"/>)。
+    /// 别的规格不放这些,所以"读不到火光动画"的静默降级用 <see cref="WithShootingFeel"/> 测。
+    /// </summary>
+    public static GunShotSpec WithMuzzleEffects { get; } = new GunShotSpec(true, groundChain: true, feel: true, muzzleFlash: true, muzzleSmoke: true);
+
+    /// <summary>M3b-1(B):只有十二个火光动画、没有烟尘(火枪的附加特效读不到,火光照放)。</summary>
+    public static GunShotSpec WithMuzzleFlashOnly { get; } = new GunShotSpec(true, groundChain: true, feel: true, muzzleFlash: true);
+
+    /// <summary>M3b-1(B):只有四个烟尘动画、没有火光(火光读不到,火枪的烟尘照放)。</summary>
+    public static GunShotSpec WithMuzzleSmokeOnly { get; } = new GunShotSpec(true, groundChain: true, feel: true, muzzleSmoke: true);
+
+    /// <summary>M3b-1(B):是否放十二个火光动画。</summary>
+    public bool MuzzleFlash { get; }
+
+    /// <summary>M3b-1(B):是否放四个烟尘动画。</summary>
+    public bool MuzzleSmoke { get; }
 
     /// <summary>M3a(B):地面 5 步链的数据都在,只有 <c>[etc motion]</c> 的下标 <paramref name="etcIndex"/>(0 到 4)那一个动作写成读不到的路径:链要五个动作齐了才走。</summary>
     public static GunShotSpec WithoutGroundMotion(int etcIndex)
@@ -245,6 +275,63 @@ internal static class GunShots
     public static string UpPtl(int k) => "particle/gtest/up" + k + ".ptl";
 
     public static string DownPtl(int k) => "particle/gtest/down" + k + ".ptl";
+
+    // ---- M3b-1:圆形散布(合成,全是编的数;只有 WithShootingFeel 的世界才有)。每份 .ptl 写 [rotation angle range type] [circle] 与 [rotation angle variable] 的第一个数 = 圆锥直径 v(度),
+    //      半径上限 half = v / 2(整数除法);0 = 这份 .ptl 没有圆形项。三个槽的直径互不相同,看得出"取的是哪一份 .ptl"。
+
+    /// <summary>第 k 把标准枪上射 .ptl 的圆锥直径:11、13、17、0、19(第 3 把没有圆形项)。半径上限 5、6、8、—、9。</summary>
+    public static readonly int[] ScatterUp = { 11, 13, 17, 0, 19 };
+
+    /// <summary>下射 .ptl 的圆锥直径:23、3、5、0、29。半径上限 11、1、2、—、14。</summary>
+    public static readonly int[] ScatterDown = { 23, 3, 5, 0, 29 };
+
+    /// <summary>跳射 .ptl 的圆锥直径:9、25、11、0、27。半径上限 4、12、5、—、13。</summary>
+    public static readonly int[] ScatterJump = { 9, 25, 11, 0, 27 };
+
+    /// <summary>特殊枪:范围类型写成 <c>[rectangle]</c>(直径 9 照样写着,可是不是圆形就不散布)。</summary>
+    public const int ScatterRectangleSubType = 38;
+
+    /// <summary>特殊枪:圆形项的直径是 0 → 不散布、不抽随机数。</summary>
+    public const int ScatterZeroSubType = 39;
+
+    /// <summary>特殊枪:圆形项的直径是 1 → 半径上限 0(整数除法):只抽方位角、不抽半径。</summary>
+    public const int ScatterTinySubType = 40;
+
+    /// <summary>特殊枪:[rotation angle] 的 x 分量(水平角)是 <see cref="YawBaseDegrees"/>,没有圆形项。</summary>
+    public const int YawSubType = 41;
+
+    public const int YawBaseDegrees = 20;
+
+    /// <summary>四把特殊枪(行节奏与第 0 把标准枪一样,被动对象也用第 0 把的):每把的上射、下射、跳射三份 .ptl 写法相同。</summary>
+    public static readonly int[] ScatterSpecialSubTypes = { ScatterRectangleSubType, ScatterZeroSubType, ScatterTinySubType, YawSubType };
+
+    // ---- M3b-1(B):枪口火光与火枪烟尘的合成动画(只有 WithMuzzleEffects 一类的世界才有;单帧、不循环,时长是编的,与真实动画无关)。路径字面写出,不引用产品代码里的拼接:测试要验的就是那个拼接。
+
+    /// <summary>每个合成火光动画的时长(毫秒,单帧)。</summary>
+    public const int FlashMs = 70;
+
+    /// <summary>每个合成烟尘动画的时长(毫秒,单帧)。</summary>
+    public const int SmokeMs = 130;
+
+    /// <summary>火光动画所在的目录(字面)。</summary>
+    public const string FlashDirectory = "character/gunner/effect/animation/shooteffect/";
+
+    /// <summary>烟尘动画所在的目录(字面)。</summary>
+    public const string SmokeDirectory = "character/gunner/effect/animation/musketdust/";
+
+    /// <summary>十二个火光动画的文件名(姿势前缀 up / down / jump × 枪种文件 pistol / musket / handcannon / bowgun 之中,枪种 0 到 4 实际用到的四个;去掉目录)。</summary>
+    public static readonly string[] FlashFiles =
+    {
+        "uppistol.ani", "upmusket.ani", "uphandcannon.ani", "upbowgun.ani",
+        "downpistol.ani", "downmusket.ani", "downhandcannon.ani", "downbowgun.ani",
+        "jumppistol.ani", "jumpmusket.ani", "jumphandcannon.ani", "jumpbowgun.ani",
+    };
+
+    /// <summary>四个烟尘动画的文件名:小烟 1(上)、2(下)、3(跳)与大烟。</summary>
+    public static readonly string[] SmokeFiles = { "musketdustsmall1.ani", "musketdustsmall2.ani", "musketdustsmall3.ani", "musketdustlarge.ani" };
+
+    /// <summary>特殊枪(<paramref name="subType"/>)的第 <paramref name="slot"/>(<c>up</c>、<c>down</c>、<c>jump</c>)份 .ptl 的完整 PVF 路径。</summary>
+    public static string ScatterSpecialPtl(int subType, string slot) => "particle/gtest/feel" + subType + slot + ".ptl";
 
     /// <summary>"门控缺一条"的枪(武器 [sub type]):下射 .ptl 读不到。</summary>
     public const int GroundNoDownSubType = 32;

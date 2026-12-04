@@ -1568,6 +1568,7 @@ namespace Dnf.Play
             _heroDown = new HeroKnockdown(_room.Hero);
             _voiceSeed = unchecked((uint)seed * 2246822519u + 3266489917u);
             _actSoundSeed = unchecked((uint)seed * 3266489917u + 374761393u);     // .act 概率声音自己的一条线(RoomCombat.MotionEvents.cs)
+            _scatterSeed = unchecked((uint)seed * 668265263u + 2654435761u);      // M3b-1:枪手子弹圆形散布自己的一条线(RoomCombat.GroundShot.cs)
             SyncStance();
             _cueMotion = _room.Hero.Motion;
             _cueSwing = _room.Hero.SwingNumber;

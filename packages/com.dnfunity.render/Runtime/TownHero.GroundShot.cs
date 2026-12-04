@@ -44,6 +44,7 @@ namespace Dnf.Render
         private GroundShotStep _gReleaseStep = GroundShotStep.None;
         private GroundStance _gReleaseStance;
         private int _gReleaseNumber;
+        private double _gReleaseRate = GroundShotAnimationRate;
         private EtcMotion _gSwing1;
         private EtcMotion _gSwing2;
         private EtcMotion _gReload;
@@ -93,6 +94,17 @@ namespace Dnf.Render
 
         /// <summary>最近一次放行时的计数器。</summary>
         public int GroundShotReleaseNumber => _gReleaseNumber;
+
+        /// <summary>
+        /// 射击动画(连发 A、终结弹 B)的播放速率:原速 1.0——放行后动画时钟是墙钟(见 <c>GroundShotAnimMs</c>),不乘攻速(攻速只缩短 tA、tB 与挥击、换弹的速度);N-1 步表里射击步的速度也写 1.0。
+        /// </summary>
+        public const double GroundShotAnimationRate = 1.0;
+
+        /// <summary>
+        /// 最近一次放行那一刻主角放着的动画的播放速率(即 <see cref="GroundShotAnimationRate"/>;放行时记下,不受之后步的变化影响)。
+        /// 枪口火光取它当自己的速率(原版创建火光后立刻取主角当前动画的速率,M3b-1)。
+        /// </summary>
+        public double GroundShotReleaseRate => _gReleaseRate;
 
         /// <summary>
         /// 缺省的上/下姿势:按着朝向方向键 → 上;否则只按 ↓ → 下;都不是 → 上(E-517 第 (4) 条去掉自动瞄准目标搜索的那一半:原版"全无目标 → 上、修正 0")。
@@ -298,6 +310,13 @@ namespace Dnf.Render
                 {
                     // 挥击:动画到达最后一帧即换步(不停留),按挥击速度播
                     EtcMotion m = _gStep == GroundShotStep.Swing1 ? _gSwing1 : _gSwing2;
+                    // M3b-1 固定声:挥击 2 的动画走到帧号 ≥ 2 时放一次挥枪声(每步一次;挥击 1 在进入时已放过,见 EnterGroundStep)
+                    if (_gStep == GroundShotStep.Swing2 && !_gSwingSounded && m.Timeline.FrameCount > 2
+                        && (long)((_gClock + remaining) * plan.SwingSpeed) >= m.Timeline.StartMs(2))
+                    {
+                        _gSwingSounded = true;
+                        QueueGunSound(GunnerFixedSound.Swing);
+                    }
                     double need = m.Timeline.StartMs(m.Timeline.FrameCount - 1) / plan.SwingSpeed - _gClock;
                     if (remaining < need)
                     {
@@ -396,11 +415,22 @@ namespace Dnf.Render
         /// </summary>
         private void EnterGroundStep(GroundShotStep step, int dirX, int dirY)
         {
+            bool freshEntry = _gCounter == 0;       // M3b-1 固定声:计数器为 0 = 链的全新进入(GroundShotStart 先清零再进入)
             _gStep = step;
             _gClock = 0.0;
             _gReleased = false;
+            _gSwingSounded = false;
             _gAttackEnabled = true;
             _gCounter++;
+            if (step == GroundShotStep.Swing1)
+            {
+                _gSwingSounded = true;
+                QueueGunSound(GunnerFixedSound.Swing);      // 挥枪:挥击 1 一进入就放(每步只放一次)
+            }
+            if (step == GroundShotStep.Finisher || freshEntry)
+            {
+                QueueGunSound(GunnerFixedSound.Grab);       // 抓枪(原版在进入状态 8 的公共尾部,排在各步自己的进入块之后):进入终结弹步,或链全新进入
+            }
             Motion = HeroMotion.Attack;
             _attackQueued = false;
             _motionMs = 0;
@@ -441,6 +471,7 @@ namespace Dnf.Render
             _gReleaseStep = _gStep;
             _gReleaseStance = _gStance;
             _gReleaseNumber = _gCounter;
+            _gReleaseRate = GroundShotAnimationRate;
         }
 
         /// <summary>链结束:回站立(与近战普攻打完一样:段号归 0、动作时钟归 0)。</summary>

@@ -37,6 +37,7 @@ namespace Dnf.Render
         private long _shotReleases;         // 放行的累计次数(只增不减,给外面轮询)
         private int _shotReleaseHand;
         private int _shotReleaseNumber;
+        private double _shotReleaseRate = 1.0;
         private double _shotKickVx;         // 反冲的水平速度(像素/秒,正为向右),放行时设、序列结束就不再作用
         private EtcMotion _shotReadyMotion;
         private EtcMotion _shotRightMotion;
@@ -68,6 +69,12 @@ namespace Dnf.Render
 
         /// <summary>最近一次放行时的计数器(这一发是这次跳跃的第几发,从 1 数)。</summary>
         public int AirShotReleaseNumber => _shotReleaseNumber;
+
+        /// <summary>
+        /// 最近一次放行那一刻主角放着的动画的播放速率:准备与射击动画按墙钟乘攻击动画倍率播(<see cref="AttackAnimationRate"/>,不是正数按 1.0),所以就是放行时的倍率。
+        /// 枪口火光取它当自己的速率(原版创建火光后立刻取主角当前动画的速率,M3b-1)。还没放行过为 1.0。
+        /// </summary>
+        public double AirShotReleaseRate => _shotReleaseRate;
 
         /// <summary>此刻反冲的水平速度(像素/秒,正为向右);序列不活时为 0。</summary>
         public double AirShotKickSpeed => AirShotActive ? _shotKickVx : 0.0;
@@ -133,6 +140,7 @@ namespace Dnf.Render
             _shotRunning = true;
             _shotStage = AirShotStage.Opening;
             _shotClock = 0.0;
+            QueueGunSound(GunnerFixedSound.Draw);       // M3b-1 固定声:进入相位 0(起手)放一次起手声
         }
 
         /// <summary>
@@ -228,6 +236,7 @@ namespace Dnf.Render
                         break;
                     }
                     // 收枪播完:序列结束,回到跳跃(这一跳的空中攻击已经用掉,不会再起新的序列)
+                    QueueGunSound(GunnerFixedSound.Holster);       // M3b-1 固定声:离开跳射回到跳跃,放一次收枪声
                     _shotRunning = false;
                     _shotStage = AirShotStage.None;
                     _shotKickVx = 0.0;
@@ -259,6 +268,7 @@ namespace Dnf.Render
             _shotReleases++;
             _shotReleaseHand = _shotHand;
             _shotReleaseNumber = _shotCount;
+            _shotReleaseRate = AttackAnimationRate > 0.0 ? AttackAnimationRate : 1.0;
 
             int facing = FacingLeft ? -1 : 1;
             double r = -plan.Impulse;

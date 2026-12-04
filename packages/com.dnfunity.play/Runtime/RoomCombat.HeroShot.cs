@@ -97,7 +97,7 @@ namespace Dnf.Play
 
         /// <summary>
         /// 主角每"放行"一次(<see cref="TownHero.AirShotReleases"/> 加一)就开一枪:子弹出生在主角此刻的位置加上性别 × 相位的枪口偏移(<see cref="GunnerJumpShot.MuzzleOffset"/>),
-        /// 面朝主角面朝的方向,放枪声 A(<see cref="StepHeroShots"/> 每步开头调用;放行在主角更新里、同一步,所以这一步新子弹也飞第一段)。子弹已满时这一枪不开(也不放声音)。
+        /// 面朝主角面朝的方向,放枪声 A,另放枪口火光与枪种附加特效(<see cref="AddAirMuzzleEffects"/>)(<see cref="StepHeroShots"/> 每步开头调用;放行在主角更新里、同一步,所以这一步新子弹也飞第一段)。子弹已满时这一枪不开(也不放声音、不放火光)。
         /// </summary>
         private void FireReleasedShots()
         {
@@ -113,11 +113,33 @@ namespace Dnf.Play
                 return;
             }
             GunnerJumpShot.MuzzleOffset(_profile.Job == JobCombatProfile.FemaleGunnerJob, hero.AirShotReleaseHand, hero.FacingLeft, out double dx, out double dy, out double dz);
-            if (AddHeroShot(new HeroProjectile(_airTemplate, _airRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft)))
+            var release = new AirShotRelease(hero.AirShotReleaseHand, hero.AirShotReleaseNumber, _airRow.SubType);
+            double correction = _airAim.PitchCorrectionDegrees(hero, release);
+            ScatterOffset scatter = HeroShotRoom ? DrawScatter(_airTemplate) : default;    // M3b-1:一颗子弹抽一次;子弹已满就不开枪、也不抽
+            // 发射角 = .ptl 基准角 + IAirShotAim 的修正 + 散布(HeroProjectile.ComposeAngles);水平方向的瞄准修正是 M3b-2 的口子,这里恒 0
+            var shot = new HeroProjectile(_airTemplate, _airRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft, correction, ground: false,
+                yawCorrectionDegrees: 0.0, scatter: scatter);
+            if (AddHeroShot(shot))
             {
+                AddAirMuzzleEffects(hero, release);                        // M3b-1:枪口火光与枪种附加特效(RoomCombat.MuzzleFlash.cs)
                 _sounds.Add(_airRow.FireSoundA, SoundCueKind.Effect);      // 枪声取行里的第一条(占位:第二条与命中声标签读下来了、这一版不用)
+                _airAim.AfterFire(hero, release, shot);
             }
         }
+
+        private IAirShotAim _airAim = DefaultAirShotAim.Instance;
+
+        /// <summary>
+        /// 空中开枪序列的瞄准与开火后回调(M3b-2 的换件口,与 <see cref="GroundShotAim"/> 同构;缺省 <see cref="DefaultAirShotAim"/>:发射角不修正、开火后什么也不做)。设成 null 回到缺省。
+        /// </summary>
+        public IAirShotAim AirShotAim
+        {
+            get { return _airAim; }
+            set { _airAim = value ?? DefaultAirShotAim.Instance; }
+        }
+
+        /// <summary>还放得下一颗子弹(<see cref="MaxHeroShots"/> 没满);抽散布、创建火光之前先问,满了这一枪就不开(与 <see cref="AddHeroShot"/> 同一个判断)。</summary>
+        private bool HeroShotRoom => _heroShots.Count < MaxHeroShots;
 
         /// <summary>
         /// 主角手里这把枪在资料表里的行:穿着的武器(<c>[equipment type]</c> 为 <c>[weapon]</c> 的那件)的 <c>[sub type]</c> 就是枪的种类(与 .chr 的 [weapon wav] 查法一致),
@@ -168,7 +190,7 @@ namespace Dnf.Play
         /// </summary>
         internal bool AddHeroShot(HeroProjectile shot)
         {
-            if (shot == null || _heroShots.Count >= MaxHeroShots)
+            if (shot == null || !HeroShotRoom)
             {
                 return false;
             }
@@ -185,6 +207,7 @@ namespace Dnf.Play
         {
             FireReleasedShots();
             FireGroundShots();               // M3a C:地面开枪链的放行(RoomCombat.GroundShot.cs)
+            PlayGunnerFixedSounds();         // M3b-1 C:枪械固定声(挥枪、抓枪、起手、收枪;RoomCombat.GunSound.cs)
             for (int i = 0; i < _heroShots.Count; i++)
             {
                 _heroShots[i].Update(deltaMs);
