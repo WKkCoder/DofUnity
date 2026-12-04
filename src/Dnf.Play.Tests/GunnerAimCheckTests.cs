@@ -186,6 +186,17 @@ public class GunnerAimCheckTests : IDisposable
             ("链没走到终结弹的放行", r => r.FinisherReleased = false, "没有走到终结弹的放行"),
             ("开枪数多一发", r => r.Fired++, "对不上"),
             ("回调少一次", r => r.Spy.Fires.RemoveAt(0), "对不上"),
+            ("多一次选择", r => r.Selections.Add(r.Selections[0]), "对不上"),
+            ("只有一次选择(开枪数、回调数、选择数都是 1)", r =>
+            {
+                var first = r.Spy.Fires[0];
+                r.Spy.Fires.Clear();
+                r.Spy.Fires.Add(first);
+                GunnerAimCheck.Selection only = r.Selections[0];
+                r.Selections.Clear();
+                r.Selections.Add(only);
+                r.Fired = 1;
+            }, "不足两次"),
             ("最后一次选择的终结弹标志被拿掉", r => r.Selections[^1].Finisher = false, "终结弹标志不对"),
             ("第一次选择被标成终结弹", r => r.Selections[0].Finisher = true, "终结弹标志不对"),
             ("会话的偏航答案偏了 1", r => r.Selections[0].Yaw += 1, "重算的答案不一致"),
@@ -282,6 +293,45 @@ public class GunnerAimCheckTests : IDisposable
 
         Assert.Contains(withDifferential, f => f.Contains("重算"));
         Assert.DoesNotContain(without, f => f.Contains("重算"));
+    }
+
+    [Fact]
+    public void ACountMismatchStopsTheChainJudgementEarlyWithExactlyOneFailure()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        r.Fired++;
+
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "数目对不上"));
+
+        Assert.Single(failed);
+        Assert.Contains("对不上", failed[0]);
+    }
+
+    [Fact]
+    public void TheStanceJudgementReportsASnapshotStanceThatDiffersEvenWhenTheSelectionIsRight()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "450,100,0", step => (0, 1));              // 只按 ↓:每一次都是下射
+        AssertAllPass(GunnerAimCheck.CheckChain(r, "按下", GroundStance.Down));
+        var fire = r.Spy.Fires[0];
+        r.Spy.Fires[0] = (new GroundShotRelease(fire.Release.Step, GroundStance.Up, fire.Release.Number, fire.Release.Gun, fire.Release.YawCorrection, fire.Release.PitchCorrection), fire.Shot, fire.SelectionIndex);
+
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "快照姿势", GroundStance.Down));
+
+        Assert.Contains(failed, f => f.Contains("姿势不是"));
+    }
+
+    [Fact]
+    public void TheStanceJudgementReportsASelectionStanceThatDiffersEvenWhenTheSnapshotIsRight()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "450,100,0", step => (0, 1));
+        r.Selections[0].Stance = GroundStance.Up;
+
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "选择姿势", GroundStance.Down));
+
+        Assert.Contains(failed, f => f.Contains("姿势不是"));
     }
 
     // ------------------------------------------------------------------ 地面链:深度判据
