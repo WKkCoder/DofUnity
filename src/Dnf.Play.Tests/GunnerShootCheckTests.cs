@@ -35,7 +35,7 @@ public class GunnerShootCheckTests
         return w.CreateSession(weapon == null ? w.NewHero() : w.NewHeroWearing(weapon), false, monsterXs);
     }
 
-    private static string LogLine(int job, int gun, int hit) => "DNF_ONLINE stage=dungeon event=gunshot job=" + job + " gun=" + gun + " hit=" + hit;
+    private static string LogLine(int job, int gun, int hit) => "DNF_ONLINE stage=dungeon event=gunshot job=" + job + " gun=" + gun + " hit=" + hit + " air=1";     // M3a:行尾多了 air 字段,空中序列的子弹都是 air=1
 
     /// <summary>
     /// 独立于 <see cref="GunnerShoot.Fly"/> 的落地步:同样的起跳、同样的按键(离地后一直按到落地),自己数到主角第一次回到地面的那一步(按下攻击键的那一步是第 0 步)。
@@ -126,6 +126,24 @@ public class GunnerShootCheckTests
         Assert.True(r.ReachedHolster);                                              // 发数放完、落地之前进了收枪
         Assert.Equal(landing, r.LandingStep);
         Assert.True(r.LandingStep > steps[^1]);
+    }
+
+    [Theory]
+    [InlineData(0.75)]
+    [InlineData(1.2)]
+    [InlineData(0.3)]
+    public void TheOpeningLengthInTheFlightReportIsTheExactAnimationLengthWhateverTheRate(double rate)
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        s.Hero.AttackAnimationRate = rate;                              // 100 ÷ 倍率不是整数:墙钟时长向上取整后再乘回倍率还原不回 100
+
+        GunnerShoot.FlightReport r = GunnerShoot.Fly(s, TemplateOf(w, 0));
+
+        Assert.True(r.Fired);
+        Assert.Equal(rate, r.AttackRate);
+        Assert.NotEqual((double)GunShots.OpeningAniMs, Math.Ceiling(GunShots.OpeningAniMs / rate) * rate, 6);      // 前提:旧的"向上取整再乘回"确实还原不准
+        Assert.Equal((double)GunShots.OpeningAniMs, r.OpeningBaseMs, 9);
     }
 
     [Fact]
@@ -473,7 +491,7 @@ public class GunnerShootCheckTests
 
         Assert.True(r.Hit);
         Assert.Equal(1, r.ShotHits);                                    // 主角第一颗打中近处的怪物
-        Assert.Equal(2, r.Log.Count(line => line.EndsWith("hit=1", StringComparison.Ordinal)));      // 日志里却有两行"打中"
+        Assert.Equal(2, r.Log.Count(line => line.EndsWith("hit=1 air=1", StringComparison.Ordinal)));      // 日志里却有两行"打中"(M3a:行尾多了 air 字段)
         Assert.False(r.Once);
     }
 
@@ -646,6 +664,8 @@ public class GunnerShootCheckTests
     [InlineData(0, 2, 0.25)]        // 攻速倍率 0.25:慢到发数放不完就落地(落地打断序列的那一面)
     [InlineData(2, 2, 0.4)]
     [InlineData(4, 5, 0.3)]
+    [InlineData(4, 2, 0.75)]        // 起手动画 100 毫秒 ÷ 0.75 = 133.33 不是整数:墙钟时长向上取整成 134,乘回倍率是 100.5、不是 100;按这个"还原"的原长算,最后一发(第 36 步)会被算成第 37 步
+    [InlineData(4, 2, 1.2)]         // 100 ÷ 1.2 = 83.33 → 84,乘回 100.8;同一类错,最后一发第 22 步被算成第 23 步
     public void AnObservationOfTheStandardGunsPassesEverySequenceCheck(int k, int job, double rate)
     {
         Observed o = Observe(k, job, rate);

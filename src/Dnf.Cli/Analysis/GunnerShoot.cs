@@ -73,7 +73,7 @@ internal static class GunnerShoot
     /// <summary>打中怪物的尝试:怪物站在主角前方多少像素。</summary>
     private static readonly int[] Distances = { 70, 110, 160, 230 };
 
-    private sealed class Tally
+    internal sealed class Tally
     {
         public int Checks;
         public int Failures;
@@ -161,7 +161,7 @@ internal static class GunnerShoot
         /// <summary>序列走到过"收枪"阶段(发数够了、按完了)。</summary>
         public bool ReachedHolster;
 
-        /// <summary>按下攻击键那一刻空中攻击自己的动画总长(毫秒,已乘攻速倍率还原)、攻速倍率、水平速度系数、重力(像素/秒²)与朝向。</summary>
+        /// <summary>按下攻击键那一刻空中攻击自己的动画按原速播完的长度(毫秒,<see cref="TownHero.JumpAttackBaseMs"/>:不随攻速倍率变、不取整)、攻速倍率、水平速度系数、重力(像素/秒²)与朝向。</summary>
         public double OpeningBaseMs;
         public double AttackRate = 1.0;
         public double SpeedFactorX = 1.0;
@@ -220,7 +220,7 @@ internal static class GunnerShoot
         }
         report.Airborne = true;
         report.AttackRate = hero.AttackAnimationRate > 0.0 ? hero.AttackAnimationRate : 1.0;
-        report.OpeningBaseMs = hero.JumpAttackDurationMs * report.AttackRate;
+        report.OpeningBaseMs = hero.JumpAttackBaseMs;        // 原长:墙钟时长 JumpAttackDurationMs 是除过倍率再向上取整的,倍率不是 1 时乘回去还原不准(M3a 起枪手的倍率是攻速属性 S / 1000,不再恒为 1)
         report.SpeedFactorX = hero.SpeedFactorX;
         report.Gravity = hero.JumpGravity;
         report.FacingLeft = hero.FacingLeft;
@@ -371,7 +371,7 @@ internal static class GunnerShoot
         session.DrainGunShotLog(report.Log);
         if (report.Hit)
         {
-            report.Once = report.Log.Count(line => line.EndsWith(" hit=1", StringComparison.Ordinal)) == report.ShotHits;
+            report.Once = report.Log.Count(line => line.EndsWith(" hit=1 air=1", StringComparison.Ordinal)) == report.ShotHits;
         }
         return report;
     }
@@ -559,7 +559,7 @@ internal static class GunnerShoot
     }
 
     /// <summary>这个职业能穿、城镇与副本都画得出来的武器,按 [sub type](枪的种类)各取物品目录里的第一件。</summary>
-    private static Dictionary<int, ItemInfo> DrawableWeapons(DnfAssets assets, List<ItemInfo> gear, JobCombatProfile profile, AvatarOutfit baseOutfit, out int usable, out int drawable)
+    internal static Dictionary<int, ItemInfo> DrawableWeapons(DnfAssets assets, List<ItemInfo> gear, JobCombatProfile profile, AvatarOutfit baseOutfit, out int usable, out int drawable)
     {
         usable = 0;
         drawable = 0;
@@ -587,7 +587,7 @@ internal static class GunnerShoot
         return result;
     }
 
-    private static RoomMonsterSpawn? FirstMonster(DnfAssets assets, string mapPath)
+    internal static RoomMonsterSpawn? FirstMonster(DnfAssets assets, string mapPath)
     {
         try
         {
@@ -613,7 +613,7 @@ internal static class GunnerShoot
     /// 联网主角进度穿上 <paramref name="weapon"/>(角色列表紧凑记录的外观起点,与 gunner-check look 同一个造法)、用职业档案造副本房间会话。
     /// 造不出返回 null;异常交给调用方。
     /// </summary>
-    private static RoomCombatSession? MakeSession(DnfAssets assets, GameData data, string mapPath, int job, ItemInfo weapon, int seed, Options opts,
+    internal static RoomCombatSession? MakeSession(DnfAssets assets, GameData data, string mapPath, int job, ItemInfo weapon, int seed, Options opts,
         Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan)
     {
         var entries = new List<OnlineItemSlotEntry> { new OnlineItemSlotEntry((ushort)weapon.Part, (uint)weapon.Code) };
@@ -622,9 +622,9 @@ internal static class GunnerShoot
         return progress == null ? null : DemoCombat.CreateJobSession(assets, mapPath, job, seed, !opts.NoDamage, progress, plan);
     }
 
-    private static IReadOnlyList<RoomMonsterSpawn> NoMonsters(RoomMap map) => Array.Empty<RoomMonsterSpawn>();
+    internal static IReadOnlyList<RoomMonsterSpawn> NoMonsters(RoomMap map) => Array.Empty<RoomMonsterSpawn>();
 
-    private static Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> MonsterAhead(RoomMonsterSpawn sample, RoomCombatSession probe, int distance)
+    internal static Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> MonsterAhead(RoomMonsterSpawn sample, RoomCombatSession probe, int distance)
     {
         double x = probe.Hero.X + (probe.Hero.FacingLeft ? -distance : distance);
         var placed = new RoomMonsterSpawn(sample.Code, sample.FlagA, sample.FlagB, (int)Math.Round(x), (int)Math.Round(probe.Hero.Y), 0, sample.Grade, sample.FlagC,
@@ -688,7 +688,7 @@ internal static class GunnerShoot
                 tally.Check(flight.Vanished, name + " 的子弹飞完之后还有没消失的");
                 tally.Check(flight.Cause != null && flight.EndAgeMs <= template.LifeMs + StepMs, name + " 第一发子弹消失的原因对不上(不是寿命、落地或动画播完,或超过寿命一步以上)");
                 tally.Check(!flight.Hit, name + " 在空房间里的子弹却记成打中了东西");
-                string miss = RoomCombatSession.GunShotLogLine(job, row.SubType, false);
+                string miss = RoomCombatSession.GunShotLogLine(job, row.SubType, false, true);
                 tally.Check(flight.Log.Count == flight.Shots && flight.Log.All(line => line == miss),
                     name + " 的开枪日志行不对(" + flight.Log.Count + " 行,开了 " + flight.Shots + " 枪;每颗该是一行\"没打中\")");
             }
@@ -757,8 +757,8 @@ internal static class GunnerShoot
                 tally.Check(found.Popup, label + " 打中怪物的那一步没有放出伤害数字");
                 tally.Check(found.Gone, label + " 打中之后那颗子弹没有同一步消失");
                 tally.Check(found.Once, label + " 有一颗子弹的命中记了不止一次");
-                string hitLine = RoomCombatSession.GunShotLogLine(job, row.SubType, true);
-                string missLine = RoomCombatSession.GunShotLogLine(job, row.SubType, false);
+                string hitLine = RoomCombatSession.GunShotLogLine(job, row.SubType, true, true);
+                string missLine = RoomCombatSession.GunShotLogLine(job, row.SubType, false, true);
                 tally.Check(found.Log.Count == found.Shots && found.Log.Count(line => line == hitLine) == found.ShotHits && found.Log.All(line => line == hitLine || line == missLine),
                     label + " 的开枪日志行不对(" + found.Log.Count + " 行,开了 " + found.Shots + " 枪、命中 " + found.ShotHits + " 次;每颗一行,打中的是\"打中\"那一行)");
             }
@@ -880,7 +880,7 @@ internal static class GunnerShoot
     }
 
     /// <summary>从副本的房间池里挑一张房间地图:前 <see cref="MaxRoomScan"/> 张普通房间(不是首领、不是假首领)里怪最多的(并列取先出现的)。与 gunner-check 其余子命令同一个挑法。</summary>
-    private static string? PickRoom(DnfAssets assets, string dungeon, out int monsterCount)
+    internal static string? PickRoom(DnfAssets assets, string dungeon, out int monsterCount)
     {
         monsterCount = 0;
         DungeonRoomPool pool = DungeonRoomPool.ReadFor(assets, dungeon);

@@ -21,7 +21,7 @@ public sealed class GunShotLogPumpTests
     }
 
     /// <summary>第 0 把枪(一次起跳最多 3 发、没有怪物时寿命到了都是没打中)的日志行。</summary>
-    private static string Miss(int job) => "DNF_ONLINE stage=dungeon event=gunshot job=" + job + " gun=0 hit=0";
+    private static string Miss(int job) => "DNF_ONLINE stage=dungeon event=gunshot job=" + job + " gun=0 hit=0 air=1";
 
     private static List<string> Drain(RoomCombatSession s)
     {
@@ -90,8 +90,8 @@ public sealed class GunShotLogPumpTests
         Assert.Equal(
             new[]
             {
-                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=1",
-                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=0",
+                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=1 air=1",
+                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=0 air=1",
             },
             received);
         Assert.Equal(2, s.HeroShotsFired);
@@ -116,8 +116,8 @@ public sealed class GunShotLogPumpTests
         Assert.Equal(
             new[]
             {
-                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=1",
-                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=0",
+                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=1 air=1",
+                "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=1 hit=0 air=1",
             },
             received);
     }

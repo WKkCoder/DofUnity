@@ -60,6 +60,25 @@ public class HeroActionTests
     }
 
     [Fact]
+    public void TheJumpAttackBaseLengthIsTheAnimationsOwnLengthAndDoesNotFollowTheAttackRate()
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        Assert.Equal((200.0, 200.0), (hero.JumpAttackBaseMs, hero.JumpAttackDurationMs));      // 倍率 1:原长就是墙钟时长
+
+        hero.AttackAnimationRate = 0.75;
+        Assert.Equal(200.0, hero.JumpAttackBaseMs);                                           // 动画自己的长度不随攻速倍率变
+        Assert.Equal(267.0, hero.JumpAttackDurationMs);                                       // 墙钟时长 = 200 ÷ 0.75 = 266.67 向上取整
+
+        hero.AttackAnimationRate = 2.0;
+        Assert.Equal((200.0, 100.0), (hero.JumpAttackBaseMs, hero.JumpAttackDurationMs));
+
+        TownHero plain = NewHero(assets, AvatarFixture.ChrPath);                              // 没写空中攻击动作的角色脚本:0
+        Assert.Equal(0.0, plain.JumpAttackBaseMs);
+    }
+
+    [Fact]
     public void TheTakeoffSpeedAndTheGravityFollowTheClientFormulas()
     {
         // 起跳初速度 = 跳跃力 × 4000 / (((重量 × 100) / 跳跃速度 − 10000) × 0.0121 + 2100),除法取整(这里的数是合成的)

@@ -296,6 +296,29 @@ public class GunInfoTableTests
         Assert.Equal(0, row.SwingSpeedBase);
     }
 
+    // ------------------------------------------------------------------ M3a:连发长度参数([0])的具名读取
+
+    [Fact]
+    public void TheBurstLengthIsTheFirstIntegerAndNothingElse()
+    {
+        int[] ints = Enumerable.Range(0, 10).Select(i => 100 + i).ToArray();
+        GunInfoRow row = new GunInfoRow(0, ints, Seven(0));
+
+        Assert.Equal(0, GunInfoRow.BurstLengthIndex);
+        Assert.Equal(100, row.BurstLength);
+        Assert.Equal(row.IntAt(GunInfoRow.BurstLengthIndex), row.BurstLength);
+    }
+
+    [Fact]
+    public void TheBurstLengthIsNullForAnEmptyBlockAndKeepsItsSignAndZero()
+    {
+        Assert.Null(new GunInfoRow(0, Array.Empty<int>(), Seven(0)).BurstLength);
+        Assert.Null(new GunInfoRow(0, null, null).BurstLength);
+        Assert.Equal(-3, new GunInfoRow(0, new[] { -3 }, Seven(0)).BurstLength);
+        Assert.Equal(0, new GunInfoRow(0, new[] { 0, 5 }, Seven(0)).BurstLength);
+        Assert.Equal(int.MinValue, new GunInfoRow(0, new[] { int.MinValue }, Seven(0)).BurstLength);
+    }
+
     // ------------------------------------------------------------------ GameData.GunInfo
 
     private static (byte[] Strings, byte[] Script) EtcBytes()

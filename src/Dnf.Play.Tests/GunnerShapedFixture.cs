@@ -665,6 +665,9 @@ internal sealed class GunnerShapedFixture : IDisposable
         public string Type { get; }
 
         public string EquPath { get; }
+
+        /// <summary>M3a(A):物品目录里这件装备的 <c>[attack speed]</c>(千分整数);0 是不写这个标签(绝大多数装备)。</summary>
+        public int AttackSpeed { get; internal set; }
     }
 
     /// <summary>登记进合成物品目录的全部装备(<see cref="BuildLookGameData"/> 用)。</summary>
@@ -963,7 +966,14 @@ internal sealed class GunnerShapedFixture : IDisposable
         {
             list.Add(Int(item.Code));
             list.Add(Str(item.EquPath.Substring("equipment/".Length)));
-            Put(item.EquPath, Tag("[equipment type]"), Str(item.Type), Int(0), Tag("[usable job]"), Str("[all]"));
+            if (item.AttackSpeed != 0)
+            {
+                Put(item.EquPath, Tag("[equipment type]"), Str(item.Type), Int(0), Tag("[attack speed]"), Int(item.AttackSpeed), Tag("[usable job]"), Str("[all]"));
+            }
+            else
+            {
+                Put(item.EquPath, Tag("[equipment type]"), Str(item.Type), Int(0), Tag("[usable job]"), Str("[all]"));
+            }
         }
         Put(Dnf.Game.ItemCatalog.EquipmentListPath, list.ToArray());
 
@@ -1005,6 +1015,22 @@ internal sealed class GunnerShapedFixture : IDisposable
 
     /// <summary>G-2b 追加:武器 [sub type] 是 <see cref="GunShots.SteepSubType"/>:子弹斜着往下打、寿命很长,在寿命到之前就落地消失。</summary>
     public LookItem ShotGunSteep { get; private set; }
+
+    /// <summary>M3a(A)追加:武器 [sub type] 是 <see cref="GunShots.QuickSubType"/>:装备脚本带 <c>[attack speed]</c>(只有 <see cref="GunShotSpec.WithAttackSpeed"/> 的世界有,否则是 null)。</summary>
+    public LookItem ShotGunQuick { get; private set; }
+
+    /// <summary>M3a(B)追加:门控缺一条的枪,键是武器 [sub type](<see cref="GunShots.GroundGateSubTypes"/>);只有地面链的规格有,否则是 null。</summary>
+    public IReadOnlyDictionary<int, LookItem> GroundGateGuns { get; private set; }
+
+    /// <summary>变异补测:武器 [sub type] 是 <see cref="GunShots.GroundFallbackSubType"/>:上射与下射 .ptl 都是"后备"那份,被动对象没有 [attack info];只有地面链的规格有,否则是 null。</summary>
+    public LookItem ShotGunGroundFallback { get; private set; }
+
+    /// <summary>变异补测:与主角色脚本同目录的几个小角色脚本,只在 [attack motion] 上不同(动画路径相对它们所在目录):没有普攻、只有一段、两段对调(先 attack2 后 attack1);只有地面链的规格有。</summary>
+    public string NoAttackChrPath { get; private set; }
+
+    public string OneAttackChrPath { get; private set; }
+
+    public string SwappedAttackChrPath { get; private set; }
 
     /// <summary>
     /// 带子弹数据的夹具。构造函数的参数表末尾是 params,没法再追加可选参数,所以经线程内的一次性待用参数把开关交给构造函数(造完立刻清掉,不影响别的线程与别的夹具)。
@@ -1112,7 +1138,7 @@ internal sealed class GunnerShapedFixture : IDisposable
             objectList.Int(id).Str("gtest/" + file);
         }
 
-        LookItem Gun(int subType, string type = "[weapon]")
+        LookItem Gun(int subType, string type = "[weapon]", int attackSpeed = 0)
         {
             int b = 30 + subType;                        // 武器图的编号(与既有的 2 到 10 错开),文件 gun<B 四位>b.img
             string equPath = root + "/weapon/gun/g2_gun_" + subType + ".equ";
@@ -1120,16 +1146,23 @@ internal sealed class GunnerShapedFixture : IDisposable
                 .Tag("[layer variation]").Int(2000).Str("gunb").Tag("[sub type]").Int(subType).Build()));
             images.Add((weaponRoot + "/gun" + b.ToString("D4") + "b.img", BuildFramesImg(2, 100 + subType, 120, 90)));
             var item = new LookItem(LookCodeBase + 40 + subType, 10, type, equPath);
+            item.AttackSpeed = attackSpeed;      // M3a(A):装备自带的攻速(千分整数)只登记进合成物品目录(BuildLookGameData),不写进外观用的 .equ
             items.Add(item);
             return item;
         }
 
         // 资料表的一行(与本机数据同样的块结构);十个整数见 GunShots.RowInts(跳射用到的六个是合成的节奏,别的是编的、看得出没有被解释)
         Script etc = NewScript();
-        void Row(int subType, string jumpPtl)
+        void Row(int subType, string jumpPtl, string upPtl = null, string downPtl = null, int integerCount = 10)
         {
-            etc.Tag("[sub type]").Int(subType).Tag("[integer]").Int(GunShots.RowInts(subType)).Tag("[/integer]")
-                .Tag("[string]").Str("particle/gtest/up" + subType + ".ptl", "particle/gtest/down" + subType + ".ptl", jumpPtl, GunShots.FireSoundA(subType),
+            // M3a:upPtl/downPtl 缺省是 "particle/gtest/up|down<子类型>.ptl"(与以前一样);integerCount 小于 10 时整数块截短(造"整数读不全"的行)
+            int[] ints = GunShots.RowInts(subType, spec.GroundChain);
+            if (integerCount < ints.Length)
+            {
+                ints = ints.Take(integerCount).ToArray();
+            }
+            etc.Tag("[sub type]").Int(subType).Tag("[integer]").Int(ints).Tag("[/integer]")
+                .Tag("[string]").Str(upPtl ?? "particle/gtest/up" + subType + ".ptl", downPtl ?? "particle/gtest/down" + subType + ".ptl", jumpPtl, GunShots.FireSoundA(subType),
                     GunShots.FireSoundB(subType), GunShots.HitSound(subType), GunShots.HeadHitSound(subType)).Tag("[/string]");
         }
 
@@ -1143,6 +1176,12 @@ internal sealed class GunnerShapedFixture : IDisposable
                 .Tag("[damage reaction]").Tag("[damage]").Tag("[push aside]").Int(25).Build()));
             Row(k, GunShots.JumpPtl(k));
             guns[k] = Gun(k);
+            if (spec.GroundChain)
+            {
+                // M3a:上射与下射的 .ptl(速度、俯仰各不相同,落地方式不写 = 穿透;被动对象与这把枪的跳射是同一个)
+                Ptl(GunShots.UpPtl(k), GunShots.GroundUpSpeed[k], GunShots.GroundUpPitch[k], GunShots.GroundLifeMs, null, "[passive object]", ("", id));
+                Ptl(GunShots.DownPtl(k), GunShots.GroundDownSpeed[k], GunShots.GroundDownPitch[k], GunShots.GroundLifeMs, null, "[passive object]", ("", id));
+            }
         }
         ShotGuns = guns;
 
@@ -1238,6 +1277,41 @@ internal sealed class GunnerShapedFixture : IDisposable
         Row(GunShots.SteepSubType, GunShots.SteepPtl);
         ShotGunSteep = Gun(GunShots.SteepSubType);
 
+        // M3a(A)追加:快枪(装备脚本带 [attack speed];行的节奏与第 0 把标准枪一样)。只有 WithAttackSpeed 的规格才放,别的世界的资料表与物品一个字节没动
+        if (spec.QuickGun)
+        {
+            Row(GunShots.QuickSubType, GunShots.JumpPtl(0));
+            ShotGunQuick = Gun(GunShots.QuickSubType, attackSpeed: GunShots.QuickAttackSpeed);
+        }
+
+        // M3a(B)追加:门控缺一条的五把枪(只有地面链的规格才放;行与第 0 把标准枪同形,只差那一条:下射或上射 .ptl 读不到、整数块只有九个、上射或下射槽是空串)
+        if (spec.GroundChain)
+        {
+            var gate = new Dictionary<int, LookItem>();
+            Row(GunShots.GroundNoDownSubType, GunShots.JumpPtl(0), upPtl: GunShots.UpPtl(0), downPtl: GunShots.MissingPtl);
+            Row(GunShots.GroundNoUpSubType, GunShots.JumpPtl(0), upPtl: GunShots.MissingPtl, downPtl: GunShots.DownPtl(0));
+            Row(GunShots.GroundShortRowSubType, GunShots.JumpPtl(0), upPtl: GunShots.UpPtl(0), downPtl: GunShots.DownPtl(0), integerCount: 9);
+            Row(GunShots.GroundEmptyUpSlotSubType, GunShots.JumpPtl(0), upPtl: string.Empty, downPtl: GunShots.DownPtl(0));
+            Row(GunShots.GroundEmptyDownSlotSubType, GunShots.JumpPtl(0), upPtl: GunShots.UpPtl(0), downPtl: string.Empty);
+            foreach (int subType in GunShots.GroundGateSubTypes)
+            {
+                gate[subType] = Gun(subType);
+            }
+            GroundGateGuns = gate;
+
+            // 变异补测:上射与下射都指向"后备"那份 .ptl 的枪(它的被动对象没有 [attack info],地面子弹要沿用空中攻击自己的)
+            Row(GunShots.GroundFallbackSubType, GunShots.JumpPtl(0), upPtl: GunShots.FallbackPtl, downPtl: GunShots.FallbackPtl);
+            ShotGunGroundFallback = Gun(GunShots.GroundFallbackSubType);
+
+            // 变异补测:只有 [rest motion](读完普攻是 0 段)、只有一段普攻、两段对调的小角色脚本;动画沿用主角色脚本的 attack1 / attack2
+            NoAttackChrPath = ChrDir + "g1bnoatk.chr";
+            OneAttackChrPath = ChrDir + "g1bone.chr";
+            SwappedAttackChrPath = ChrDir + "g1bswap.chr";
+            scripts.Add((NoAttackChrPath, NewScript().Tag("[rest motion]").Str("animation/g1b_a.ani").Build()));
+            scripts.Add((OneAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Build()));
+            scripts.Add((SwappedAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack2.ani").Str("animation/attack1.ani").Build()));
+        }
+
         // 可破坏的木桶(与出口那个空壳物件不同,放在 breakableobject 目录下):打 1 下就碎。基础动画一帧带受击框(类型 14)
         const string crateDir = "passiveobject/mapobject/breakableobject/";
         scripts.Add((crateDir + "gcrate.obj", NewScript()
@@ -1266,6 +1340,12 @@ internal sealed class GunnerShapedFixture : IDisposable
             .Tag("[push aside]").Int(10).Build()));
         int chrAt = scripts.FindIndex(t => t.Name == chrPath);
         scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[jumpattack info]").Str("attackinfo/jump.atk").Build()));
+        if (spec.AttackSpeedBase > 0)
+        {
+            // M3a(A)追加:角色脚本的攻速底数 [attack speed](整数);别的规格不写,角色脚本逐字节不变
+            chrAt = scripts.FindIndex(t => t.Name == chrPath);
+            scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[attack speed]").Int(spec.AttackSpeedBase).Build()));
+        }
 
         // ---- G-2b 追加:跳射的四个动作(角色脚本的 [etc motion] 下标 5 到 8;下标 0 到 4 是读不到的占位路径)与女性两个系数的小表。动作里都没有攻击框
         if (spec.AirMotions)
@@ -1280,8 +1360,33 @@ internal sealed class GunnerShapedFixture : IDisposable
             chrAt = scripts.FindIndex(t => t.Name == chrPath);
             // G-2b 变异测试补的缺口:spec.BrokenAirMotion(5 到 8)那一个动作写成读不到的路径,另外三个照常
             string Etc(int index, string path) => spec.BrokenAirMotion == index ? "animation/gs_missing.ani" : path;
+            // M3a(B):地面链的规格把下标 0 到 4 换成读得到的五个动作(spec.BrokenGroundMotion 那一个写成读不到的路径);别的规格仍是读不到的占位
+            string[] ground = { "animation/gs_pad0.ani", "animation/gs_pad1.ani", "animation/gs_pad2.ani", "animation/gs_pad3.ani", "animation/gs_pad4.ani" };
+            if (spec.GroundChain)
+            {
+                string[] files = { GunShots.ShootAUpAni, GunShots.ShootADownAni, GunShots.ShootBUpAni, GunShots.ShootBDownAni, GunShots.ReloadAni };
+                for (int g = 0; g < 4; g++)
+                {
+                    // 四帧:首帧定住(时长 = 定住 + 1 到 4,分得出是哪一个)、帧 1 与帧 2 是放行之后的动作、末帧定住;
+                    // 真数据的射击动作没有攻击框,这里只给"连发 A 上射"的帧 1、帧 2 各放一个宽框(虚构的:比挥击 1 的框伸得远),用来证明射击步里近战判定根本不看动画里的框
+                    // (见 TownHero.GroundShotStrikeless:站在宽框里、挥击 1 的框够不着的怪物,只会被子弹打到)
+                    (ushort Type, int[] Values)? trap = g == 0 ? WideStrikeBox : ((ushort Type, int[] Values)?)null;
+                    int hold = GunShots.GroundHoldMs + 1 + g;
+                    scripts.Add((ChrDir + files[g], BuildAni(bodyImage, false, (0, hold, true, null), (1, GunShots.GroundShotFrame1Ms, true, trap),
+                        (0, GunShots.GroundShotFrame2Ms, true, trap), (1, hold, true, null))));
+                }
+                // 第 0 段普攻在帧 1(100 到 200 毫秒)也放一个攻击框:挥击 1 走到最后一帧就换步,最后一帧上的框(基础数据里放的那个)永远等不到,这个中间帧的框才打得到怪
+                int attack1At = scripts.FindIndex(t => t.Name == animDir + "attack1.ani");
+                scripts[attack1At] = (animDir + "attack1.ani", BuildAni(bodyImage, false, (0, Attack1Delays[0], true, null), (1, Attack1Delays[1], true, StrikeBox),
+                    (0, Attack1Delays[2], true, StrikeBox)));
+                scripts.Add((ChrDir + files[4], BuildAni(bodyImage, false, (0, GunShots.ReloadFrame0Ms, true, null), (1, GunShots.ReloadFrame1Ms, true, null))));
+                for (int g = 0; g < 5; g++)
+                {
+                    ground[g] = spec.BrokenGroundMotion == g ? "animation/gs_missing.ani" : files[g];
+                }
+            }
             scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[etc motion]")
-                .Str("animation/gs_pad0.ani", "animation/gs_pad1.ani", "animation/gs_pad2.ani", "animation/gs_pad3.ani", "animation/gs_pad4.ani",
+                .Str(ground[0], ground[1], ground[2], ground[3], ground[4],
                     Etc(5, GunShots.ReadyAni), Etc(6, GunShots.RightAni), Etc(7, GunShots.LeftAni), Etc(8, GunShots.EndAni)).Build()));
         }
         if (spec.RatesFile)

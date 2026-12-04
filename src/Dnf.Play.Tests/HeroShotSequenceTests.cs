@@ -312,7 +312,7 @@ public class HeroShotSequenceTests
         Assert.Equal(3, fires.Count);
         Assert.True(landedAt > 60 && landedAt < 100, "落地的步号 " + landedAt);
         Assert.Empty(s.HeroShots);                                       // 最后都飞完了
-        Assert.Equal(Enumerable.Repeat("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0", 3).ToList(), Log(s));
+        Assert.Equal(Enumerable.Repeat("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=1", 3).ToList(), Log(s));
     }
 
     [Fact]
@@ -362,7 +362,7 @@ public class HeroShotSequenceTests
         Assert.Equal(new[] { 25, 35, 45 }, fireCues.ToArray());
         List<string> log = Log(s);
         Assert.Equal(3, log.Count);
-        Assert.All(log, line => Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0", line));
+        Assert.All(log, line => Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=1", line));
         Assert.Empty(Log(s));                                            // 取走之后清空
     }
 

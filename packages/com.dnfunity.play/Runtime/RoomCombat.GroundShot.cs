@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using Dnf.Game;
+using Dnf.Render;
+
+// 本项目自己的设计(M3a,神枪手线):联网枪手在副本里的"地面普攻 5 步链"与攻速属性 S 的会话一侧。
+// 攻速 S(本文件第一部分):枪手档案的会话(开关开着)按"角色脚本底数 × (1.0 + 装备合计 + 附加物)"算出 S(AttackSpeedStat,float32 截断),
+// S 变了、且不在出招时,把 TownHero.AttackAnimationRate 落实成 S / 1000(ApplyHeroStatRates 末尾的一行挂接);别的会话(剑魂、没开关、没有子弹数据)什么也不做,倍率与以前一字不差。
+// 地面开枪链(本文件第二部分,规则见 TownHero.GroundShot.cs 与台账 E-517 第 (3)(4)(5) 条):站立或行走时按攻击键,主角问会话要不要走 5 步链(门控 PlanGroundShot:
+// 子弹数据装了、枪手档案、穿着资料表里有行的枪、上射与下射两份 .ptl 都读得出子弹配方、行里五个整数读得出方案;缺一个就返回 null,主角仍打近战普攻,一字不变);
+// 主角每"放行"一次(GroundShotReleases 加一)会话就开一枪:出生点 = 主角位置 + 性别 × 姿势的枪口偏移(终结弹再加一份,GunnerGroundShot.MuzzleOffset),
+// 子弹配方取行里上射或下射的 .ptl(速度、俯仰角、寿命、落地方式都来自它),一次放行一颗子弹;连发放枪声 A、终结弹放枪声 B(行里的两条标签);
+// 自动瞄准与开火后特效留给 M3b:IGroundShotAim 三个小口子(选姿势、发射角修正、开火后回调),缺省是"全无目标"(DefaultGroundShotAim)。
+namespace Dnf.Play
+{
+    public sealed partial class RoomCombatSession
+    {
+        // ---- 攻速属性 S(M3a A)
+        private bool _gunnerSpeedOn;
+        private int _gunnerSpeedBase;
+        private int _gunnerSpeed;                 // 缓存的 S(0 = 还没算)
+        private int _gunnerEquipSeen = -1;
+        private int _gunnerAppendageSeen = -1;
+        private int _gunnerSpeedApplied = AttackSpeedStat.DefaultBase;     // 已经落实到主角倍率上的 S(新造的主角倍率是 1.0 = 底数缺省 1000)
+
+        /// <summary>
+        /// 这个会话里主角的攻速属性 S(千分;1000 = 1.0 倍)。只有联网枪手(档案是枪手、装了子弹数据)的会话在用,别的会话是 0(主角的攻击动画倍率不归它管)。
+        /// 装备栏(<see cref="HeroProgress.EquipVersion"/>)或属性附加物表(<see cref="Dnf.Game.Act.StatAppendageSet.Version"/>)变了才重算。
+        /// </summary>
+        public int HeroAttackSpeed => _gunnerSpeedOn ? GunnerSpeedNow() : 0;
+
+        /// <summary>装上子弹数据时(<see cref="UseHeroShots"/>)读角色脚本的底数 I:读不出就用重置缺省 1000。</summary>
+        private void UseGunnerAttackSpeed(GameData data)
+        {
+            CharacterDef chr = data.GetCharacter(_profile.Job);
+            int b = chr == null ? 0 : chr.AttackSpeedBase;
+            _gunnerSpeedBase = b > 0 ? b : AttackSpeedStat.DefaultBase;
+            _gunnerSpeed = 0;
+            _gunnerSpeedOn = true;
+        }
+
+        private int GunnerSpeedNow()
+        {
+            int equipVersion = Progress == null ? 0 : Progress.EquipVersion;
+            int appendageVersion = _heroStatAppendages.Version;
+            if (_gunnerSpeed == 0 || equipVersion != _gunnerEquipSeen || appendageVersion != _gunnerAppendageSeen)
+            {
+                double equipPermille = Progress == null ? 0.0 : Progress.WornStats[EquipStat.AttackSpeed];
+                _gunnerSpeed = AttackSpeedStat.Compute(_gunnerSpeedBase, equipPermille, _heroStatAppendages.Items);
+                _gunnerEquipSeen = equipVersion;
+                _gunnerAppendageSeen = appendageVersion;
+            }
+            return _gunnerSpeed;
+        }
+
+        /// <summary>
+        /// <see cref="ApplyHeroStatRates"/> 的最后一步:枪手的攻击动画倍率取 S / 1000(装备与附加物都在 S 里相加,折一次;旧的"附加物倍率相乘"对枪手整段不走,见那里的 <c>!_gunnerSpeedOn</c>)。
+        /// 只在 S 变了(穿脱、附加物挂上与到期)时换成新值,没变就不碰主角的倍率;出招中也不换,等出招结束的下一小步再换(动画进行到一半换倍率会让帧号跳变)。
+        /// </summary>
+        private void ApplyGunnerAttackSpeed(TownHero hero)
+        {
+            if (!_gunnerSpeedOn || hero.IsAttacking)
+            {
+                return;
+            }
+            int s = GunnerSpeedNow();
+            if (s == _gunnerSpeedApplied)
+            {
+                return;
+            }
+            _gunnerSpeedApplied = s;
+            hero.AttackAnimationRate = AttackSpeedStat.SpeedRate(s);
+        }
+
+        // ---- 地面开枪链(M3a B、C、E)
+        private long _groundReleasesSeen;               // 已经处理过的放行次数(与 TownHero.GroundShotReleases 比较)
+        private GunInfoRow _groundRow;                  // 这一轮链的枪行与上/下射子弹配方(PlanGroundShot 摆下,放行时用)
+        private HeroProjectileTemplate _groundUp;
+        private HeroProjectileTemplate _groundDown;
+        private IGroundShotAim _groundAim = DefaultGroundShotAim.Instance;
+
+        /// <summary>
+        /// 地面开枪链的瞄准与开火后回调(M3b 的换件口;缺省 <see cref="DefaultGroundShotAim"/>:姿势按方向键选、发射角不修正、开火后什么也不做)。
+        /// 设成 null 回到缺省。
+        /// </summary>
+        public IGroundShotAim GroundShotAim
+        {
+            get { return _groundAim; }
+            set { _groundAim = value ?? DefaultGroundShotAim.Instance; }
+        }
+
+        /// <summary>装上子弹数据时(<see cref="UseHeroShots"/>,只对枪手档案)把地面链的三个委托挂到主角上:方案、攻击键按着吗、上/下姿势。</summary>
+        private void UseGroundShot(TownHero hero)
+        {
+            _groundReleasesSeen = hero.GroundShotReleases;
+            hero.GroundShotPlanSource = PlanGroundShot;
+            hero.GroundShotAttackHeld = AttackKeyHeld;
+            hero.GroundShotStanceSource = ChooseGroundStance;
+        }
+
+        private GroundStance ChooseGroundStance(TownHero hero, int dirX, int dirY)
+        {
+            return _groundAim.ChooseStance(hero, dirX, dirY);
+        }
+
+        /// <summary>
+        /// 一轮普攻起手时主角来问:要不要走地面开枪链(门控 B0)。条件缺一个就返回 null(主角打近战普攻,与没有这个功能时一字不差):
+        /// 子弹数据没装、不是枪手档案(<see cref="JobCombatProfile.IsGunner"/>)、没穿武器、武器的 [sub type] 在资料表里没有行、上射或下射的 .ptl 读不出子弹配方、
+        /// 行里的整数读不出方案(<see cref="GunnerGroundShot.PlanFor"/>)。主角一侧还要五个动作(挥击 1、2 与 [etc motion] 的 0 到 4)都读得到,否则它根本不来问。
+        /// 方案按攻速属性 S(<see cref="HeroAttackSpeed"/>)算;一轮链里 S 不再变(与 G-2b 的空中方案同口径)。
+        /// </summary>
+        private GroundShotPlan PlanGroundShot(TownHero hero)
+        {
+            _groundRow = null;
+            _groundUp = null;
+            _groundDown = null;
+            if (_shotData == null || _profile == null || !JobCombatProfile.IsGunner(_profile.Job))
+            {
+                return null;
+            }
+            GunInfoRow row = GunRowOf(_shotData.GunInfo, hero);
+            if (row == null)
+            {
+                return null;
+            }
+            HeroProjectileTemplate up = GroundTemplateAt(row.UpParticle);
+            HeroProjectileTemplate down = GroundTemplateAt(row.DownParticle);
+            if (up == null || down == null)
+            {
+                return null;
+            }
+            GroundShotPlan plan = GunnerGroundShot.PlanFor(row, _profile.Job == JobCombatProfile.FemaleGunnerJob, GunnerSpeedNow(), _shotData.GunnerRates);
+            if (plan == null)
+            {
+                return null;
+            }
+            _groundRow = row;
+            _groundUp = up;
+            _groundDown = down;
+            return plan;
+        }
+
+        /// <summary>
+        /// 上射或下射 .ptl 的子弹配方(与跳射共用 <c>_shotTemplates</c> 缓存,按路径;读不出也缓存成 null)。路径为空(行里这一格是空串)返回 null。
+        /// 子弹的攻击信息读不到时的后备沿用空中攻击自己的(与 G-2b 同口径,占位)。
+        /// </summary>
+        private HeroProjectileTemplate GroundTemplateAt(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return null;
+            }
+            if (!_shotTemplates.TryGetValue(path, out HeroProjectileTemplate template))
+            {
+                template = HeroProjectileTemplate.Load(_assets, _shotData, path, _jumpStrike);
+                _shotTemplates[path] = template;
+            }
+            return template;
+        }
+
+        /// <summary>
+        /// 主角每"放行"一次(<see cref="TownHero.GroundShotReleases"/> 加一)就开一枪(<see cref="StepHeroShots"/> 每步开头调用):子弹出生在主角此刻的位置加上性别 × 姿势的枪口偏移
+        /// (终结弹再加一份,<see cref="GunnerGroundShot.MuzzleOffset"/>),面朝主角面朝的方向,配方取这一发姿势的上射或下射 .ptl,发射角加上 <see cref="IGroundShotAim"/> 的修正;
+        /// 一次放行一颗子弹;连发放枪声 A、终结弹放枪声 B(行里的两条标签,占位:枪声的其余规则是 M3b 的事)。子弹已满时这一枪不开(也不放声音、不回调)。
+        /// </summary>
+        private void FireGroundShots()
+        {
+            TownHero hero = _room.Hero;
+            long total = hero.GroundShotReleases;
+            if (total == _groundReleasesSeen)
+            {
+                return;
+            }
+            _groundReleasesSeen = total;
+            if (_groundRow == null || _groundUp == null || _groundDown == null || _profile == null)
+            {
+                return;
+            }
+            GroundShotRelease release = new GroundShotRelease(hero.GroundShotReleaseStep, hero.GroundShotReleaseStance, hero.GroundShotReleaseNumber, _groundRow.SubType);
+            bool down = release.Stance == GroundStance.Down;
+            GunnerGroundShot.MuzzleOffset(_profile.Job == JobCombatProfile.FemaleGunnerJob, down, release.IsFinisher, hero.FacingLeft, out double dx, out double dy, out double dz);
+            double correction = _groundAim.PitchCorrectionDegrees(hero, release);
+            var shot = new HeroProjectile(down ? _groundDown : _groundUp, _groundRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft, correction, ground: true);
+            if (AddHeroShot(shot))
+            {
+                _sounds.Add(release.IsFinisher ? _groundRow.FireSoundB : _groundRow.FireSoundA, SoundCueKind.Effect);
+                _groundAim.AfterFire(hero, release, shot);
+            }
+        }
+    }
+}

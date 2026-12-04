@@ -55,6 +55,8 @@ namespace Dnf.Play
             {
                 hero.AirShotPlanSource = PlanAirShot;
                 hero.AirShotAttackHeld = AttackKeyHeld;
+                UseGunnerAttackSpeed(data);          // M3a A:枪手的攻击动画倍率改取攻速属性 S / 1000(RoomCombat.GroundShot.cs)
+                UseGroundShot(hero);                 // M3a B:地面开枪链的方案、攻击键、姿势三个委托(RoomCombat.GroundShot.cs)
             }
         }
 
@@ -182,6 +184,7 @@ namespace Dnf.Play
         private void StepHeroShots(double deltaMs)
         {
             FireReleasedShots();
+            FireGroundShots();               // M3a C:地面开枪链的放行(RoomCombat.GroundShot.cs)
             for (int i = 0; i < _heroShots.Count; i++)
             {
                 _heroShots[i].Update(deltaMs);
@@ -257,13 +260,14 @@ namespace Dnf.Play
         }
 
         /// <summary>
-        /// 一颗子弹的脱敏日志行:<c>DNF_ONLINE stage=dungeon event=gunshot job=&lt;职业号&gt; gun=&lt;枪的种类&gt; hit=&lt;0|1&gt;</c>,只有整数与枚举词
-        /// (不含路径、编号、名字)。<paramref name="hit"/> 为真是打中了东西才消失的。
+        /// 一颗子弹的脱敏日志行:<c>DNF_ONLINE stage=dungeon event=gunshot job=&lt;职业号&gt; gun=&lt;枪的种类&gt; hit=&lt;0|1&gt; air=&lt;0|1&gt;</c>,只有整数与枚举词
+        /// (不含路径、编号、名字)。<paramref name="hit"/> 为真是打中了东西才消失的;<paramref name="air"/> 为真是空中序列(G-2b)放的、为假是地面开枪链(M3a)放的
+        /// (M3a 起行尾多了 <c>air</c> 字段,前面的字段与以前一字不差)。
         /// </summary>
-        public static string GunShotLogLine(int job, int gun, bool hit)
+        public static string GunShotLogLine(int job, int gun, bool hit, bool air)
         {
             return "DNF_ONLINE stage=dungeon event=gunshot job=" + job.ToString(CultureInfo.InvariantCulture)
-                + " gun=" + gun.ToString(CultureInfo.InvariantCulture) + " hit=" + (hit ? "1" : "0");
+                + " gun=" + gun.ToString(CultureInfo.InvariantCulture) + " hit=" + (hit ? "1" : "0") + " air=" + (air ? "1" : "0");
         }
 
         /// <summary>
@@ -280,7 +284,7 @@ namespace Dnf.Play
             {
                 _gunShotLog.RemoveAt(0);
             }
-            _gunShotLog.Add(GunShotLogLine(_profile.Job, shot.Gun, shot.Hit));
+            _gunShotLog.Add(GunShotLogLine(_profile.Job, shot.Gun, shot.Hit, !shot.Ground));
         }
 
         /// <summary>

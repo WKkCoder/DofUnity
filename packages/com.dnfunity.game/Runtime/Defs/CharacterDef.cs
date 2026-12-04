@@ -23,6 +23,12 @@ namespace Dnf.Game
         /// <summary>[weapon wav] 块:每种武器一块,下标同 <see cref="WeaponHitInfos"/>(证据 E-089)。没有这个标签是空数组。</summary>
         public WeaponSound[] WeaponSounds { get; }
 
+        /// <summary>
+        /// [attack speed] 的整数底数 I(攻速属性 S 的底数,<see cref="AttackSpeedStat"/>;神枪手线 M3a):取第一次出现的数,浮点 × 10.0 取整再 ÷ 10;
+        /// 没有这个标签或读不出正数是 0(调用方按 <see cref="AttackSpeedStat.DefaultBase"/> 处理)。
+        /// </summary>
+        public int AttackSpeedBase { get; }
+
         public CharacterDef(int job, string path, ScriptLine[] lines)
             : base(path, lines)
         {
@@ -32,6 +38,7 @@ namespace Dnf.Game
             AttackInfos = Tags.Strings("[attack info]");
             WeaponHitInfos = WeaponHitInfo.ParseAll(Tags);
             WeaponSounds = WeaponSound.ParseAll(Tags);
+            AttackSpeedBase = Tags.TryGetLine("[attack speed]", out ScriptLine speedLine) ? AttackSpeedStat.BaseFromChr(speedLine.FirstNumber()) : 0;
         }
 
         /// <summary>某种武器([sub type] = <paramref name="subType"/>)的挥动与命中声音;下标越界或那一块是空的返回 false。</summary>

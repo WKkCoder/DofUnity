@@ -133,7 +133,7 @@ namespace Dnf.Play
                 hero.SpeedFactorY *= scale;
                 _heroStatMoveRate = move;
             }
-            if (!hero.IsAttacking)
+            if (!hero.IsAttacking && !_gunnerSpeedOn)       // 枪手(开关开着)的攻击动画倍率不走这条相乘的路,改取 S / 1000(RoomCombat.GroundShot.cs)
             {
                 double attack = HeroRate(StatChangeTypes.AttackSpeed);
                 if (Math.Abs(attack - _heroStatAttackRate) > 1e-9)
@@ -142,6 +142,7 @@ namespace Dnf.Play
                     _heroStatAttackRate = attack;
                 }
             }
+            ApplyGunnerAttackSpeed(hero);   // M3a A:枪手(开关开着)的攻击动画倍率取 S / 1000(装备与附加物相加、折一次);别的会话是空操作
         }
 
         private double HeroRate(int type)

@@ -7,8 +7,8 @@ namespace Dnf.Client
     /// <summary>
     /// 宿主取走房间会话攒下的开枪日志(神枪手线 G-2b)。
     /// <para>
-    /// 联网枪手(<c>-dnfjobcombat</c> 开着时的神枪手、女神枪手)在副本里空中攻击开出的子弹,每颗消失时由房间会话记一行脱敏日志
-    /// (<see cref="RoomCombatSession.GunShotLogLine"/>:<c>DNF_ONLINE stage=dungeon event=gunshot job=&lt;n&gt; gun=&lt;n&gt; hit=&lt;0|1&gt;</c>,只有整数与枚举词),
+    /// 联网枪手(<c>-dnfjobcombat</c> 开着时的神枪手、女神枪手)在副本里开出的子弹(空中序列 G-2b、地面开枪链 M3a),每颗消失时由房间会话记一行脱敏日志
+    /// (<see cref="RoomCombatSession.GunShotLogLine"/>:<c>DNF_ONLINE stage=dungeon event=gunshot job=&lt;n&gt; gun=&lt;n&gt; hit=&lt;0|1&gt; air=&lt;0|1&gt;</c>,只有整数与枚举词;<c>air=0</c> 是地面开枪链的子弹),
     /// 攒在会话里等宿主取(<see cref="RoomCombatSession.DrainGunShotLog"/>,取一次清一次)。宿主每一步调一次 <see cref="Pump"/>,
     /// 把"当前房间会话"攒下的行按先后各交给 sink(Unity 里是 <c>Debug.Log</c>,见 <c>TownDemo.GunShot.cs</c>)。
     /// </para>
