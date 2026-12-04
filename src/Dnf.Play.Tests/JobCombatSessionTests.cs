@@ -416,17 +416,33 @@ public sealed class JobCombatSessionTests
         Assert.True(HeroLook.SameEquipPath(demoWeapon, HeroLook.WeaponPathOf(plain.Hero.Outfit)));   // 默认路径:没穿武器就退回演示武器(对照)
     }
 
-    // ------------------------------------------------------------------ 技能:只有基类共享的五个放得出来
+    // ------------------------------------------------------------------ 技能:基类共享的五个,加上神枪手线 M4 登记的增益九条(没有别的)
 
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
-    public void Only_the_five_shared_base_skills_are_castable_for_a_gunner(int job)
+    public void Only_the_five_shared_base_skills_and_the_nine_registered_buffs_are_castable_for_a_gunner(int job)
     {
         var expected = new SortedSet<int> { SkillIds.BackStep, SkillIds.QuickStand };
         foreach (BuffRecipe buff in SkillRecipes.Default.AllBuffs)
         {
             expected.Add(buff.SkillId);
+        }
+        Assert.Equal(5, expected.Count);
+        // 神枪手线 M4 之前这里只有上面五个;现在另加这个职业自己登记的增益九条(五条限时增益 + 四条弹药制投掷),按登记表取,不写真实技能号
+        foreach (JobBuffEntry entry in SkillRecipes.Default.AllJobBuffs)
+        {
+            if (entry.Job == job)
+            {
+                expected.Add(entry.Recipe.SkillId);
+            }
+        }
+        foreach (JobThrowEntry entry in SkillRecipes.Default.AllJobThrows)
+        {
+            if (entry.Job == job)
+            {
+                expected.Add(entry.Recipe.SkillId);
+            }
         }
         var actual = new SortedSet<int>();
         for (int id = -5; id <= 3000; id++)
@@ -437,7 +453,7 @@ public sealed class JobCombatSessionTests
             }
         }
 
-        Assert.Equal(5, expected.Count);
+        Assert.Equal(5 + 9, expected.Count);
         Assert.Equal(expected, actual);
     }
 

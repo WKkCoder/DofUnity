@@ -2423,6 +2423,7 @@ namespace Dnf.Play
             if (_buffs.Apply(slot.SkillId, slot.Buff.Stat, slot.BuffAmount, slot.BuffDurationMs) != null)
             {
                 BuffsApplied++;
+                RecordBuffDetail(slot);      // 属性项与白名单记在增益上(神枪手线 M4,RoomCombat.Gunner.cs)
             }
         }
 

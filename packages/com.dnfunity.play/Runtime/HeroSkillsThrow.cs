@@ -22,16 +22,19 @@ namespace Dnf.Play
 
         /// <summary>
         /// 这一次施放的阶段机(<see cref="ThrowRun"/>):两个阶段的时长取 [static data] 的两个下标(阶段 0 下标为负时传 0 走 70ms 兜底),不是投掷类技能返回 null。
-        /// 施法速度固定取基准(本仓库没有这个属性)。
+        /// 取施法时间的配方(<see cref="ThrowRecipe.ChargeFromCastTime"/>,神枪手 A1)阶段 0 的时长是 <c>[casting time]</c> 按技能等级取的毫秒数(不为负),
+        /// 再随 <paramref name="castSpeedPermille"/>(千分比,1000 = 基准)折算;折算后是 0 照旧走 70ms 兜底。
+        /// 房间会话里施法速度固定取基准(本仓库没有这个属性),参数留给测试与将来的属性。
         /// </summary>
-        public ThrowRun NewThrowRun()
+        public ThrowRun NewThrowRun(int castSpeedPermille = ThrowRun.DefaultCastSpeed)
         {
             if (Throw == null || Def == null)
             {
                 return null;
             }
-            int chargeRaw = Throw.ChargeStaticIndex >= 0 ? Def.GetStatic(Throw.ChargeStaticIndex, false) : 0;
-            return new ThrowRun(chargeRaw, Def.GetStatic(Throw.ShootStaticIndex, false), ThrowArmor);
+            int chargeRaw = Throw.ChargeFromCastTime ? Math.Max(0, Def.Interpolate(Def.CastingTime, Level))
+                : Throw.ChargeStaticIndex >= 0 ? Def.GetStatic(Throw.ChargeStaticIndex, false) : 0;
+            return new ThrowRun(chargeRaw, Def.GetStatic(Throw.ShootStaticIndex, false), ThrowArmor, castSpeedPermille);
         }
     }
 
@@ -74,6 +77,12 @@ namespace Dnf.Play
             string charge = chr.MotionPath(recipe.ChargePoseTag);
             string shoot = chr.MotionPath(recipe.ShootPoseTag);
             slot.ThrowPoses = charge != null && shoot != null ? new[] { charge, shoot } : null;
+            if (recipe.Holding != null)
+            {
+                // 弹药制增益装载持有物时要读被动技能的等级与数据(被动没学会等级为 0);房间会话在阶段 1 进来时用
+                slot.PassiveSkillLevelOf = levelOf;
+                slot.PassiveResolveSkill = resolve;
+            }
         }
     }
 }

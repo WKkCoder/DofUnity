@@ -661,10 +661,17 @@ public sealed class CrossJobSkillTests
         Assert.True(HeroSkills.IsImplemented(0, SkillIds.HardAttack));
         Assert.True(HeroSkills.IsImplemented(SkillIds.UpperSlash));
         Assert.True(HeroSkills.IsImplemented(0, SkillIds.UpperSlash));
+        // 作用域隔离:非首职业上,一个只有首职业手写的编号"已实现"当且仅当这个职业自己登记过它(没登记就不算);首职业的手写技与多段配方不会漏过来
+        bool ScopedRegistered(int job, int skillId) =>
+            SkillRecipes.Default.AllJobBuffs.Any(e => e.Job == job && e.Recipe.SkillId == skillId)
+            || SkillRecipes.Default.AllJobGuards.Any(e => e.Job == job && e.Recipe.SkillId == skillId)
+            || SkillRecipes.Default.AllJobThrows.Any(e => e.Job == job && e.Recipe.SkillId == skillId);
         for (int job = 1; job <= 10; job++)
         {
-            Assert.False(HeroSkills.IsImplemented(job, SkillIds.HardAttack));
-            Assert.False(HeroSkills.IsImplemented(job, SkillIds.UpperSlash));
+            Assert.Equal(ScopedRegistered(job, SkillIds.HardAttack), HeroSkills.IsImplemented(job, SkillIds.HardAttack));
+            Assert.Equal(ScopedRegistered(job, SkillIds.UpperSlash), HeroSkills.IsImplemented(job, SkillIds.UpperSlash));
+            Assert.Null(SkillRecipes.Default.Find(job, SkillIds.HardAttack));       // 首职业的多段配方表只对首职业
+            Assert.Null(SkillRecipes.Default.Find(job, SkillIds.UpperSlash));
         }
 
         // 首职业专属配方/旧专属增益/旧防御姿态/旧投掷不泄漏给没有登记该号的其它职业(例如职业 2、职业 3)
@@ -682,10 +689,15 @@ public sealed class CrossJobSkillTests
 
         foreach (int otherJob in new[] { 2, 3, 5, 6, 8, 10 })
         {
-            Assert.False(HeroSkills.IsImplemented(otherJob, job0Recipe.SkillId));
-            Assert.False(HeroSkills.IsImplemented(otherJob, job0ClassBuff.SkillId));
-            Assert.False(HeroSkills.IsImplemented(otherJob, job0Guard.SkillId));
-            Assert.False(HeroSkills.IsImplemented(otherJob, job0Throw.SkillId));
+            foreach (int id in new[] { job0Recipe.SkillId, job0ClassBuff.SkillId, job0Guard.SkillId, job0Throw.SkillId })
+            {
+                // 其它职业上这些编号"已实现"当且仅当那个职业自己登记过(神枪手线 M4 起枪手系两个职业有自己的登记);对象也绝不是首职业的那一份
+                Assert.Equal(ScopedRegistered(otherJob, id), HeroSkills.IsImplemented(otherJob, id));
+                Assert.NotSame(job0ClassBuff, SkillRecipes.Default.FindBuff(otherJob, id));
+                Assert.NotSame(job0Guard, SkillRecipes.Default.FindGuard(otherJob, id));
+                Assert.NotSame(job0Throw, SkillRecipes.Default.FindThrow(otherJob, id));
+                Assert.Null(SkillRecipes.Default.Find(otherJob, id));
+            }
         }
     }
 
@@ -780,8 +792,11 @@ public sealed class CrossJobSkillTests
 
         CharacterDef chrJob2 = new CharacterDef(2, baseChr.Path, baseChr.Tags.Lines);
         SkillRecipes emptyRecipes = new SkillRecipes(Array.Empty<SkillRecipe>());
-        HeroSkills job2Unscoped = HeroSkills.Create(data, chrJob2, job: 2, MakeCmdBook(quickHardAttack: true), emptyRecipes);
-        Assert.Equal(2, job2Unscoped.Job);
+        // "没有登记过任何条目的职业":过去用职业 2;枪手系两个职业现在有自己的职业专属登记(神枪手线 M4),而判"已实现"的静态入口读的是默认表,
+        // 它们不能再当空白对照,所以这一段改用没有任何登记的职业 3(枪手系职业的登记与作用域隔离另有专门的测试)
+        const int blankJob = 3;
+        HeroSkills job2Unscoped = HeroSkills.Create(data, new CharacterDef(blankJob, baseChr.Path, baseChr.Tags.Lines), job: blankJob, MakeCmdBook(quickHardAttack: true), emptyRecipes);
+        Assert.Equal(blankJob, job2Unscoped.Job);
         HeroSkillSlot haJob2 = job2Unscoped.SlotOf(SkillKeys.A);
         Assert.NotNull(haJob2);
         Assert.Null(haJob2.Strike);
@@ -795,7 +810,7 @@ public sealed class CrossJobSkillTests
         // 职业 2 对无配方的 HardAttack / UpperSlash: Cast 返回 NotImplemented, 指令也不触发(且 QuickStand 不进指令释放)
         TownHero hero = NewHero(assets);
         Assert.Equal(SkillCastResult.NotImplemented, job2Unscoped.Cast(haJob2, hero));
-        var upperOnlyJob2 = LoadJobSkills(data, job: 2, SkillIds.UpperSlash, level: 1, emptyRecipes, quickSlot: true);
+        var upperOnlyJob2 = LoadJobSkills(data, job: blankJob, SkillIds.UpperSlash, level: 1, emptyRecipes, quickSlot: true);
         Assert.Equal(SkillCastResult.NotImplemented, upperOnlyJob2.Cast(upperOnlyJob2.SlotOf(SkillKeys.A), hero));
 
         var cmdInput = new CommandInput();
@@ -1003,13 +1018,15 @@ public sealed class CrossJobSkillTests
         Assert.Equal(1, def.GuardCount);
         Assert.Equal(1, def.ThrowCount);
 
-        // 阶段 2a 新增跨职业表计数
-        Assert.Equal(8, def.JobBuffCount);
+        // 阶段 2a 新增跨职业表计数(没有匿名号的是阶段 2a 的老条目,各 8 / 1 / 2 条不变;神枪手线 M4 另加枪手系两个职业各 5 条增益、4 条弹药制投掷,都带匿名号)
+        Assert.Equal(8 + 2 * 5, def.JobBuffCount);
         Assert.Equal(1, def.JobGuardCount);
-        Assert.Equal(2, def.JobThrowCount);
-        Assert.Equal(8, def.AllJobBuffs.Count);
+        Assert.Equal(2 + 2 * 4, def.JobThrowCount);
+        Assert.Equal(8 + 2 * 5, def.AllJobBuffs.Count);
         Assert.Single(def.AllJobGuards);
-        Assert.Equal(2, def.AllJobThrows.Count);
+        Assert.Equal(2 + 2 * 4, def.AllJobThrows.Count);
+        Assert.Equal(8, def.AllJobBuffs.Count(e => e.Recipe.Label.Length == 0));
+        Assert.Equal(2, def.AllJobThrows.Count(e => e.Recipe.Label.Length == 0));
 
         // 逐条核对静态读码定案的引擎常量(不含真实技能名、职业名、路径或 PVF 数据值)
         BuffRecipe b0_38 = def.FindClassBuff(0, 38);
