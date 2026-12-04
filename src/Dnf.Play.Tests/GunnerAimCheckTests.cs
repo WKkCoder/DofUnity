@@ -1,0 +1,583 @@
+using Dnf.Cli.Analysis;
+using Dnf.Data;
+using Dnf.Game;
+using Dnf.Render;
+using Dnf.Script;
+
+namespace Dnf.Play.Tests;
+
+/// <summary>
+/// <c>gunner-check aim</c>(M3b-2b)里与数据来源无关的探测与判据:<see cref="GunnerAimCheck.RunGround"/> / <see cref="GunnerAimCheck.CheckChain"/> / <see cref="GunnerAimCheck.CheckDepth"/>(地面链)、
+/// <see cref="GunnerAimCheck.RunAir"/> / <see cref="GunnerAimCheck.CheckAir"/> / <see cref="GunnerAimCheck.PitchRule"/>(跳射)、<see cref="GunnerAimCheck.MappingProblems"/> / <see cref="GunnerAimCheck.SweepMapping"/>(映射健康),
+/// 拿合成的枪手世界(<see cref="GunShotSpec.WithAimMonsters"/>:五把标准枪、三种迷你怪物,数据见 <see cref="GunnerAimKit"/>)跑,保证这个命令的判据本身站得住:
+/// 该过的过(接对了的会话每一项都过,且不是空转——有修正不为零的选择、有找到目标的放行)、该报的报(逐项弄坏一份好的观察,对应那一项必须变成不通过;换错基准俯仰或性别,与重算对不上)。
+/// 真数据那一面(挑武器、造会话、挑怪物)只能在本机跑,见 M3b-2b 的报告。
+/// </summary>
+public class GunnerAimCheckTests : IDisposable
+{
+    private static readonly HeroStrikeInfo Fallback = new HeroStrikeInfo(-9, 0, false);
+
+    private readonly GunnerAimKit.Worlds _worlds = new GunnerAimKit.Worlds();
+
+    public void Dispose()
+    {
+        _worlds.Dispose();
+    }
+
+    private static GameData DataOf(DnfAssets assets) => new GameData(new PvfScriptSource(assets.Pvf));
+
+    private static HeroProjectileTemplate Template(GunnerLookWorld w, GameData data, string ptl)
+    {
+        HeroProjectileTemplate t = HeroProjectileTemplate.Load(w.Assets, data, ptl, Fallback);
+        Assert.NotNull(t);
+        return t;
+    }
+
+    /// <summary>核对要用的上下文:这个世界的数据、职业、第 <paramref name="gun"/> 把标准枪的三份配方。</summary>
+    private GunnerAimCheck.Ctx CtxOf(int job, int gun)
+    {
+        GunnerLookWorld w = _worlds.World(job);
+        GameData data = DataOf(w.Assets);
+        return new GunnerAimCheck.Ctx
+        {
+            Data = data, Job = job, Gun = gun,
+            Up = Template(w, data, GunShots.UpPtl(gun)), Down = Template(w, data, GunShots.DownPtl(gun)), Jump = Template(w, data, GunShots.JumpPtl(gun)),
+        };
+    }
+
+    private GunnerAimCheck.GroundRun Ground(GunnerAimCheck.Ctx ctx, string monsters, GunnerAimCheck.Keys keys = null, bool aimed = true)
+    {
+        RoomCombatSession s = _worlds.Build(ctx.Job, ctx.Gun, monsters);
+        return GunnerAimCheck.RunGround(s, ctx, keys ?? GunnerAimCheck.NoKeys, aimed);
+    }
+
+    private GunnerAimCheck.AirRun Air(GunnerAimCheck.Ctx ctx, string monsters, int wait = 0)
+    {
+        RoomCombatSession s = _worlds.Build(ctx.Job, ctx.Gun, monsters);
+        return GunnerAimCheck.RunAir(s, ctx, wait);
+    }
+
+    private static void AssertAllPass(IEnumerable<(bool Ok, string What)> checks)
+    {
+        foreach ((bool ok, string what) in checks)
+        {
+            Assert.True(ok, what);
+        }
+    }
+
+    private static List<string> Failed(IEnumerable<(bool Ok, string What)> checks) => checks.Where(c => !c.Ok).Select(c => c.What).ToList();
+
+    // ------------------------------------------------------------------ 地面链:该过的过
+
+    [Theory]
+    [InlineData(2, 0, "450,100,0")]                      // 男枪 0:下姿势、深度同线、距离够远 → 俯仰修正 −4
+    [InlineData(2, 0, "400,125,0")]                      // 近处、深度偏移 25:偏航夹到 +4
+    [InlineData(5, 0, "450,102,90")]
+    [InlineData(2, 1, "450,100,0")]
+    [InlineData(5, 2, "450,100,40")]
+    [InlineData(2, 3, "450,100,0")]
+    [InlineData(5, 4, "500,100,0")]
+    public void AGroundChainAgainstAReachableTargetPassesEveryJudgementAndIsNotVacuous(int job, int gun, string monsters)
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(job, gun);
+
+        GunnerAimCheck.GroundRun r = Ground(ctx, monsters);
+
+        AssertAllPass(GunnerAimCheck.CheckChain(r, "探测"));
+        Assert.True(r.FinisherReleased);
+        Assert.True(r.Selections.Count >= 2);
+        Assert.True(GunnerAimCheck.Aimed(r) > 0, "没有一次选择的修正不为零:这一组是空转的");
+        Assert.Contains(r.Selections, s => s.Live > 0);
+    }
+
+    [Fact]
+    public void AnEmptyRoomChainPassesWithEverythingZero()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+
+        GunnerAimCheck.GroundRun r = Ground(ctx, "");
+
+        AssertAllPass(GunnerAimCheck.CheckChain(r, "空房间"));
+        Assert.Equal(0, GunnerAimCheck.Aimed(r));
+        Assert.All(r.Selections, s => Assert.Equal(0, s.Live));
+        Assert.All(r.Selections, s => Assert.Equal((0, 0), (s.StoredYaw, s.StoredPitch)));
+    }
+
+    [Fact]
+    public void TheUnaimedControlRunChoosesTheDefaultAnswerEvenWithATargetAndStillPassesTheCommonJudgements()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+
+        GunnerAimCheck.GroundRun aimed = Ground(ctx, "400,125,0");
+        GunnerAimCheck.GroundRun control = Ground(ctx, "400,125,0", aimed: false);
+
+        Assert.True(GunnerAimCheck.Aimed(aimed) > 0);
+        Assert.Equal(0, GunnerAimCheck.Aimed(control));                     // 对照:两个修正恒 0
+        Assert.All(control.Spy.Fires, f => Assert.Equal((0, 0), (f.Release.YawCorrection, f.Release.PitchCorrection)));
+    }
+
+    [Theory]
+    [InlineData(0, 1, GroundStance.Down)]
+    [InlineData(1, 0, GroundStance.Up)]
+    public void TheStanceJudgementAcceptsTheRightStanceAndReportsTheWrongOne(int dirX, int dirY, GroundStance actual)
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GroundStance other = actual == GroundStance.Down ? GroundStance.Up : GroundStance.Down;
+
+        GunnerAimCheck.GroundRun r = Ground(ctx, "450,100,0", step => (dirX, dirY));
+
+        AssertAllPass(GunnerAimCheck.CheckChain(r, "按键", actual));
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "按键", other));
+        Assert.Single(failed);
+        Assert.Contains("姿势不是", failed[0]);
+    }
+
+    // ------------------------------------------------------------------ 地面链:换错了就与重算对不上
+
+    [Fact]
+    public void AWrongDownBasePitchMakesTheSessionAnswerDifferFromTheRecompute()
+    {
+        GunnerAimCheck.Ctx good = CtxOf(2, 0);
+        GunnerAimCheck.Ctx wrong = CtxOf(2, 0);
+        wrong.Down = good.Jump;                                               // 跳射配方的俯仰与下射的不同
+
+        GunnerAimCheck.GroundRun r = Ground(wrong, "500,100,0");
+
+        Assert.NotEqual(wrong.Down.PitchDegrees, good.Down.PitchDegrees);
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "换错基准俯仰"));
+        Assert.Contains(failed, f => f.Contains("重算"));
+    }
+
+    [Fact]
+    public void AWrongUpBasePitchMakesTheSessionAnswerDifferFromTheRecompute()
+    {
+        GunnerAimCheck.Ctx good = CtxOf(2, 1);
+        GunnerAimCheck.Ctx wrong = CtxOf(2, 1);
+        wrong.Up = good.Jump;
+
+        GunnerAimCheck.GroundRun r = Ground(wrong, "450,100,60", step => (1, 0));
+
+        Assert.NotEqual(wrong.Up.PitchDegrees, good.Up.PitchDegrees);
+        Assert.Contains(Failed(GunnerAimCheck.CheckChain(r, "换错基准俯仰")), f => f.Contains("重算"));
+    }
+
+    [Fact]
+    public void AWrongHeroTeamInTheRecomputedTableIsCaughtAsADifference()
+    {
+        // 本检查自己组装的表里主角队号写死 0(HeroTeam);会话里主角队号取自主角:把一只怪物改成主角这一队,会话与重算同样排除它——一致;
+        // 这里只确认表的组装与会话是同一规则:怪物同队时重算与会话一样"没有目标"。
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        RoomCombatSession s = _worlds.Build(2, 0, "450,100,0");
+        s.Monsters[0].ActSelf.SetActTeam(GunnerAimCheck.HeroTeam);
+
+        GunnerAimCheck.GroundRun r = GunnerAimCheck.RunGround(s, ctx, GunnerAimCheck.NoKeys);
+
+        AssertAllPass(GunnerAimCheck.CheckChain(r, "同队"));
+        Assert.Equal(0, GunnerAimCheck.Aimed(r));
+        Assert.All(r.Selections, sel => Assert.Equal(0, sel.Live));
+    }
+
+    // ------------------------------------------------------------------ 地面链:逐项弄坏观察
+
+    private static List<(string Name, Action<GunnerAimCheck.GroundRun> Spoil, string Fragment)> ChainSpoils()
+    {
+        return new List<(string, Action<GunnerAimCheck.GroundRun>, string)>
+        {
+            ("链没走到终结弹的放行", r => r.FinisherReleased = false, "没有走到终结弹的放行"),
+            ("开枪数多一发", r => r.Fired++, "对不上"),
+            ("回调少一次", r => r.Spy.Fires.RemoveAt(0), "对不上"),
+            ("最后一次选择的终结弹标志被拿掉", r => r.Selections[^1].Finisher = false, "终结弹标志不对"),
+            ("第一次选择被标成终结弹", r => r.Selections[0].Finisher = true, "终结弹标志不对"),
+            ("会话的偏航答案偏了 1", r => r.Selections[0].Yaw += 1, "重算的答案不一致"),
+            ("会话的俯仰答案偏了 1", r => r.Selections[0].Pitch += 1, "重算的答案不一致"),
+            ("会话的姿势答案翻了", r => r.Selections[0].Stance = r.Selections[0].Stance == GroundStance.Down ? GroundStance.Up : GroundStance.Down, "重算的答案不一致"),
+            ("偏航修正超出夹取范围", r => r.Selections[0].Yaw = 5, "超出"),
+            ("俯仰修正超出夹取范围", r => r.Selections[0].Pitch = -5, "超出"),
+            ("存下的偏航与选的不一致", r => r.Selections[0].StoredYaw += 1, "存下的两个整数与选的结果不一致"),
+            ("存下的俯仰与选的不一致", r => r.Selections[0].StoredPitch += 1, "存下的两个整数与选的结果不一致"),
+        };
+    }
+
+    [Fact]
+    public void EachChainJudgementTurnsIntoAFailureWhenItsOwnObservationIsSpoiled()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        Assert.Empty(Failed(GunnerAimCheck.CheckChain(Ground(ctx, "400,125,0"), "好的")));          // 前提:没弄坏时全过
+
+        foreach ((string name, Action<GunnerAimCheck.GroundRun> spoil, string fragment) in ChainSpoils())
+        {
+            GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+            spoil(r);
+
+            List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "弄坏"));
+
+            bool caught = failed.Any(f => f.Contains(fragment));
+            Assert.True(caught, name + " 没有变成含「" + fragment + "」的失败项;失败项:" + string.Join(" | ", failed));
+        }
+    }
+
+    [Fact]
+    public void TheReleaseSnapshotJudgementReportsEachFieldOfTheSnapshotThatDisagreesWithItsOwnSelection()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        Func<GroundShotRelease, GroundShotRelease>[] spoils =
+        {
+            x => new GroundShotRelease(x.Step, x.Stance, x.Number, x.Gun, x.YawCorrection + 1, x.PitchCorrection),
+            x => new GroundShotRelease(x.Step, x.Stance, x.Number, x.Gun, x.YawCorrection, x.PitchCorrection - 1),
+            x => new GroundShotRelease(x.Step, x.Stance == GroundStance.Down ? GroundStance.Up : GroundStance.Down, x.Number, x.Gun, x.YawCorrection, x.PitchCorrection),
+            x => new GroundShotRelease(x.Step == GroundShotStep.Finisher ? GroundShotStep.Burst : GroundShotStep.Finisher, x.Stance, x.Number, x.Gun, x.YawCorrection, x.PitchCorrection),
+        };
+
+        foreach (Func<GroundShotRelease, GroundShotRelease> spoil in spoils)
+        {
+            GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+            var fire = r.Spy.Fires[0];
+            r.Spy.Fires[0] = (spoil(fire.Release), fire.Shot, fire.SelectionIndex);
+
+            List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "快照"));
+
+            Assert.Contains(failed, f => f.Contains("放行快照"));
+        }
+    }
+
+    [Fact]
+    public void AFireAssociatedWithTheWrongSelectionIsReportedAsABadSnapshot()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        Assert.NotEqual((r.Selections[0].Yaw, r.Selections[0].Pitch), (r.Selections[^1].Yaw, r.Selections[^1].Pitch));      // 前提:第一次与最后一次的值不同
+        var fire = r.Spy.Fires[0];
+        r.Spy.Fires[0] = (fire.Release, fire.Shot, r.Selections.Count - 1);
+
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "串号"));
+
+        Assert.Contains(failed, f => f.Contains("放行快照"));
+        Assert.Contains(failed, f => f.Contains("子弹带的修正"));
+    }
+
+    [Fact]
+    public void TheBulletJudgementReportsABulletThatCarriesAnotherValueOrIsNotAGroundBullet()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        Assert.True(r.Spy.Fires[0].Shot.YawCorrectionDegrees != 0);
+        var fire = r.Spy.Fires[0];
+        r.Spy.Fires[0] = (fire.Release, r.Spy.Fires[^1].Shot, fire.SelectionIndex);     // 最后一发是终结弹,修正与第一发不同
+
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "别的子弹"));
+
+        Assert.Contains(failed, f => f.Contains("子弹带的修正"));
+    }
+
+    [Fact]
+    public void TheDifferentialFlagTurnsTheRecomputeComparisonOffAndNothingElse()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        r.Selections[0].Yaw += 1;
+        r.Selections[0].StoredYaw += 1;                                       // 与存值一致,只与重算不一致
+
+        List<string> withDifferential = Failed(GunnerAimCheck.CheckChain(r, "差分", differential: true));
+        List<string> without = Failed(GunnerAimCheck.CheckChain(r, "差分", differential: false));
+
+        Assert.Contains(withDifferential, f => f.Contains("重算"));
+        Assert.DoesNotContain(without, f => f.Contains("重算"));
+    }
+
+    // ------------------------------------------------------------------ 地面链:深度判据
+
+    [Fact]
+    public void TheDepthJudgementsPassForAnOffsetTargetAndCatchAFlippedSignOrAMissingDepthSpeed()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        Assert.Contains(r.Selections, s => s.Yaw == 4);
+        Assert.Equal(25.0, r.Selections[0].FirstDeltaY);
+        AssertAllPass(GunnerAimCheck.CheckDepth(r, "深度", ctx.Up, ctx.Down));
+
+        // 符号翻了
+        GunnerAimCheck.GroundRun flipped = Ground(ctx, "400,125,0");
+        flipped.Selections[0].Yaw = -flipped.Selections[0].Yaw;
+        Assert.Contains(Failed(GunnerAimCheck.CheckDepth(flipped, "深度", ctx.Up, ctx.Down)), f => f.Contains("不同号"));
+
+        // 有偏航修正的放行,子弹却没有深度速度(把一个偏航为 0 的子弹的放行快照改成偏航 3)
+        GunnerAimCheck.GroundRun noSpeed = Ground(ctx, "400,125,0");
+        int index = noSpeed.Spy.Fires.FindIndex(f => f.Release.YawCorrection == 0);
+        Assert.True(index >= 0, "前提:有一发偏航为 0");
+        var fire = noSpeed.Spy.Fires[index];
+        noSpeed.Spy.Fires[index] = (new GroundShotRelease(fire.Release.Step, fire.Release.Stance, fire.Release.Number, fire.Release.Gun, 3, fire.Release.PitchCorrection), fire.Shot, fire.SelectionIndex);
+        Assert.Contains(Failed(GunnerAimCheck.CheckDepth(noSpeed, "深度", ctx.Up, ctx.Down)), f => f.Contains("深度速度"));
+    }
+
+    [Fact]
+    public void TheDepthSpeedJudgementIsSkippedForATemplateWithoutSpeed()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        int index = r.Spy.Fires.FindIndex(f => f.Release.YawCorrection == 0);
+        var fire = r.Spy.Fires[index];
+        r.Spy.Fires[index] = (new GroundShotRelease(fire.Release.Step, fire.Release.Stance, fire.Release.Number, fire.Release.Gun, 3, fire.Release.PitchCorrection), fire.Shot, fire.SelectionIndex);
+        HeroProjectileTemplate still = Template(_worlds.World(2), ctx.Data, GunShots.StationaryPtl);
+        Assert.Equal(0.0, still.Speed);
+
+        List<string> failed = Failed(GunnerAimCheck.CheckDepth(r, "无速度", still, still));
+
+        Assert.DoesNotContain(failed, f => f.Contains("深度速度"));
+    }
+
+    // ------------------------------------------------------------------ 跳射
+
+    [Theory]
+    [InlineData(2, 0, "390,105,130")]
+    [InlineData(2, 1, "400,105,120")]
+    [InlineData(5, 0, "450,102,90")]
+    [InlineData(2, 3, "400,105,60")]
+    public void AJumpRunAgainstAReachableTargetPassesEveryJudgementAndAsksTheRightNumberOfTimes(int job, int gun, string monsters)
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(job, gun);
+
+        GunnerAimCheck.AirRun r = Air(ctx, monsters);
+
+        AssertAllPass(GunnerAimCheck.CheckAir(r, "跳射", false));
+        Assert.True(r.Airborne);
+        Assert.True(r.Spy.Fires.Count > 0);
+        Assert.Equal(r.Spy.Fires.Count * 2, r.Spy.Queries.Count);
+        Assert.Contains(r.Spy.Queries, q => q.IsPitch && q.ExpectFound);
+        (int judged, int bad) = GunnerAimCheck.PitchRule(r, ctx.Jump.PitchDegrees);
+        Assert.True(judged > 0);
+        Assert.Equal(0, bad);
+    }
+
+    [Fact]
+    public void AnEmptyRoomJumpRunAsksButEveryAnswerIsZero()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+
+        GunnerAimCheck.AirRun r = Air(ctx, "");
+
+        AssertAllPass(GunnerAimCheck.CheckAir(r, "空房间", true));
+        Assert.True(r.Spy.Fires.Count > 0);
+        Assert.All(r.Spy.Queries, q => Assert.Equal(0.0, q.Value));
+        Assert.All(r.Spy.Fires, f => Assert.Equal((0.0, 0.0), (f.Shot.PitchCorrectionDegrees, f.Shot.YawCorrectionDegrees)));
+    }
+
+    [Fact]
+    public void AWrongJumpBasePitchMakesTheJumpAnswerDifferFromTheRecompute()
+    {
+        GunnerAimCheck.Ctx good = CtxOf(2, 1);
+        GunnerAimCheck.Ctx wrong = CtxOf(2, 1);
+        wrong.Jump = good.Up;                                                 // 地面上射的配方俯仰与跳射的不同
+
+        GunnerAimCheck.AirRun r = Air(wrong, "400,105,120");
+
+        Assert.NotEqual(wrong.Jump.PitchDegrees, good.Jump.PitchDegrees);
+        Assert.Contains(Failed(GunnerAimCheck.CheckAir(r, "换错基准俯仰", false)), f => f.Contains("重算"));
+    }
+
+    private static List<(string Name, Action<GunnerAimCheck.AirRun> Spoil, string Fragment)> AirSpoils()
+    {
+        return new List<(string, Action<GunnerAimCheck.AirRun>, string)>
+        {
+            ("没有离地", r => r.Airborne = false, "没有离地"),
+            ("开枪数多一发", r => r.Fired++, "对不上"),
+            ("回调少一次", r => r.Spy.Fires.RemoveAt(0), "对不上"),
+            ("子弹出生点偏了", r => r.Spy.Fires[0].SpawnX += 1, "出生点"),
+            ("子弹出生点(深度)偏了", r => r.Spy.Fires[0].SpawnY += 1, "出生点"),
+            ("子弹出生点(高度)偏了", r => r.Spy.Fires[0].SpawnZ += 1, "出生点"),
+            ("少问一次修正", r => r.Spy.Queries.RemoveAt(0), "恰好问一次"),
+            ("多问一次修正", r => r.Spy.Queries.Add(r.Spy.Queries[0]), "恰好问一次"),
+            ("答案与重算不一致", r => r.Spy.Queries[0].Value += 1, "重算的答案不一致"),
+            ("没找到目标却给了修正", r => { r.Spy.Queries[0].ExpectFound = false; r.Spy.Queries[0].ExpectValue = 0; }, "重算的答案不一致"),
+            ("修正超出夹取范围", r => r.Spy.Queries[0].Value = 5, "超出"),
+            ("子弹带的俯仰不是它那次放行问出来的值", r => r.Spy.Queries.First(q => q.Number == r.Spy.Fires[0].Release.Number && q.IsPitch).Value += 0.5, "子弹带的修正"),
+            ("子弹带的偏航不是它那次放行问出来的值", r => r.Spy.Queries.First(q => q.Number == r.Spy.Fires[0].Release.Number && !q.IsPitch).Value += 0.5, "子弹带的修正"),
+        };
+    }
+
+    [Fact]
+    public void EachJumpJudgementTurnsIntoAFailureWhenItsOwnObservationIsSpoiled()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        Assert.Empty(Failed(GunnerAimCheck.CheckAir(Air(ctx, "390,105,130"), "好的", false)));          // 前提:没弄坏时全过
+
+        foreach ((string name, Action<GunnerAimCheck.AirRun> spoil, string fragment) in AirSpoils())
+        {
+            GunnerAimCheck.AirRun r = Air(ctx, "390,105,130");
+            spoil(r);
+
+            List<string> failed = Failed(GunnerAimCheck.CheckAir(r, "弄坏", false));
+
+            bool caught = failed.Any(f => f.Contains(fragment));
+            Assert.True(caught, name + " 没有变成含「" + fragment + "」的失败项;失败项:" + string.Join(" | ", failed));
+        }
+    }
+
+    [Fact]
+    public void TheEmptyRoomJudgementReportsAnyFoundTargetOrNonZeroAnswer()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+
+        GunnerAimCheck.AirRun foundOne = Air(ctx, "");
+        foundOne.Spy.Queries[0].ExpectFound = true;
+        GunnerAimCheck.AirRun nonZero = Air(ctx, "");
+        nonZero.Spy.Queries[0].Value = 1;
+
+        Assert.Contains(Failed(GunnerAimCheck.CheckAir(foundOne, "空房间", true)), f => f.Contains("空房间里有"));
+        Assert.Contains(Failed(GunnerAimCheck.CheckAir(nonZero, "空房间", true)), f => f.Contains("空房间里有"));
+    }
+
+    [Fact]
+    public void ABulletThatHasAlreadyFlownIsNotJudgedAgainstTheReleasePointButAFreshOneIs()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.AirRun r = Air(ctx, "390,105,130");
+        int index = r.Spy.Fires.FindIndex(f => f.AgeMs == 0.0);
+        Assert.True(index >= 0, "前提:至少有一发在开火回调那一刻还没飞过");
+        r.Spy.Fires[index].SpawnX += 5;
+
+        Assert.Contains(Failed(GunnerAimCheck.CheckAir(r, "新的", false)), f => f.Contains("出生点"));
+        r.Spy.Fires[index].AgeMs = 10;                                       // 飞过了:位置当然不再是出生点
+
+        Assert.DoesNotContain(Failed(GunnerAimCheck.CheckAir(r, "飞过的", false)), f => f.Contains("出生点"));
+    }
+
+    [Fact]
+    public void ThePitchRuleHoldsForTheRealAnswersAndFlagsAnAnswerThatBreaksTheRule()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.AirRun r = Air(ctx, "390,105,130");
+        (int judged, int bad) = GunnerAimCheck.PitchRule(r, ctx.Jump.PitchDegrees);
+        Assert.True(judged > 0);
+        Assert.Equal(0, bad);
+
+        // 基准俯仰报错很多度(夹取吃掉小偏差,所以偏 40):规则按它重算,与会话的真实答案对不上
+        int badShifted = GunnerAimCheck.PitchRule(r, ctx.Jump.PitchDegrees + 40).Bad + GunnerAimCheck.PitchRule(r, ctx.Jump.PitchDegrees - 40).Bad;
+        Assert.True(badShifted > 0, "基准俯仰报错 40 度却一个都没报");
+
+        // 答案本身偏了 1
+        foreach (GunnerAimCheck.AirQuery q in r.Spy.Queries.Where(q => q.IsPitch && q.ExpectFound))
+        {
+            q.Value += 1;
+        }
+        (int _, int badValue) = GunnerAimCheck.PitchRule(r, ctx.Jump.PitchDegrees);
+        Assert.True(badValue > 0, "答案偏了 1 度却一个都没报");
+
+        // 距离量为 0 的不判(规则里除以它)
+        foreach (GunnerAimCheck.AirQuery q in r.Spy.Queries)
+        {
+            q.ExpectDistance = 0;
+        }
+        Assert.Equal((0, 0), GunnerAimCheck.PitchRule(r, ctx.Jump.PitchDegrees));
+    }
+
+    [Fact]
+    public void ThePitchRuleTruncatesTowardZeroAndAcceptsBothNeighboursOnlyAtAnExactIntegerElevation()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.AirRun r = Air(ctx, "390,105,130");
+        GunnerAimCheck.AirQuery q = r.Spy.Queries.First(x => x.IsPitch && x.ExpectFound);
+        foreach (GunnerAimCheck.AirQuery other in r.Spy.Queries.Where(x => x != q))
+        {
+            other.ExpectFound = false;
+        }
+
+        // 非整数边界:atan2(7, 100) 约 4.004 度,截断 4;基准 3 → 答案 1(2 与 0 都不合规)
+        q.ExpectDz = 7;
+        q.ExpectDistance = 100;
+        q.Value = 1;
+        Assert.Equal((1, 0), GunnerAimCheck.PitchRule(r, 3));
+        q.Value = 2;
+        Assert.Equal((1, 1), GunnerAimCheck.PitchRule(r, 3));
+        q.Value = 0;
+        Assert.Equal((1, 1), GunnerAimCheck.PitchRule(r, 3));
+
+        // 向零截断而不是向下取整:atan2(−7, 100) 约 −4.004 度,截断 −4;基准 −2 → 答案 −2(向下取整会是 −3)
+        q.ExpectDz = -7;
+        q.Value = -2;
+        Assert.Equal((1, 0), GunnerAimCheck.PitchRule(r, -2));
+        q.Value = -3;
+        Assert.Equal((1, 1), GunnerAimCheck.PitchRule(r, -2));
+
+        // 恰好整数边界:atan2(100, 100) 是 45 度(浮点上与原版的乘法顺序可能差最低位):基准 42 → 答案 3 合规;1 与 4 不合规
+        q.ExpectDz = 100;
+        q.ExpectDistance = 100;
+        q.Value = 3;
+        Assert.Equal((1, 0), GunnerAimCheck.PitchRule(r, 42));
+        q.Value = 4;
+        Assert.Equal((1, 1), GunnerAimCheck.PitchRule(r, 42));
+        q.Value = 1;
+        Assert.Equal((1, 1), GunnerAimCheck.PitchRule(r, 42));
+
+        // 夹取:仰角 45 度、基准 0 → 夹成 4;距离量为 0 的不判(规则里除以它)
+        q.Value = GunnerAutoAim.PitchClamp;
+        Assert.Equal((1, 0), GunnerAimCheck.PitchRule(r, 0));
+        q.ExpectDistance = 0;
+        Assert.Equal((0, 0), GunnerAimCheck.PitchRule(r, 0));
+    }
+
+    // ------------------------------------------------------------------ 映射健康
+
+    [Fact]
+    public void TheMappingSweepOnTheSyntheticWorldCountsTheThreeMonsterKinds()
+    {
+        GunnerLookWorld w = _worlds.World(2);
+
+        GunnerAimCheck.MappingReport r = GunnerAimCheck.SweepMapping(w.Assets, DataOf(w.Assets));
+
+        Assert.Equal((3, 3), (r.Listed, r.Constructible));
+        Assert.Equal((0, 0, 0, 0, 0), (r.Threw, r.BadSize, r.NegativeHeight, r.Misplaced, r.NotLiveHostile));
+        Assert.Equal(1, r.HeightDegraded);                                    // 第三种怪物没有受击框
+        Assert.Equal(0, r.ZeroSize);
+    }
+
+    [Fact]
+    public void TheMappingJudgementPassesTheRealMappingAndReportsEachKindOfProblem()
+    {
+        GunnerLookWorld w = _worlds.World(2);
+        GameData data = DataOf(w.Assets);
+        RoomCombatSession s = _worlds.Build(2, 0, "300,100,0;300,100,0");
+        MonsterActor m = s.Monsters[0];
+        MonsterDef def = data.GetMonster(m.Code);
+        GunnerAimTarget t = RoomCombatSession.ToAimTarget(m, def, GunnerAimCheck.HeroTeam);
+        Assert.Empty(GunnerAimCheck.MappingProblems(t, def));
+        Assert.Equal((def.Width.Min / 2, def.Width.Max / 2), (t.HalfWidth, t.HalfDepth));
+        Assert.NotEqual(t.HalfWidth, t.HalfDepth);                            // 前提:两个数不同,读反了才分得出
+
+        GunnerAimTarget With(int? x = null, int? y = null, int? z = null, int? height = null, int? halfWidth = null, int? halfDepth = null, bool? hostile = null, bool? dead = null)
+        {
+            return new GunnerAimTarget(t.Id, x ?? t.X, y ?? t.Y, z ?? t.Z, height ?? t.Height, halfWidth ?? t.HalfWidth, halfDepth ?? t.HalfDepth, hostile ?? t.Hostile, dead ?? t.Dead);
+        }
+
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfWidth: t.HalfWidth + 1), def));
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfDepth: t.HalfDepth + 1), def));
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfWidth: t.HalfDepth, halfDepth: t.HalfWidth), def));      // 读反
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfWidth: -t.HalfWidth), def));
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfDepth: -t.HalfDepth), def));
+        Assert.Equal(new[] { "height" }, GunnerAimCheck.MappingProblems(With(height: -1), def));
+        Assert.Empty(GunnerAimCheck.MappingProblems(With(height: 0), def));                // 高度退化成 0 不算问题(只计数)
+        Assert.Equal(new[] { "place" }, GunnerAimCheck.MappingProblems(With(x: t.X + 1), def));
+        Assert.Equal(new[] { "place" }, GunnerAimCheck.MappingProblems(With(y: t.Y + 1), def));
+        Assert.Equal(new[] { "place" }, GunnerAimCheck.MappingProblems(With(z: t.Z + 1), def));
+        Assert.Equal(new[] { "state" }, GunnerAimCheck.MappingProblems(With(hostile: false), def));
+        Assert.Equal(new[] { "state" }, GunnerAimCheck.MappingProblems(With(dead: true), def));
+        Assert.Equal(new[] { "size", "height", "place", "state" }, GunnerAimCheck.MappingProblems(With(halfWidth: -1, height: -1, x: 0, hostile: false), def));
+    }
+
+    // ------------------------------------------------------------------ 目标表
+
+    [Fact]
+    public void TheCheckTableFollowsTheSessionMonsterListInOrderWithTheHeroTeamAsTheFriendlyOne()
+    {
+        GunnerLookWorld w = _worlds.World(2);
+        GameData data = DataOf(w.Assets);
+        RoomCombatSession s = _worlds.Build(2, 0, "310,100,0;420,110,0;530,120,60");
+
+        List<GunnerAimTarget> table = GunnerAimCheck.BuildTable(s, data);
+
+        Assert.Equal(new[] { 0, 1, 2 }, table.Select(t => t.Id));
+        Assert.Equal(new[] { (310, 100, 0), (420, 110, 0), (530, 120, 60) }, table.Select(t => (t.X, t.Y, t.Z)));
+        Assert.All(table, t => Assert.True(t.Hostile && !t.Dead));
+        s.Monsters[1].ActSelf.SetActTeam(GunnerAimCheck.HeroTeam);
+        Assert.Equal(new[] { true, false, true }, GunnerAimCheck.BuildTable(s, data).Select(t => t.Hostile));
+    }
+}

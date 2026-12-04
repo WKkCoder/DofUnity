@@ -1025,6 +1025,7 @@ internal static class GunnerAimCheck
             int asked = 0;
             int found = 0;
             int judged = 0;
+            int atMuzzle = 0;
             RoomCombatSession? airEmpty = maker.Make(opts.Seed);
             if (airEmpty == null)
             {
@@ -1056,13 +1057,15 @@ internal static class GunnerAimCheck
                     Report(tally, CheckAir(r, where, false));
                     asked += r.Spy.Queries.Count;
                     found += r.Spy.Queries.Count(q => q.IsPitch && q.ExpectFound);
+                    atMuzzle += r.Spy.Fires.Count(f => f.AgeMs == 0.0);
                     (int j, int bad) = PitchRule(r, jump.PitchDegrees);
                     judged += j;
                     tally.Check(bad == 0, where + " 有 " + bad + " 次找到目标但俯仰修正不符合规则(补偿角 = 目标仰角截断取整减基准俯仰、夹在 ±" + GunnerAutoAim.PitchClamp + ")");
                 }
             }
             tally.Check(asked > 0, name + " 跳射在怪物前方的几组里一个修正也没问到(一发也没放行)");
-            Console.WriteLine("     跳射:问了 " + asked + " 次修正,其中找到目标的放行 " + found + " 次(按规则核对过俯仰的 " + judged + " 次)");
+            tally.Check(atMuzzle > 0, name + " 跳射没有一发子弹在开火回调时还没飞过(查询点与出生点的核对没有对象)");
+            Console.WriteLine("     跳射:问了 " + asked + " 次修正,其中找到目标的放行 " + found + " 次(按规则核对过俯仰的 " + judged + " 次;出生点核对过的子弹 " + atMuzzle + " 发)");
         }
         catch (Exception e)
         {
