@@ -372,6 +372,52 @@ public class GunnerAimWiringRegressionTests : IDisposable
         Assert.All(aim.Releases, r => Assert.Equal((9, -9, GroundStance.Up), (r.YawCorrection, r.PitchCorrection, r.Stance)));
     }
 
+    private sealed class CountingGroundAim : IGroundShotAim
+    {
+        public int Calls { get; private set; }
+
+        public List<GroundShotRelease> Releases { get; } = new List<GroundShotRelease>();
+
+        public GroundStanceChoice ChooseStance(TownHero hero, int dirX, int dirY, bool finisher)
+        {
+            Calls++;
+            return new GroundStanceChoice(GroundStance.Up, Calls, 10 * Calls);          // 第 n 次选择:偏航 n、俯仰 10n(每次都不同)
+        }
+
+        public void AfterFire(TownHero hero, GroundShotRelease release, HeroProjectile shot)
+        {
+            Releases.Add(release);
+        }
+    }
+
+    [Fact]
+    public void AReleaseCarriesItsOwnSelectionEvenWhenTheNextSelectionIsMadeInTheSameStep()
+    {
+        // 发间隔为 0 的方案(tB = tA):放行之后立刻可以接下一发,下一发的"选并存"与这一发的放行落在同一步里——
+        // 这时主角的存值已经是下一次选择的值了;开火必须读放行那一刻拍下的快照,不能读存值(放行快照存在的意义)
+        RoomCombatSession s = _worlds.Build(2, 0, "");
+        GroundShotPlanProvider original = s.Hero.GroundShotPlanSource;
+        s.Hero.GroundShotPlanSource = h =>
+        {
+            GroundShotPlan p = original(h);
+            return p == null ? null : new GroundShotPlan(p.BurstLength, p.DelayMs, 0, p.SwingPermille, p.ReloadPermille);
+        };
+        var aim = new CountingGroundAim();
+        s.GroundShotAim = aim;
+        var rig = new GunnerAimKit.GroundRig(s);                                               // 间谍包住它,照样转交
+
+        rig.Run(110);
+
+        Assert.Equal(4, aim.Calls);                                                            // 三发连发 + 终结弹,各选一次
+        Assert.Equal(4, rig.Fired.Count);
+        Assert.Equal(4, aim.Releases.Count);
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.Equal((i + 1, 10 * (i + 1)), (aim.Releases[i].YawCorrection, aim.Releases[i].PitchCorrection));                // 第 i 发读的是第 i 次选择的值
+            Assert.Equal(((double)(i + 1), 10.0 * (i + 1)), (rig.Fired[i].Shot.YawCorrectionDegrees, rig.Fired[i].Shot.PitchCorrectionDegrees));
+        }
+    }
+
     [Fact]
     public void ACustomAirAimDrivesTheJumpShotAndItsNumbersGoIntoTheBulletUnclamped()
     {
