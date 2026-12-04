@@ -74,37 +74,31 @@ internal static class GunnerGrowthCheck
         return part + "/" + total;
     }
 
+    /// <summary>
+    /// 造联网主角进度的函数(缺省是 <see cref="Make"/>,与宿主同一个入口)。核对函数接受它是为了让测试注入"退化了的"进度
+    /// (一次只坏一个字段),证明每一条判据都真起作用,而不是只在数据恰好健康时碰巧通过。
+    /// </summary>
+    internal delegate HeroProgress? ProgressFactory(GameData data, int job, int growtype, int awakening, int level);
+
     /// <summary>用档案(成长类型 <paramref name="growtype"/>、觉醒 <paramref name="awakening"/>、等级 <paramref name="level"/>)造联网主角进度,与宿主同一个入口。</summary>
-    private static HeroProgress? Make(GameData data, int job, int growtype, int awakening, int level)
+    internal static HeroProgress? Make(GameData data, int job, int growtype, int awakening, int level)
     {
         var profile = new OnlineHeroProfile(0, 9201, 9202, job, (byte)(growtype | (awakening << 4)), growtype, awakening, level, "growth", "growth", 0, null, default, null);
         return HeroProgress.CreateOnline(data, null, profile);
     }
 
-    /// <summary>两份联网主角进度的"技能侧"(与成长无关的那些字段)是不是逐项相同。</summary>
-    private static bool SameSkillSide(HeroProgress a, HeroProgress b)
+    /// <summary>两份联网主角进度的"技能侧"(与成长无关的那些字段,含主技能簿已学的技能与等级)是不是逐项相同。</summary>
+    internal static bool SameSkillSide(HeroProgress a, HeroProgress b)
     {
-        if (a.Job != b.Job || a.IsJobFallback != b.IsJobFallback || a.OnlineJob != b.OnlineJob || a.Growtype != b.Growtype || a.Awakening != b.Awakening
-            || a.Level != b.Level || a.Skills.Catalog.Count != b.Skills.Catalog.Count || a.Skills.LearnedCount != b.Skills.LearnedCount
-            || a.SkillPoints != b.SkillPoints || a.AwakeningPoints != b.AwakeningPoints)
-        {
-            return false;
-        }
-        using IEnumerator<KeyValuePair<int, int>> left = a.Skills.Learned.GetEnumerator();
-        using IEnumerator<KeyValuePair<int, int>> right = b.Skills.Learned.GetEnumerator();
-        while (left.MoveNext())
-        {
-            if (!right.MoveNext() || left.Current.Key != right.Current.Key || left.Current.Value != right.Current.Value)
-            {
-                return false;
-            }
-        }
-        return !right.MoveNext();
+        return a.Job == b.Job && a.IsJobFallback == b.IsJobFallback && a.OnlineJob == b.OnlineJob && a.Growtype == b.Growtype && a.Awakening == b.Awakening
+            && a.Level == b.Level && a.Skills.Catalog.Count == b.Skills.Catalog.Count && a.SkillPoints == b.SkillPoints && a.AwakeningPoints == b.AwakeningPoints
+            && a.Skills.Learned.SequenceEqual(b.Skills.Learned);
     }
 
-    /// <summary>枪手系职业 <paramref name="job"/> 的成长来源核对。</summary>
-    internal static Report Evaluate(GameData data, int job)
+    /// <summary>枪手系职业 <paramref name="job"/> 的成长来源核对;<paramref name="factory"/> 缺省就是 <see cref="Make"/>。</summary>
+    internal static Report Evaluate(GameData data, int job, ProgressFactory? factory = null)
     {
+        ProgressFactory make = factory ?? Make;
         var report = new Report();
         CharacterDef? swordman = data.GetCharacter(EquipRules.SwordmanJob);
         CharacterDef? chr = data.GetCharacter(job);
@@ -134,7 +128,7 @@ internal static class GunnerGrowthCheck
             bool fieldsKept = true;
             foreach (int level in Levels)
             {
-                HeroProgress? progress = Make(data, job, growtype, awakening, level);
+                HeroProgress? progress = make(data, job, growtype, awakening, level);
                 if (progress == null)
                 {
                     fieldsKept = false;
@@ -197,8 +191,8 @@ internal static class GunnerGrowthCheck
         {
             foreach (int level in Levels)
             {
-                HeroProgress? retreated = Make(masked, job, RetreatGrowtype, RetreatAwakening, level);
-                HeroProgress? normal = Make(data, job, RetreatGrowtype, RetreatAwakening, level);
+                HeroProgress? retreated = make(masked, job, RetreatGrowtype, RetreatAwakening, level);
+                HeroProgress? normal = make(data, job, RetreatGrowtype, RetreatAwakening, level);
                 if (retreated == null || normal == null)
                 {
                     reachable = false;
@@ -220,8 +214,9 @@ internal static class GunnerGrowthCheck
     }
 
     /// <summary>对照:鬼剑士仍取自己的成长(档案的成长类型与觉醒生效)、其余非枪手职业仍退回鬼剑士(成长类型与觉醒 0/0)曲线,成长都不是"取自职业自己的脚本"。</summary>
-    internal static Report EvaluateControl(GameData data)
+    internal static Report EvaluateControl(GameData data, ProgressFactory? factory = null)
     {
+        ProgressFactory make = factory ?? Make;
         var report = new Report();
         CharacterDef? swordman = data.GetCharacter(EquipRules.SwordmanJob);
         report.Check(swordman != null, "鬼剑士的角色脚本读不出,没有对照");
@@ -241,7 +236,7 @@ internal static class GunnerGrowthCheck
             jobs++;
             foreach (int level in ControlLevels)
             {
-                HeroProgress? progress = Make(data, job, RetreatGrowtype, RetreatAwakening, level);
+                HeroProgress? progress = make(data, job, RetreatGrowtype, RetreatAwakening, level);
                 if (progress == null)
                 {
                     ok = false;

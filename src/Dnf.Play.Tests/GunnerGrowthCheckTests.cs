@@ -11,7 +11,7 @@ namespace Dnf.Play.Tests;
 /// 逐行核对它该打印的个数与布尔、该记的失败项。数据与标量 S 的算法见 <see cref="GunnerGrowthWorld"/>;取样等级点 1、14、15、16、49、50、51、60(共 8 个),
 /// 组合(成长类型,觉醒)= (0,0)、(1,0)、(1,1)、(1,2)、(4,0)、(4,2)。期望的个数是按同一规则逐点手算的(面板物攻 = 物攻项整数值 = 倍数 × S,魔攻同理;缺省倍数 3 与 5)。
 /// </summary>
-public sealed class GunnerGrowthCheckTests
+public sealed partial class GunnerGrowthCheckTests
 {
     private const string Retreat = "退路(屏蔽自己职业的角色脚本):进度造得出且不取自自己职业 是,成长与鬼剑士曲线(改动前)相同 是,技能侧与取自己成长时逐项相同 是";
 
@@ -186,6 +186,8 @@ public sealed class GunnerGrowthCheckTests
         Assert.Null(hidden);
         Assert.True(masked.TryRead("character/other/test.chr", out byte[] shown));
         Assert.NotNull(shown);
+        Assert.False(masked.TryRead("CHARACTER\\Gunner/./Test.CHR", out byte[] spelled));      // 读的人换了写法(大小写、反斜杠、点段)也一样读不到
+        Assert.Null(spelled);
         Assert.True(inner.TryRead("character/gunner/test.chr", out _));        // 原来源没动
     }
 
