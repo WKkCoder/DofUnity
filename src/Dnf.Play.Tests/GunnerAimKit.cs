@@ -124,6 +124,7 @@ internal static class GunnerAimKit
         {
             S = session;
             Spy = new Spy(session);
+            _before = session.HeroShotsFired;             // 台子之前放进去的子弹(比如把子弹表塞满)不算开枪
         }
 
         public RoomCombatSession S { get; }
