@@ -505,6 +505,40 @@ public class MuzzleFlashSessionTests
     }
 
     [Fact]
+    public void AGroundFlashStaysAtOriginalSpeedEvenAfterAnAirReleaseRecordedAFasterRate()
+    {
+        // 变异补测:主角分别记着地面与空中两个"放行时的速率"。先在空中放一发(空中记下 1.75),落地再开地面链:地面火光仍然是原速 1.0,不会借空中那份
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        s.Hero.AttackAnimationRate = 1.75;
+        s.Hero.JumpPower *= 3.0;
+        var watch = new Watch(s);
+
+        watch.HoldAirUntilReleases(1);
+        Assert.Equal(1.75, s.Hero.AirShotReleaseRate);                  // 前提:空中那一发记下了较快的速率
+        Assert.Equal(1.0, s.Hero.GroundShotReleaseRate);                // 前提:地面还没放过,仍是原速
+
+        s.SkillsHeld = SkillKeys.None;                                  // 松开攻击键,一直等到落地并站稳
+        for (int guard = 0; guard < 1200 && s.Hero.IsAirborne; guard++)
+        {
+            s.Update(10, 0, 0, false, false);
+        }
+        Assert.False(s.Hero.IsAirborne);
+        for (int i = 0; i < 40; i++)
+        {
+            s.Update(10, 0, 0, false, false);
+        }
+        watch.Born.Clear();
+
+        watch.HoldGroundUntilReleases(1);
+        AnimatedEffect flash = Assert.Single(watch.Born).Effect;
+
+        Assert.Equal(1.0, flash.Rate);
+        Assert.Equal(1.75, s.Hero.AirShotReleaseRate);                  // 空中那份没被动过
+        Assert.Equal(1.0, s.Hero.GroundShotReleaseRate);
+    }
+
+    [Fact]
     public void TheFlashIsNotFollowingTheHeroItStaysWhereItWasCreated()
     {
         using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, 2);

@@ -1035,6 +1035,9 @@ internal sealed class GunnerShapedFixture : IDisposable
 
     public string SwappedAttackChrPath { get; private set; }
 
+    /// <summary>变异补测:第二段普攻动画只有两帧的小角色脚本(挥击 1 用 attack1,挥击 2 用上面"看护动作集合"夹具里那份两帧的动画);只有地面链的规格有。</summary>
+    public string TwoFrameSecondSwingChrPath { get; private set; }
+
     /// <summary>
     /// 带子弹数据的夹具。构造函数的参数表末尾是 params,没法再追加可选参数,所以经线程内的一次性待用参数把开关交给构造函数(造完立刻清掉,不影响别的线程与别的夹具)。
     /// </summary>
@@ -1382,9 +1385,11 @@ internal sealed class GunnerShapedFixture : IDisposable
             NoAttackChrPath = ChrDir + "g1bnoatk.chr";
             OneAttackChrPath = ChrDir + "g1bone.chr";
             SwappedAttackChrPath = ChrDir + "g1bswap.chr";
+            TwoFrameSecondSwingChrPath = ChrDir + "g1btwoframe.chr";
             scripts.Add((NoAttackChrPath, NewScript().Tag("[rest motion]").Str("animation/g1b_a.ani").Build()));
             scripts.Add((OneAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Build()));
             scripts.Add((SwappedAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack2.ani").Str("animation/attack1.ani").Build()));
+            scripts.Add((TwoFrameSecondSwingChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Str("animation/g1b_c.ani").Build()));
         }
 
         // 可破坏的木桶(与出口那个空壳物件不同,放在 breakableobject 目录下):打 1 下就碎。基础动画一帧带受击框(类型 14)

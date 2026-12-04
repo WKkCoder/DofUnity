@@ -1,3 +1,4 @@
+using System.Reflection;
 using Dnf.Data;
 using Dnf.Game;
 using Dnf.Render;
@@ -203,6 +204,23 @@ public class GunnerFixedSoundTests : IDisposable
     }
 
     [Fact]
+    public void ASecondSwingWithOnlyTwoFramesHasNoFrameTwoSoItPlaysNoSwingSoundOfItsOwn()
+    {
+        // 变异补测:挥击 2 的动画只有两帧(帧起点 0、100 毫秒;没有"第 2 帧"这个时刻)。挥击 1 用 attack1(200 毫秒),第 19 步结束进第一发,连发三发(30 步),第 49 步结束进挥击 2,
+        // 它播 100 毫秒、第 59 步结束进终结弹:只有抓枪声,没有第二次挥枪声(时间轴取"最后一帧起点"会把第 1 帧当成第 2 帧,在这一步多放一次)
+        var rig = new GroundRig(_w, GroundPlan(), _w.Fx.TwoFrameSecondSwingChrPath);
+
+        rig.Run(70);
+
+        Assert.Equal(new[]
+        {
+            (0, GunnerFixedSound.Swing), (0, GunnerFixedSound.Grab),
+            (59, GunnerFixedSound.Grab),
+        }, rig.Events.ToArray());
+        Assert.Equal(GroundShotStep.Finisher, rig.Hero.GroundShotStep);
+    }
+
+    [Fact]
     public void ASingleStepThatCrossesFrameTwoAndEndsTheSecondSwingPlaysTheSwingSoundOnceBeforeTheGrab()
     {
         // 前 50 步正常走(第 49 步结束进挥击 2),第 50 步一口气给 600 毫秒:动画越过第 2 帧(300)并播完(500),同一步进终结弹
@@ -277,6 +295,22 @@ public class GunnerFixedSoundTests : IDisposable
 
         Assert.Equal(TownHero.MaxPendingGunSounds, pending.Count);
         Assert.Equal(drained.Events.Skip(drained.Events.Count - TownHero.MaxPendingGunSounds).Select(e => e.Sound).ToArray(), pending.ToArray());
+    }
+
+    [Fact]
+    public void TheQueueHoldsAtMostThirtyTwoEventsWhenNobodyDrainsIt()
+    {
+        // 变异补测:上限是本项目自己定的数(不是原版数据),这里按字面钉死、不引用常量:没人取走时攒满就停在 32 条(一轮四条事件,够攒八整轮)
+        var left = new GroundRig(_w, GroundPlan());
+        for (int i = 0; i < 1500; i++)                                  // 十一轮不到:共 43 条事件,远多于上限
+        {
+            left.Step(10, drain: false);
+        }
+
+        var pending = new List<GunnerFixedSound>();
+        left.Hero.DrainGunSounds(pending);
+
+        Assert.Equal(32, pending.Count);
     }
 
     [Fact]
@@ -562,6 +596,30 @@ public class GunnerFixedSoundTests : IDisposable
             Assert.True(air.HeroShotsFired >= 1);
             Assert.Empty(a.Fixed);
         }
+    }
+
+    [Fact]
+    public void AnEventWhoseRoundHasNoGunRowAnymoreIsSilentAndDoesNotThrow()
+    {
+        // 变异补测:会话文件头写明"这一轮没有枪行 = 静音,不抛异常"。正常流程到不了这个分支(行在问方案时设好,事件只在方案非空的链里产生),
+        // 所以这里用反射把地面行清掉,模拟"这一轮没有枪行":第 79 步的挥枪与第 99 步的抓枪都找不到行,静音、不抛异常
+        RoomCombatSession s = Gunner(_w, _w.Fx.ShotGuns[0]);
+        var rig = new CueRig(s);
+        rig.Step(true, false, true);                                    // 第 0 步:行还在,挥枪与抓枪照常放
+        Assert.Equal(new[] { "GUN_DRAW1", "GUN_GRAB" }, rig.Fixed.Select(c => c.Key).ToArray());
+
+        FieldInfo groundRow = typeof(RoomCombatSession).GetField("_groundRow", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(groundRow);
+        Assert.NotNull(groundRow.GetValue(s));                          // 前提:清之前确实有行
+        groundRow.SetValue(s, null);
+
+        for (int i = 1; i < 110; i++)
+        {
+            rig.Step(false, false, true);
+        }
+
+        Assert.Equal(2, rig.Fixed.Count);                               // 还是第 0 步那两条
+        Assert.Equal(GroundShotStep.Finisher, s.Hero.GroundShotStep);   // 前提:链照常走过了第 99 步(进了终结弹)
     }
 
     [Fact]
