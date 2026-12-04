@@ -74,6 +74,27 @@ internal sealed class GunnerShapedFixture : IDisposable
     public const int MapMonsterY = 60;
 
     public const string BlobMobPath = "monster/blob/blob.mob";
+
+    /// <summary>
+    /// M3b-2b(只有 <see cref="GunShotSpec.WithAimMonsters"/> 的世界才有):第二种怪物的 monster.lst 编号与 .mob 路径。动画、受击框与迷你怪物一样,<c>[width]</c> 写成 71 与 33(两个奇数):
+    /// 自动瞄准的半宽 = 71 ÷ 2 = 35、半深 = 33 ÷ 2 = 16(整数除法向零),与迷你怪物缺省 [width] 40 与 20 得到的 20 与 10 分得开。
+    /// </summary>
+    public const int WideMonsterCode = 2;
+
+    public const string WideMobPath = "monster/blob/wide.mob";
+
+    public const int WideMobWidth = 71;
+
+    public const int WideMobDepth = 33;
+
+    /// <summary>
+    /// M3b-2b(同上,只有 <see cref="GunShotSpec.WithAimMonsters"/> 的世界才有):第三种怪物——站立动画没有任何框(没有受击框),[width] 缺省:
+    /// 头顶高度读不到受击框,自动瞄准的高度 h 退化成 0(不抛)。
+    /// </summary>
+    public const int BareMonsterCode = 3;
+
+    public const string BareMobPath = "monster/blob/bare.mob";
+
     public const string BlobAnimationDir = "monster/blob/animation_blob";
     public const string BlobImage = "sprite/monster/blob/blob.img";
 
@@ -576,6 +597,19 @@ internal sealed class GunnerShapedFixture : IDisposable
         }
         var globals = loop ? new (ushort, byte[])[] { (0, new byte[] { 1 }) } : new (ushort, byte[])[0];
         return TestData.BuildAni(new[] { "Monster/Blob/Blob.img" }, globals, specs);
+    }
+
+    /// <summary>M3b-2b:没有任何框的站立动画(两帧各 100 毫秒、循环):头顶高度读不到受击框。</summary>
+    private static byte[] BuildBareBlobAni()
+    {
+        var specs = new List<TestData.AniFrameSpec>();
+        for (int k = 0; k < 2; k++)
+        {
+            var f = new TestData.AniFrameSpec { ImageIndex = 0, FrameIndex = k, X = -10, Y = -20 };
+            f.Props.Add((12, TestData.LE32(100)));
+            specs.Add(f);
+        }
+        return TestData.BuildAni(new[] { "Monster/Blob/Blob.img" }, new (ushort, byte[])[] { (0, new byte[] { 1 }) }, specs);
     }
 
     /// <summary>迷你怪物的 IMG:十帧,每帧 6×8 不透明。</summary>
@@ -1463,6 +1497,32 @@ internal sealed class GunnerShapedFixture : IDisposable
             scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[etc motion]")
                 .Str(ground[0], ground[1], ground[2], ground[3], ground[4],
                     Etc(5, GunShots.ReadyAni), Etc(6, GunShots.RightAni), Etc(7, GunShots.LeftAni), Etc(8, GunShots.EndAni)).Build()));
+        }
+        // ---- M3b-2b 追加:第二种怪物(编号 WideMonsterCode):动画与迷你怪物共用,只多一个 [width](两个奇数);monster.lst 末尾追加一行,迷你怪物那一行不动
+        if (spec.AimMonsters)
+        {
+            int lstAt = scripts.FindIndex(t => t.Name == "monster/monster.lst");
+            scripts[lstAt] = (scripts[lstAt].Name, SpliceScripts(scripts[lstAt].Data,
+                NewScript().Int(WideMonsterCode).Str("blob/wide.mob").Int(BareMonsterCode).Str("blob/bare.mob").Build()));
+            scripts.Add((WideMobPath, NewScript()
+                .Tag("[waiting motion]").Str("Animation_Blob/Stay.ani")
+                .Tag("[move motion]").Str("Animation_Blob/Move.ani")
+                .Tag("[damage motion 1]").Str("Animation_Blob/Damage1.ani")
+                .Tag("[damage motion 2]").Str("Animation_Blob/Damage2.ani")
+                .Tag("[down motion]").Str("Animation_Blob/Down.ani")
+                .Tag("[attack motion]").Str("Animation_Blob/Attack1.ani")
+                .Tag("[attack info]").Str("AttackInfo/Attack1.atk").Str("")
+                .Tag("[width]").Int(WideMobWidth, WideMobDepth).Build()));
+            // 第三种怪物:站立动画没有框(头顶高度读不到受击框),别的与迷你怪物一样
+            scripts.Add((BareMobPath, NewScript()
+                .Tag("[waiting motion]").Str("Animation_Blob/StayBare.ani")
+                .Tag("[move motion]").Str("Animation_Blob/Move.ani")
+                .Tag("[damage motion 1]").Str("Animation_Blob/Damage1.ani")
+                .Tag("[damage motion 2]").Str("Animation_Blob/Damage2.ani")
+                .Tag("[down motion]").Str("Animation_Blob/Down.ani")
+                .Tag("[attack motion]").Str("Animation_Blob/Attack1.ani")
+                .Tag("[attack info]").Str("AttackInfo/Attack1.atk").Str("").Build()));
+            scripts.Add((BlobAnimationDir + "/staybare.ani", BuildBareBlobAni()));
         }
         if (spec.RatesFile)
         {

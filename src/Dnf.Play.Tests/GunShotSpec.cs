@@ -8,8 +8,9 @@ namespace Dnf.Play.Tests;
 internal sealed class GunShotSpec
 {
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
-        bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false)
+        bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false)
     {
+        AimMonsters = aimMonsters;
         EtcFile = etcFile;
         AirMotions = airMotions;
         RatesFile = ratesFile;
@@ -135,6 +136,15 @@ internal sealed class GunShotSpec
         }
         return new GunShotSpec(true, attackSpeedBase: baseValue, quickGun: true, groundChain: true);
     }
+
+    /// <summary>
+    /// M3b-2b:地面链的世界(<see cref="WithGroundChain"/>)再加第二种怪物(<see cref="GunnerShapedFixture.WideMonsterCode"/>):动画与迷你怪物相同、<c>[width]</c> 写成两个奇数,
+    /// 只为证明会话按怪物编号读 .mob 的 <c>[width]</c> 当自动瞄准的半宽与半深。别的规格不放它,夹具的数据与追加之前逐字节相同。
+    /// </summary>
+    public static GunShotSpec WithAimMonsters { get; } = new GunShotSpec(true, groundChain: true, aimMonsters: true);
+
+    /// <summary>M3b-2b:是否放第二种怪物(<c>[width]</c> 是两个奇数)。</summary>
+    public bool AimMonsters { get; }
 
     /// <summary>M3a(B):是否放地面 5 步链的数据(五个 <c>[etc motion]</c> 动作、编的连发长度、上/下射 .ptl、门控缺一条的枪)。</summary>
     public bool GroundChain { get; }
