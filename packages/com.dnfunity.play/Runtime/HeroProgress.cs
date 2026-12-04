@@ -204,8 +204,12 @@ namespace Dnf.Play
         /// <summary>本级一共要攒的经验(下一级的门槛减去本级的门槛;经验条的分母,推断);表走到头时不大于 0。</summary>
         public int LevelSpan => Table.Section(Level);
 
-        /// <summary>这个等级(与成长类型)的属性,不含装备(十分之一单位的整数,<see cref="CharacterGrowth.StatsAt"/>)。</summary>
-        public StatBlock BaseStats => Growth.StatsAt(Level, Growtype, Awakening);
+        /// <summary>
+        /// 这个等级(与成长类型)的属性,不含装备(十分之一单位的整数,<see cref="CharacterGrowth.StatsAt"/>)。
+        /// 取哪一块成长看 <see cref="GrowthGrowtype"/> 与 <see cref="GrowthAwakening"/>:联网枪手系取自己职业脚本的成长时(<see cref="GrowthFromJob"/>,神枪手线 M2)
+        /// 它们与 <see cref="Growtype"/>、<see cref="Awakening"/> 分开;其余情形(鬼剑士、其它职业、离线主角、枪手的退路)与后两者相同。
+        /// </summary>
+        public StatBlock BaseStats => Growth.StatsAt(Level, GrowthGrowtype, GrowthAwakening);
 
         /// <summary>
         /// 穿着的全部装备的基础属性逐项相加(<see cref="EquipmentSlots.TotalStats"/>):全部 51 项都在,装备栏变了就跟着变;
