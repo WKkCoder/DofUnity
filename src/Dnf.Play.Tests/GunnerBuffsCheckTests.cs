@@ -801,18 +801,33 @@ public sealed class GunnerBuffsCheckTests
     }
 
     [Theory]
-    [InlineData(JobCombatProfile.GunnerJob)]
-    [InlineData(JobCombatProfile.FemaleGunnerJob)]
-    public void ThePassiveColumnsTheCheckRequiresAreTheHighestOverTheAmmoBuffsWhateverTheRegistrationOrder(int job)
+    [InlineData(JobCombatProfile.GunnerJob, "S04")]
+    [InlineData(JobCombatProfile.GunnerJob, "S05")]
+    [InlineData(JobCombatProfile.GunnerJob, "S06")]
+    [InlineData(JobCombatProfile.GunnerJob, "S10")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S04")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S05")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S06")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S10")]
+    public void ThePassiveColumnTheCheckRequiresIsTheHighestOverTheAmmoBuffsWhicheverOneReferencesIt(int job, string highLabel)
     {
-        // 四条弹药制增益共用一条被动,各自引用被动的哪一列不同:要求的列数由其中最大的决定,与登记顺序无关(引用最大列的排在最前面时也一样)
-        List<JobThrowEntry> highestFirst = SkillRecipes.Default.AllJobThrows
-            .OrderByDescending(e => e.Job == job && e.Recipe.Holding != null ? e.Recipe.Holding.PassiveColumn : -1).ToList();
-        int[] columns = highestFirst.Where(e => e.Job == job && e.Recipe.Holding != null).Select(e => e.Recipe.Holding!.PassiveColumn).ToArray();
-        Assert.True(columns.Length == 4 && columns[0] > columns[^1]);                  // 前提:四条,且最大的确实排在最前、各条引用的列确实不同
-        GunnerBuffsCheck.JobReport report = Check(job, throws: highestFirst);
+        // 四条弹药制增益共用一条被动,各自引用被动的哪一列可以不同:要求的列数由其中最大的决定,与哪一条引用它、排第几无关
+        // (只让一条引用第 1 列、其余引用第 0 列,轮流换那一条;被动数据有两列)
+        List<JobThrowEntry> Throws(Func<string, int> columnOf) => SkillRecipes.Default.AllJobThrows
+            .Select(e => e.Job == job && e.Recipe.Holding != null ? new JobThrowEntry(job, WithPassiveColumn(e.Recipe, columnOf(e.Recipe.Label))) : e).ToList();
+        GunnerBuffsCheck.JobReport report = Check(job, throws: Throws(label => label == highLabel ? 1 : 0));
         Assert.Empty(report.Failures);
         Assert.Equal((1, 1), (report.PassivesGood, report.PassivesWanted));
+
+        // 对照:四条都只引用第 0 列时,被动数据多出来的那一列要报"登记可能漏了列"
+        Assert.Contains(Check(job, throws: Throws(label => 0)).Failures, f => f.Contains("数据的列数比登记引用的多"));
+    }
+
+    private static ThrowRecipe WithPassiveColumn(ThrowRecipe good, int column)
+    {
+        GunnerHoldingSpec h = good.Holding!;
+        var spec = new GunnerHoldingSpec(h.Label, h.ModeIndex, h.AmmoColumn, h.ColumnA, h.KindA, h.ColumnB, h.TargetB, h.TargetBNeedsTypeMatch, h.PassiveSkillId, column, h.List, h.Unwired);
+        return ThrowRecipe.ForHolding(good.SkillId, good.ShootStaticIndex, good.PoseSelector, spec);
     }
 
     [Theory]
