@@ -670,4 +670,201 @@ public class GunnerAimCheckTests : IDisposable
         s.Monsters[1].ActSelf.SetActTeam(GunnerAimCheck.HeroTeam);
         Assert.Equal(new[] { true, false, true }, GunnerAimCheck.BuildTable(s, data).Select(t => t.Hostile));
     }
+
+    // ------------------------------------------------------------------ 取整:核对自己的重算与会话同一个取整
+
+    /// <summary>几只悬在不同高度、深度与距离上的怪物(与 <see cref="GunnerAimQueryPointTests"/> 同一份:都在 x ≥ 430,摆的位置对查询点敏感)。</summary>
+    private const string FloorRoom = "430,100,50;450,106,80;470,94,20;500,100,60;520,112,40;560,100,90;480,75,45;540,135,70";
+
+    private const int MinSensitiveFloor = 3;
+
+    /// <summary>
+    /// 核对的重算(间谍)与会话用同一个取整(向下):主角站在小数位 .75 的位置上(四舍五入与向上取整都得 k + 1),
+    /// 只挑"纯函数在整数点 k 与 k + 1 上答案不同"的 k;重算若换了取整方式,就会与会话的答案对不上,<see cref="GunnerAimCheck.Selection.Matches"/> 变假。
+    /// 负坐标上也要有敏感位置(向下取整 ≠ 向零截断)。
+    /// </summary>
+    [Theory]
+    [InlineData(2, 0, 0)]
+    [InlineData(2, 0, 1)]
+    [InlineData(5, 2, 0)]
+    public void TheGroundRecomputeFloorsTheHeroPositionLikeTheSession(int job, int gun, int axis)
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(job, gun);
+        RoomCombatSession s = _worlds.Build(job, gun, FloorRoom);
+        s.SkillsHeld = SkillKeys.Attack;
+        s.Update(10, 0, 0, true, false);                          // 地面链起手:上/下射基准俯仰就绪
+        s.Update(10, 0, 0, false, false);
+        Assert.NotNull(s.GroundUpBasePitch);
+        Assert.NotNull(s.GroundDownBasePitch);
+        s.SkillsHeld = SkillKeys.None;
+        var spy = new GunnerAimCheck.GroundSpy(s, ctx);
+        TownHero hero = s.Hero;
+        List<GunnerAimTarget> table = GunnerAimCheck.BuildTable(s, ctx.Data);
+        (int lo, int hi) = axis == 0 ? (-120, 430) : (50, 160);
+
+        (GunnerAimPose, int, int) Ref(int x, int y)
+        {
+            GunnerAimPick p = GunnerAutoAim.Pick(table, x, y, 0, false, ctx.Female, 0, 0, false, ctx.Up.PitchDegrees, ctx.Down.PitchDegrees);
+            return (p.Pose, p.Yaw, p.Pitch);
+        }
+
+        var sensitive = new List<int>();
+        for (int k = lo; k < hi; k++)
+        {
+            if (axis == 0 ? !Ref(k, 100).Equals(Ref(k + 1, 100)) : !Ref(300, k).Equals(Ref(300, k + 1)))
+            {
+                sensitive.Add(k);
+            }
+        }
+        Assert.True(sensitive.Count >= MinSensitiveFloor, "取整方式敏感的位置只有 " + sensitive.Count + " 个");
+        if (axis == 0)
+        {
+            Assert.Contains(sensitive, k => k < 0);
+        }
+
+        foreach (int k in sensitive)
+        {
+            hero.Place(axis == 0 ? k + 0.75 : 300, axis == 0 ? 100 : k + 0.75, false, HeroMotion.Rest, 0);
+            spy.ChooseStance(hero, 0, 0, false);
+
+            GunnerAimCheck.Selection sel = spy.Selections[^1];
+            Assert.True(sel.Matches, "k = " + k + ":重算与会话的答案对不上");
+            (GunnerAimPose pose, int yaw, int pitch) = axis == 0 ? Ref(k, 100) : Ref(300, k);
+            Assert.Equal((pose == GunnerAimPose.Down ? GroundStance.Down : GroundStance.Up, yaw, pitch), (sel.ExpectStance, sel.ExpectYaw, sel.ExpectPitch));    // 重算本身就是向下取整的那个答案
+        }
+    }
+
+    /// <summary>主角在空中(Z 带小数):间谍对 Z 的取整与会话一致。地面链里 Z 恒为 0,只有这样直接问才看得出来。</summary>
+    [Fact]
+    public void TheGroundRecomputeFloorsTheAirborneHeroZLikeTheSession()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        RoomCombatSession s = _worlds.Build(2, 0, FloorRoom);
+        s.SkillsHeld = SkillKeys.Attack;
+        s.Update(10, 0, 0, true, false);                          // 地面链起手:上/下射基准俯仰就绪
+        s.Update(10, 0, 0, false, false);
+        TownHero hero = s.Hero;
+        hero.Place(300, 100, false, HeroMotion.Rest, 0);          // 把链中止
+        s.SkillsHeld = SkillKeys.None;
+        var spy = new GunnerAimCheck.GroundSpy(s, ctx);
+        s.Update(10, 0, 0, false, true);                          // 起跳
+
+        int airborne = 0;
+        int sensitive = 0;
+        for (int i = 0; i < 1500; i++)
+        {
+            s.Update(1, 0, 0, false, false);
+            double z = hero.Z;
+            if (z <= 0)
+            {
+                continue;
+            }
+            airborne++;
+            spy.ChooseStance(hero, 0, 0, false);
+            GunnerAimCheck.Selection sel = spy.Selections[^1];
+            Assert.True(sel.Matches, "Z = " + z + ":重算与会话的答案对不上");
+
+            List<GunnerAimTarget> table = GunnerAimCheck.BuildTable(s, ctx.Data);
+            int fz = (int)Math.Floor(z);
+            GunnerAimPick a = GunnerAutoAim.Pick(table, 300, 100, fz, false, ctx.Female, 0, 0, false, ctx.Up.PitchDegrees, ctx.Down.PitchDegrees);
+            GunnerAimPick b = GunnerAutoAim.Pick(table, 300, 100, fz + 1, false, ctx.Female, 0, 0, false, ctx.Up.PitchDegrees, ctx.Down.PitchDegrees);
+            if (z - fz >= 0.5 && (a.Pose, a.Yaw, a.Pitch) != (b.Pose, b.Yaw, b.Pitch))
+            {
+                sensitive++;
+            }
+        }
+
+        Assert.True(airborne >= 200, "主角在空中的步数只有 " + airborne);
+        Assert.True(sensitive >= 3, "四舍五入与向上取整会答错的步数只有 " + sensitive);
+    }
+
+    public enum FloorAxis
+    {
+        X,
+        Y,
+        Z,
+    }
+
+    /// <summary>
+    /// 跳射的重算(间谍)用同一个取整(向下):出生点的每个坐标各自放在小数位 .75 上,只挑"纯函数在整数点 k 与 k + 1 上答案不同"的 k;
+    /// 重算换了取整方式,<see cref="GunnerAimCheck.AirQuery.ExpectValue"/> 就与会话的答案对不上;Z 轴上俯仰规则的独立核对也要对得上。
+    /// </summary>
+    [Theory]
+    [InlineData(2, 0, FloorAxis.X)]
+    [InlineData(2, 0, FloorAxis.Y)]
+    [InlineData(2, 0, FloorAxis.Z)]
+    [InlineData(5, 2, FloorAxis.Z)]
+    public void TheAirRecomputeFloorsTheMuzzlePositionLikeTheSession(int job, int gun, FloorAxis axis)
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(job, gun);
+        RoomCombatSession s = _worlds.Build(job, gun, FloorRoom);
+        new GunnerAimKit.JumpRig(s).Run(GunnerAimKit.JumpRig.AttackStep + 1);        // 起跳、空中按下攻击键:跳射的方案落下,基准俯仰就绪
+        Assert.NotNull(s.JumpBasePitch);
+        var spy = new GunnerAimCheck.AirSpy(s, ctx);
+        TownHero hero = s.Hero;
+        List<GunnerAimTarget> table = GunnerAimCheck.BuildTable(s, ctx.Data);
+        int basePitch = ctx.Jump.PitchDegrees;
+        int[] fixedXs = { 300, 330, 360 };
+        int[] fixedYs = { 94, 100, 106 };
+        int[] fixedZs = { 30, 50, 70, 90, 110 };
+        (int lo, int hi) = axis switch
+        {
+            FloorAxis.X => (-120, 430),
+            FloorAxis.Y => (50, 160),
+            _ => (-60, 160),
+        };
+
+        (int, int) Ref(int x, int y, int z)
+        {
+            GunnerAimFound f = GunnerAutoAim.FindTarget(table, !hero.FacingLeft, x, y, z, basePitch, GunnerAutoAim.NoBest);
+            return (f.Pitch, f.Yaw);
+        }
+
+        var sensitive = new List<(int X, int Y, int Z)>();
+        foreach (int fx in axis == FloorAxis.X ? new[] { 0 } : fixedXs)
+        {
+            foreach (int fy in axis == FloorAxis.Y ? new[] { 0 } : fixedYs)
+            {
+                foreach (int fz in axis == FloorAxis.Z ? new[] { 0 } : fixedZs)
+                {
+                    for (int k = lo; k < hi; k++)
+                    {
+                        (int ax, int ay, int az) = axis switch { FloorAxis.X => (k, fy, fz), FloorAxis.Y => (fx, k, fz), _ => (fx, fy, k) };
+                        (int bx, int by, int bz) = axis switch { FloorAxis.X => (k + 1, fy, fz), FloorAxis.Y => (fx, k + 1, fz), _ => (fx, fy, k + 1) };
+                        if (!Ref(ax, ay, az).Equals(Ref(bx, by, bz)))
+                        {
+                            sensitive.Add((ax, ay, az));
+                        }
+                    }
+                }
+            }
+        }
+        Assert.True(sensitive.Count >= MinSensitiveFloor, "取整方式敏感的位置只有 " + sensitive.Count + " 个");
+        if (axis == FloorAxis.X || axis == FloorAxis.Z)
+        {
+            Assert.Contains(sensitive, p => (axis == FloorAxis.X ? p.X : p.Z) < 0);
+        }
+
+        foreach ((int x, int y, int z) in sensitive)
+        {
+            double mx = axis == FloorAxis.X ? x + 0.75 : x;
+            double my = axis == FloorAxis.Y ? y + 0.75 : y;
+            double mz = axis == FloorAxis.Z ? z + 0.75 : z;
+            var release = new AirShotRelease(1, 1, gun, mx, my, mz);
+            spy.PitchCorrectionDegrees(hero, release);
+            spy.YawCorrectionDegrees(hero, release);
+
+            GunnerAimCheck.AirQuery pitch = spy.Queries[^2];
+            GunnerAimCheck.AirQuery yaw = spy.Queries[^1];
+            (int wantPitch, int wantYaw) = Ref(x, y, z);
+            Assert.Equal((wantPitch, wantYaw), (pitch.ExpectValue, yaw.ExpectValue));                          // 重算本身就是向下取整的那个答案
+            Assert.Equal(((double)wantPitch, (double)wantYaw), (pitch.Value, yaw.Value));                      // 与会话的答案一致
+        }
+
+        // 俯仰规则的独立核对(高度差用的也是向下取整的出生点高度):不符 0 个
+        var run = new GunnerAimCheck.AirRun { Spy = spy, Airborne = true };
+        (int judged, int bad) = GunnerAimCheck.PitchRule(run, basePitch);
+        Assert.True(judged > 0);
+        Assert.Equal(0, bad);
+    }
 }
