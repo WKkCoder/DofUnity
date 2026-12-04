@@ -1004,4 +1004,155 @@ public class GunnerFeelCheckTests
 
         Assert.NotEqual(seenB, seenA);
     }
+
+    // ------------------------------------------------------------------ 变异补测(接力):核对函数里先前没有单独钉住的判据
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(5)]
+    [InlineData(360)]
+    public void TheCountingSourceStaysBelowItsBoundAndReachesEveryValueOfASmallBound(int bound)
+    {
+        // 随机源的取值范围是 [0, bound)(取模):上界多 1 时,小上界很快就会取到上界本身;大上界(360)靠次数多
+        var source = new GunnerFeel.ScatterSource(TestSeed);
+        var seen = new HashSet<int>();
+        for (int i = 0; i < 3000; i++)
+        {
+            int v = source.Next(bound);
+            Assert.InRange(v, 0, bound - 1);
+            seen.Add(v);
+        }
+
+        Assert.Equal(3000, source.Calls);
+        if (bound <= 5)
+        {
+            Assert.Equal(bound, seen.Count);                // 小上界里每个值都取得到(范围少 1 也会露馅)
+        }
+    }
+
+    [Fact]
+    public void TheFiredEqualsReleasesCheckStandsOnItsOwnWhenTheExpectationDoesNotPinTheReleaseCount()
+    {
+        // "开枪数 = 放行数 = 新子弹数"一条要单独站得住:期望的放行次数为 0 表示不核对次数(空中探测就是这样),这时放行数对不上开枪数只有这一条能报
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        GunnerFeel.FeelObs r = GoodGround(w, Musket, false, out GunnerFeel.FeelExpect e);
+        e.Releases = 0;
+        AssertAllPass(GunnerFeel.CheckProbe(r, e, true, "枪 2"));         // 前提:不核对次数时好的观察照样全过
+
+        r.Releases += 1;
+        List<string> failed = Failed(GunnerFeel.CheckProbe(r, e, true, "枪 2"));
+
+        Assert.Contains(failed, f => f.Contains("三个数该相等"));
+        Assert.DoesNotContain(failed, f => f.Contains("放行了"));         // 次数那一条没有参与
+    }
+
+    [Fact]
+    public void AnExpectedFlashPathThatCannotBeWorkedOutFailsEvenWhenNoFlashWasSeen()
+    {
+        // 算不出期望的火光路径(枪种不认识)时不能因为"一个火光也没有"就当没问题
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        GunnerFeel.FeelObs r = GoodGround(w, Musket, false, out GunnerFeel.FeelExpect e);
+        r.FlashEffects.Clear();
+        e.Gun = 99;
+
+        List<string> failed = Failed(GunnerFeel.CheckProbe(r, e, true, "枪 2"));
+
+        Assert.Contains(failed, f => f.Contains("动画不是该姿势该枪种"));
+    }
+
+    [Fact]
+    public void ANegativePitchBeyondHalfTheDiameterIsReportedLikeAPositiveOne()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        GunnerFeel.FeelObs r = GoodGround(w, Musket, false, out GunnerFeel.FeelExpect e);
+        Assert.True(r.Scatters.Count >= 2, "前提:观察里有子弹可弄坏");
+        r.Scatters[1] = new ScatterOffset(0, -(GunShots.ScatterUp[Musket] / 2 + 1), 90, 0, 0);
+
+        List<string> failed = Failed(GunnerFeel.CheckProbe(r, e, true, "枪 2"));
+
+        Assert.Contains(failed, f => f.Contains("超过一半直径"));
+    }
+
+    [Theory]
+    [InlineData(1, 0, 0)]
+    [InlineData(0, 1, 0)]
+    [InlineData(0, 0, 1)]
+    public void AScatterOffsetOnAnyAxisOfAGunWithoutACircleItemIsReported(int yaw, int pitch, int radius)
+    {
+        // 没有圆形项的枪:子弹的水平偏移、俯仰偏移、偏角三者之一不是 0 就报,三条各自站得住
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        GunnerFeel.FeelObs r = GoodGround(w, NoScatterGun, false, out GunnerFeel.FeelExpect e);
+        Assert.False(e.Scatters);
+        AssertAllPass(GunnerFeel.CheckProbe(r, e, true, "枪 3"));
+        Assert.NotEmpty(r.Scatters);                        // 前提:每颗子弹都记了一份偏移
+        r.Scatters[0] = new ScatterOffset(yaw, pitch, 90, 0, radius);
+
+        List<string> failed = Failed(GunnerFeel.CheckProbe(r, e, true, "枪 3"));
+
+        Assert.Contains(failed, f => f.Contains("子弹却带了散布偏移"));
+    }
+
+    [Fact]
+    public void AGroundChainGrabSoundDuringAnAirJumpIsReportedByTheAirOnlyCheck()
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        RoomCombatSession s = Gunner(w, 0, boostJump: true);
+        GunnerFeel.FeelObs r = GunnerFeel.ProbeAir(s);
+        GunnerFeel.FeelExpect e = ExpectOf(MaleJob, 0, GunnerFlashPose.Jump, 0);
+        AssertAllPass(GunnerFeel.CheckProbe(r, e, false, "枪 0"));
+        r.SoundKeys.Add(GunnerFixedSounds.Tag(0, GunnerFixedSound.Grab));
+
+        List<string> failed = Failed(GunnerFeel.CheckProbe(r, e, false, "枪 0"));
+
+        Assert.Contains(failed, f => f.Contains("地面链的挥枪声或抓枪声"));
+    }
+
+    [Fact]
+    public void TheFixedSoundCountsIgnoreTheCaseOfTheKeys()
+    {
+        // 声音队列里的标签大小写以音频表为准,核对时忽略大小写:全部改成小写的好观察照样全过
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        GunnerFeel.FeelObs r = GoodGround(w, Musket, false, out GunnerFeel.FeelExpect e);
+        Assert.NotEmpty(r.SoundKeys);
+        for (int i = 0; i < r.SoundKeys.Count; i++)
+        {
+            r.SoundKeys[i] = r.SoundKeys[i].ToLowerInvariant();
+        }
+
+        AssertAllPass(GunnerFeel.CheckProbe(r, e, true, "枪 2"));
+    }
+
+    [Fact]
+    public void AFlashOfAGunKindWithNoPositionTableRowIsReportedEvenWhenItSitsExactlyOnTheHero()
+    {
+        // 枪种不认识就没有火光位置表的行:即使火光正好落在主角位置(偏移全 0 的算法会判对)也要报
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        GunnerFeel.FeelObs r = GoodGround(w, Musket, false, out GunnerFeel.FeelExpect e);
+        Assert.NotEmpty(r.FlashEffects);
+        foreach (GunnerFeel.EffectObs f in r.FlashEffects)
+        {
+            (f.X, f.Y, f.Z) = (f.HeroX, f.HeroY, f.HeroZ);
+        }
+        e.Gun = 99;
+
+        List<string> failed = Failed(GunnerFeel.CheckProbe(r, e, true, "枪 2"));
+
+        Assert.Contains(failed, f => f.Contains("位置不是"));
+    }
+
+    [Fact]
+    public void AThirdSmokeOnTheStepOfAFlashIsReportedBySmokeCheck()
+    {
+        // 每个火光那一步恰好跟着两个烟尘:多一个也不行
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        GunnerFeel.FeelObs r = GoodGround(w, Musket, false, out GunnerFeel.FeelExpect e);
+        Assert.True(r.ExtraEffects.Count >= 2, "前提:观察里有烟尘可弄坏");
+        r.ExtraEffects.Add(CopyEffect(r.ExtraEffects[0]));    // 与第一个火光同一步的第三个烟尘
+
+        List<string> failed = Failed(GunnerFeel.CheckProbe(r, e, true, "枪 2"));
+
+        Assert.Contains(failed, f => f.Contains("烟尘不是"));
+    }
 }
