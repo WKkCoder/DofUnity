@@ -55,6 +55,7 @@ namespace Dnf.Play
             {
                 hero.AirShotPlanSource = PlanAirShot;
                 hero.AirShotAttackHeld = AttackKeyHeld;
+                UseGunnerAttackSpeed(data);          // M3a A:枪手的攻击动画倍率改取攻速属性 S / 1000(RoomCombat.GroundShot.cs)
             }
         }
 

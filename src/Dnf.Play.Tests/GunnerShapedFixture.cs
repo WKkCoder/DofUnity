@@ -665,6 +665,9 @@ internal sealed class GunnerShapedFixture : IDisposable
         public string Type { get; }
 
         public string EquPath { get; }
+
+        /// <summary>M3a(A):物品目录里这件装备的 <c>[attack speed]</c>(千分整数);0 是不写这个标签(绝大多数装备)。</summary>
+        public int AttackSpeed { get; internal set; }
     }
 
     /// <summary>登记进合成物品目录的全部装备(<see cref="BuildLookGameData"/> 用)。</summary>
@@ -963,7 +966,14 @@ internal sealed class GunnerShapedFixture : IDisposable
         {
             list.Add(Int(item.Code));
             list.Add(Str(item.EquPath.Substring("equipment/".Length)));
-            Put(item.EquPath, Tag("[equipment type]"), Str(item.Type), Int(0), Tag("[usable job]"), Str("[all]"));
+            if (item.AttackSpeed != 0)
+            {
+                Put(item.EquPath, Tag("[equipment type]"), Str(item.Type), Int(0), Tag("[attack speed]"), Int(item.AttackSpeed), Tag("[usable job]"), Str("[all]"));
+            }
+            else
+            {
+                Put(item.EquPath, Tag("[equipment type]"), Str(item.Type), Int(0), Tag("[usable job]"), Str("[all]"));
+            }
         }
         Put(Dnf.Game.ItemCatalog.EquipmentListPath, list.ToArray());
 
@@ -1005,6 +1015,9 @@ internal sealed class GunnerShapedFixture : IDisposable
 
     /// <summary>G-2b 追加:武器 [sub type] 是 <see cref="GunShots.SteepSubType"/>:子弹斜着往下打、寿命很长,在寿命到之前就落地消失。</summary>
     public LookItem ShotGunSteep { get; private set; }
+
+    /// <summary>M3a(A)追加:武器 [sub type] 是 <see cref="GunShots.QuickSubType"/>:装备脚本带 <c>[attack speed]</c>(只有 <see cref="GunShotSpec.WithAttackSpeed"/> 的世界有,否则是 null)。</summary>
+    public LookItem ShotGunQuick { get; private set; }
 
     /// <summary>
     /// 带子弹数据的夹具。构造函数的参数表末尾是 params,没法再追加可选参数,所以经线程内的一次性待用参数把开关交给构造函数(造完立刻清掉,不影响别的线程与别的夹具)。
@@ -1112,7 +1125,7 @@ internal sealed class GunnerShapedFixture : IDisposable
             objectList.Int(id).Str("gtest/" + file);
         }
 
-        LookItem Gun(int subType, string type = "[weapon]")
+        LookItem Gun(int subType, string type = "[weapon]", int attackSpeed = 0)
         {
             int b = 30 + subType;                        // 武器图的编号(与既有的 2 到 10 错开),文件 gun<B 四位>b.img
             string equPath = root + "/weapon/gun/g2_gun_" + subType + ".equ";
@@ -1120,6 +1133,7 @@ internal sealed class GunnerShapedFixture : IDisposable
                 .Tag("[layer variation]").Int(2000).Str("gunb").Tag("[sub type]").Int(subType).Build()));
             images.Add((weaponRoot + "/gun" + b.ToString("D4") + "b.img", BuildFramesImg(2, 100 + subType, 120, 90)));
             var item = new LookItem(LookCodeBase + 40 + subType, 10, type, equPath);
+            item.AttackSpeed = attackSpeed;      // M3a(A):装备自带的攻速(千分整数)只登记进合成物品目录(BuildLookGameData),不写进外观用的 .equ
             items.Add(item);
             return item;
         }
@@ -1238,6 +1252,13 @@ internal sealed class GunnerShapedFixture : IDisposable
         Row(GunShots.SteepSubType, GunShots.SteepPtl);
         ShotGunSteep = Gun(GunShots.SteepSubType);
 
+        // M3a(A)追加:快枪(装备脚本带 [attack speed];行的节奏与第 0 把标准枪一样)。只有 WithAttackSpeed 的规格才放,别的世界的资料表与物品一个字节没动
+        if (spec.QuickGun)
+        {
+            Row(GunShots.QuickSubType, GunShots.JumpPtl(0));
+            ShotGunQuick = Gun(GunShots.QuickSubType, attackSpeed: GunShots.QuickAttackSpeed);
+        }
+
         // 可破坏的木桶(与出口那个空壳物件不同,放在 breakableobject 目录下):打 1 下就碎。基础动画一帧带受击框(类型 14)
         const string crateDir = "passiveobject/mapobject/breakableobject/";
         scripts.Add((crateDir + "gcrate.obj", NewScript()
@@ -1266,6 +1287,12 @@ internal sealed class GunnerShapedFixture : IDisposable
             .Tag("[push aside]").Int(10).Build()));
         int chrAt = scripts.FindIndex(t => t.Name == chrPath);
         scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[jumpattack info]").Str("attackinfo/jump.atk").Build()));
+        if (spec.AttackSpeedBase > 0)
+        {
+            // M3a(A)追加:角色脚本的攻速底数 [attack speed](整数);别的规格不写,角色脚本逐字节不变
+            chrAt = scripts.FindIndex(t => t.Name == chrPath);
+            scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[attack speed]").Int(spec.AttackSpeedBase).Build()));
+        }
 
         // ---- G-2b 追加:跳射的四个动作(角色脚本的 [etc motion] 下标 5 到 8;下标 0 到 4 是读不到的占位路径)与女性两个系数的小表。动作里都没有攻击框
         if (spec.AirMotions)

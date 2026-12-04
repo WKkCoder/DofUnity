@@ -7,12 +7,14 @@ namespace Dnf.Play.Tests;
 /// </summary>
 internal sealed class GunShotSpec
 {
-    private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1)
+    private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false)
     {
         EtcFile = etcFile;
         AirMotions = airMotions;
         RatesFile = ratesFile;
         BrokenAirMotion = brokenAirMotion;
+        AttackSpeedBase = attackSpeedBase;
+        QuickGun = quickGun;
     }
 
     /// <summary>标准的一套:有 <c>etc/gunnerdefaultguninfo.etc</c>、角色脚本的跳射四个动作(G-2b)与女性系数小表(G-2b)。</summary>
@@ -51,6 +53,28 @@ internal sealed class GunShotSpec
 
     /// <summary>是否放 <c>data/skill/gunner.sd</c>(女性两个系数)。</summary>
     public bool RatesFile { get; }
+
+    /// <summary>
+    /// M3a(A):角色脚本里 <c>[attack speed]</c> 的整数底数(攻速属性 S 的底数);0 是不写这个标签(读不出,会话按重置缺省 1000)。
+    /// 只给 <see cref="WithAttackSpeed"/> 用;其余的规格不放,夹具的数据与追加之前逐字节相同。
+    /// </summary>
+    public int AttackSpeedBase { get; }
+
+    /// <summary>M3a(A):是否另放一把"快枪"(武器 <c>[sub type]</c> <see cref="GunShots.QuickSubType"/>,.equ 里写 <c>[attack speed]</c> <see cref="GunShots.QuickAttackSpeed"/>)。</summary>
+    public bool QuickGun { get; }
+
+    /// <summary>
+    /// M3a(A):标准的一套,外加角色脚本的 <c>[attack speed]</c> 底数 <paramref name="baseValue"/>(合成的随手数)与一把装备脚本带 <c>[attack speed]</c> 的快枪
+    /// (资料表里它那一行与第 0 把标准枪的跳射 .ptl 同形)。
+    /// </summary>
+    public static GunShotSpec WithAttackSpeed(int baseValue)
+    {
+        if (baseValue <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(baseValue), baseValue, "底数要是正数(不写这个标签用别的规格)");
+        }
+        return new GunShotSpec(true, attackSpeedBase: baseValue, quickGun: true);
+    }
 }
 
 /// <summary>
@@ -162,6 +186,12 @@ internal static class GunShots
 
     /// <summary>被动对象没有 [attack info] 的枪的 [sub type]:能射击,伤害用空中攻击的攻击信息。</summary>
     public const int FallbackSubType = 26;
+
+    /// <summary>M3a(A)"快枪"的武器 [sub type](只有 <see cref="GunShotSpec.WithAttackSpeed"/> 才放):行与第 0 把标准枪同形,装备脚本里写了 <c>[attack speed]</c>。</summary>
+    public const int QuickSubType = 31;
+
+    /// <summary>快枪装备脚本里的 <c>[attack speed]</c>(千分整数,随手写的数)。</summary>
+    public const int QuickAttackSpeed = 120;
 
     /// <summary>
     /// "原地爆发"枪的武器 [sub type]:跳射 .ptl 里没有任何轴的运动(与本机数据里手炮的跳射同形:只有寿命、落地方式与一个被动对象),子弹留在枪口直到寿命到了;
