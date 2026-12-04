@@ -208,6 +208,65 @@ public class GunnerAutoAimTests
         Assert.Equal((zLow, zHigh), (cone.ZLow, cone.ZHigh));
     }
 
+    [Theory]
+    // 深度窗口随 F 一格一格变宽:半宽 = 容差Y/2(17)+ B(14)+ 截断(tan 4°·F·29·0.01),tan 4° = 0.069927,约每 49.3 个 F 进一格,
+    // 台阶在 F = 50、99、148、198、247、296、346、395、444、494、543:每对行是"台阶前一格 / 台阶上"。场景:目标 X = F + 944(F = Tx + A − Mx + 17),深度居中
+    [InlineData(49, 31)]
+    [InlineData(50, 32)]
+    [InlineData(98, 32)]
+    [InlineData(99, 33)]
+    [InlineData(147, 33)]
+    [InlineData(148, 34)]
+    [InlineData(197, 34)]
+    [InlineData(198, 35)]
+    [InlineData(246, 35)]
+    [InlineData(247, 36)]
+    [InlineData(295, 36)]
+    [InlineData(296, 37)]
+    [InlineData(345, 37)]
+    [InlineData(346, 38)]
+    [InlineData(394, 38)]
+    [InlineData(395, 39)]
+    [InlineData(443, 39)]
+    [InlineData(444, 40)]
+    [InlineData(493, 40)]
+    [InlineData(494, 41)]
+    [InlineData(542, 41)]
+    [InlineData(543, 42)]
+    public void Cone_DepthWindowWidensInWholeStepsAsFGrows(int f, int halfWidth)
+    {
+        GunnerAimCone cone = StdCone(Mob(1, f + 944, 300, 60));
+
+        Assert.Equal(f, cone.F);
+        Assert.Equal((-halfWidth, halfWidth), (cone.YLow, cone.YHigh));
+    }
+
+    [Theory]
+    // 高度窗口的"tan·F 向零截断"随 F 一格一格走(场景 h = 110:¾h = 82;目标 X = F + 944)。每对行是"台阶前一格 / 台阶上":
+    // 基准 +2:上沿 = 截断(tan 6°·F)+ 17,台阶在 F = 10、20、…(tan 6° = 0.1051);下沿 = 截断(tan(−2°)·F)− 17 − 82,第一个台阶在 F = 29
+    // (负数向零:F = 28 时 −0.98 → 0,不是 −1)。基准 −21:上沿用 tan(−17°) = −0.3057(F = 3:−0.92 → 0;F = 4:−1.22 → −1),
+    // 下沿用 tan(−25°) = −0.4663(F = 2:−0.93 → 0;F = 3:−1.40 → −1)。列:基准俯仰 | F | 下沿 | 上沿
+    [InlineData(2, 9, -99, 17)]
+    [InlineData(2, 10, -99, 18)]
+    [InlineData(2, 19, -99, 18)]
+    [InlineData(2, 20, -99, 19)]
+    [InlineData(2, 28, -99, 19)]
+    [InlineData(2, 29, -100, 20)]
+    [InlineData(2, 143, -103, 32)]
+    [InlineData(2, 144, -104, 32)]
+    [InlineData(-21, 2, -99, 17)]
+    [InlineData(-21, 3, -100, 17)]
+    [InlineData(-21, 4, -100, 16)]
+    [InlineData(-21, 6, -101, 16)]
+    [InlineData(-21, 7, -102, 15)]
+    public void Cone_HeightWindowEdgesFollowTheTruncatedTanTimesF(int basePitch, int f, int zLow, int zHigh)
+    {
+        GunnerAimCone cone = StdCone(Mob(1, f + 944, 300, 60), basePitch);
+
+        Assert.Equal(f, cone.F);
+        Assert.Equal((zLow, zHigh), (cone.ZLow, cone.ZHigh));
+    }
+
     // ------------------------------------------------------------------ 找最近目标:辅助
 
     private static GunnerAimFound FindRight(IReadOnlyList<GunnerAimTarget> targets, int basePitch = UpPitch, int bestIn = GunnerAutoAim.NoBest)
@@ -522,6 +581,69 @@ public class GunnerAutoAimTests
     }
 
     [Theory]
+    // 卡在整数度边界两侧的偏航:弧度转度要用精确的 π(不是 3.14),深度差或距离差 1 就翻边。场景 T = (997 + 距离, 300 + dy, 60):|dx| = 距离。
+    // 偏航 = 向零截断(atan(dy·100/29/|dx|) 的度数);tan 4° = 0.069927、tan 3° = 0.052408、tan 2° = 0.034921、tan 1° = 0.017455。列:|dx| | 深度差 dy | 偏航
+    [InlineData(148, 3, 3)]     // 0.069897 < tan 4°:3.998° → 3(不是 4)
+    [InlineData(148, -3, -3)]
+    [InlineData(329, 5, 2)]     // 0.052405 < tan 3°:2.9999° → 2(不是 3)
+    [InlineData(329, -5, -2)]
+    [InlineData(395, 4, 1)]     // 0.034919 < tan 2°:1.9999° → 1(不是 2)
+    [InlineData(395, -4, -1)]
+    [InlineData(395, 2, 1)]     // 0.017460 > tan 1°:1.0003° → 1
+    [InlineData(395, -2, -1)]
+    [InlineData(296, 3, 2)]     // 0.034949 > tan 2°:2.0016° → 2(不是 1)
+    [InlineData(296, -3, -2)]
+    [InlineData(493, 10, 4)]    // 0.069945 > tan 4°:4.001° → 4
+    [InlineData(493, -10, -4)]
+    public void Find_Yaw_JustBelowOrAboveAWholeDegreeStaysOnItsSide(int best, int dy, int yaw)
+    {
+        GunnerAimFound result = FindRight(new[] { Mob(1, MuzzleX + best, MuzzleY + dy, 60) });
+
+        Assert.True(result.Found);
+        Assert.Equal((best, yaw), (result.Distance, result.Yaw));
+    }
+
+    [Theory]
+    // 距离 1(目标就在出膛点前一格)不是"距离 0"的特例:只有 |dx| = 0 才把两个修正记 0(防除零);|dx| = 1 照常算,角度接近 90° → 夹到 ±4。
+    // 场景 T = (998, 300 + dy, tz):F = 54,深度窗口 [−32, 32]、高度窗口 [−100, 22] 都够得着;瞄准点高度差 dze = tz + 73 − 119。列:dy | tz | 偏航 | 俯仰
+    [InlineData(5, 60, 4, 4)]       // atan(5·100/29/1) = 86.7° → 夹到 4;dze = 14:atan(14) = 85.9° → 85 → 85 − 2 → 夹到 4
+    [InlineData(-5, 60, -4, 4)]
+    [InlineData(5, 30, 4, -4)]      // dze = −16:−86.4° → −86 → 夹到 −4
+    [InlineData(-5, 30, -4, -4)]
+    [InlineData(0, 60, 0, 4)]       // 深度同层:偏航 0,俯仰照常算
+    [InlineData(0, 30, 0, -4)]
+    public void Find_DistanceOfOne_IsNotTheZeroDistanceSpecialCase(int dy, int tz, int yaw, int pitch)
+    {
+        GunnerAimFound result = FindRight(new[] { Mob(1, MuzzleX + 1, MuzzleY + dy, tz) });
+
+        Assert.True(result.Found);
+        Assert.Equal((1, yaw, pitch), (result.Distance, result.Yaw, result.Pitch));
+    }
+
+    [Theory]
+    // 卡在整数度边界两侧的俯仰。场景 T = (997 + 距离, 300, dze + 46):h = 110 → ⅔h = 73,瞄准点高度差 = dze + 46 + 73 − 119 = dze;基准俯仰 2。
+    // pitch = 向零截断(atan(dze/|dx|) 的度数)− 2,夹到 ±4。列:|dx| | 高度差 dze | pitch
+    [InlineData(186, 13, 1)]    // 0.069892 < tan 4°:3.998° → 3 → 1(不是 4 → 2)
+    [InlineData(143, 10, 2)]    // 0.069930 > tan 4°:4.0002° → 4 → 2
+    [InlineData(248, 13, 1)]    // 0.052419 > tan 3°:3.0007° → 3 → 1
+    [InlineData(229, 12, 0)]    // 0.052402 < tan 3°:2.9997° → 2 → 0(不是 3 → 1)
+    [InlineData(229, 8, 0)]     // 0.034934 > tan 2°:2.0008° → 2 → 0
+    [InlineData(315, 11, -1)]   // 0.0349206 < tan 2°(0.0349208):1.99999° → 1 → −1(不是 2 → 0)
+    [InlineData(401, 14, -1)]   // 0.034913 < tan 2°:1.9995° → 1 → −1
+    [InlineData(229, 4, -1)]    // 0.017467 > tan 1°:1.0007° → 1 → −1
+    [InlineData(315, -11, -3)]  // −1.99999° → −1 → −3(向零,不是 −2 → −4)
+    [InlineData(401, -14, -3)]
+    [InlineData(229, -4, -3)]   // −1.0007° → −1 → −3
+    [InlineData(229, -8, -4)]   // −2.0008° → −2 → −4
+    public void Find_Pitch_JustBelowOrAboveAWholeDegreeStaysOnItsSide(int best, int dze, int pitch)
+    {
+        GunnerAimFound result = FindRight(new[] { Mob(1, MuzzleX + best, MuzzleY, dze + 46) });
+
+        Assert.True(result.Found);
+        Assert.Equal((best, pitch), (result.Distance, result.Pitch));
+    }
+
+    [Theory]
     // 瞄准点 = 脚底 + ⅔h,⅔h 是整数除法向零。每组两行卡在 1° 的边界上(高度差 5 → 0.95° → 0 → pitch −2;高度差 6 → 1.13° → 1 → pitch −1),
     // 所以 ⅔h 多算或少算 1 都会翻到另一边
     [InlineData(112, 50, -2)]   // ⅔·112 = 74.67 → 74(不是 75):dze = 50 + 74 − 119 = 5
@@ -661,6 +783,32 @@ public class GunnerAutoAimTests
         Assert.Equal((GunnerAimPose.Up, 0, -2, 14), Shape(PickGround(new[] { tall })));
     }
 
+    [Theory]
+    // 同一个目标上下两次都命中时,下赢 = 下的 |pitch| 严格小于上的 |pitch|(两边都取绝对值,与正负无关;相等保持上)。
+    // 场景:目标的瞄准点正好与出膛点同高(俯仰角 0° → 截断 0),所以 pitch = −基准俯仰,可以直接指定两个 pitch(上基准 = −上 pitch,下基准 = −下 pitch):
+    // T = (1300, 304, 79),h = 60:⅔h = 40,瞄准点高度差 = 79 + 40 − 119 = 0,|dx| = 303;深度差 +4 → 偏航 2(上 / 下两种结果都要带着所查询的偏航)。
+    // 列:上 pitch | 下 pitch | 结果姿势 | 结果 pitch
+    [InlineData(0, -1, GunnerAimPose.Up, 0)]        // |−1| < |0| 不成立 → 保持上(下的 pitch 不取绝对值会写成 −1 < 0 而误选下)
+    [InlineData(1, -1, GunnerAimPose.Up, 1)]        // 绝对值相等 → 保持上
+    [InlineData(1, -2, GunnerAimPose.Up, 1)]
+    [InlineData(2, -1, GunnerAimPose.Down, -1)]     // |−1| < |2| → 选下
+    [InlineData(-1, 1, GunnerAimPose.Up, -1)]
+    [InlineData(-2, 1, GunnerAimPose.Down, 1)]      // |1| < |−2| → 选下(上的 pitch 不取绝对值会写成 1 < −2 而误保持上)
+    [InlineData(0, 0, GunnerAimPose.Up, 0)]
+    [InlineData(0, 1, GunnerAimPose.Up, 0)]
+    [InlineData(3, 3, GunnerAimPose.Up, 3)]
+    [InlineData(-3, -3, GunnerAimPose.Up, -3)]
+    [InlineData(4, -4, GunnerAimPose.Up, 4)]
+    [InlineData(-4, 4, GunnerAimPose.Up, -4)]
+    [InlineData(3, -2, GunnerAimPose.Down, -2)]
+    [InlineData(-3, 2, GunnerAimPose.Down, 2)]
+    public void Pick_SameTarget_DownWinsOnlyWithAStrictlySmallerAbsolutePitch(int upPitch, int downPitch, GunnerAimPose pose, int pitch)
+    {
+        var target = Mob(7, 1300, 304, 79, 60);
+
+        Assert.Equal((pose, 2, pitch, 7), Shape(PickGround(new[] { target }, upPitch: -upPitch, downPitch: -downPitch)));
+    }
+
     [Fact]
     public void Pick_DownFindsANearerTargetThanTheUpOne_ChoosesDown()
     {
@@ -681,6 +829,28 @@ public class GunnerAutoAimTests
         var farShort = ShortMob(18, 1450);
 
         Assert.Equal((GunnerAimPose.Up, 0, 3, 17), Shape(PickGround(new[] { nearMid, farShort })));
+    }
+
+    [Fact]
+    public void Pick_SameTargetLaterInTheList_StillCountsAsTheSameTarget_AndKeepsUp()
+    {
+        // 同 H3(高个怪两个锥都命中,|4| < |−4| 不成立 → 保持上),但高个怪排在列表第二位,前面有个够不着的怪(在主角身后,两个锥都不命中):
+        // 上、下查到的都是下标 1 → 仍是"同一个目标",相等的绝对值保持上;不能把上目标的下标当成固定的 0
+        var behind = Mob(40, 100, 300, 0, 60);
+        var tall = Mob(13, 1300, 300, 0, 150);
+
+        Assert.Equal((GunnerAimPose.Up, 0, -4, 13), Shape(PickGround(new[] { behind, tall })));
+    }
+
+    [Fact]
+    public void Pick_DownTargetEarlierInTheListThanTheUpOne_IsADifferentTarget_AndWins()
+    {
+        // 下查到的矮怪(X = 1300,深度差 −4 → 偏航 −2,下 pitch +4)排在列表第一位;上查到的中高度怪(X = 1450,深度差 +4 → 偏航 +1,上 pitch −1)排第二位:
+        // 下标不同 = 不是同一个目标 → 不比 pitch(|4| < |−1| 不成立),直接选下,偏航与 pitch 取下查询的;上目标的下标必须是真实下标,不能固定成 0
+        var shortMob = Mob(31, 1300, 296, 0, 60);
+        var farMid = Mob(32, 1450, 304, 60);
+
+        Assert.Equal((GunnerAimPose.Down, -2, 4, 31), Shape(PickGround(new[] { shortMob, farMid })));
     }
 
     [Fact]
