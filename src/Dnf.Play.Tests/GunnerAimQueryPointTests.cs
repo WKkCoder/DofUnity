@@ -15,7 +15,7 @@ namespace Dnf.Play.Tests;
 public class GunnerAimQueryPointTests : IDisposable
 {
     /// <summary>几只悬在不同高度、深度与距离上的怪物(都在 x ≥ 430:链刚起步的头几步里挥击 1 的近战框够不到它们)。</summary>
-    private const string Room = "430,100,50;450,106,80;470,94,20;500,100,60;520,112,40;560,100,90";
+    private const string Room = "430,100,50;450,106,80;470,94,20;500,100,60;520,112,40;560,100,90;480,75,45;540,135,70";
 
     private readonly GunnerAimKit.Worlds _worlds = new GunnerAimKit.Worlds();
 
@@ -61,7 +61,7 @@ public class GunnerAimQueryPointTests : IDisposable
         var controller = (GunnerAimController)s.GroundShotAim;
         hero.Place(300, 100, false, HeroMotion.Rest, 0);          // 把链中止、站稳朝右;下面的扫描只改"问的坐标",不挪主角
         var sensitive = new List<int>();
-        for (int k = 200; k < 430; k++)
+        for (int k = -120; k < 430; k++)                          // 含负坐标:向下取整与向零截断只在负数上不同
         {
             if (!GroundAnswer(s, hero, k, 100, 0, dirX, dirY, finisher).Equals(GroundAnswer(s, hero, k + 1, 100, 0, dirX, dirY, finisher)))
             {
@@ -69,6 +69,7 @@ public class GunnerAimQueryPointTests : IDisposable
             }
         }
         Assert.True(sensitive.Count >= MinSensitive, "取整方式敏感的 X 位置只有 " + sensitive.Count + " 个");
+        Assert.True(sensitive.Any(k => k < 0), "负坐标上没有敏感位置");
 
         foreach (int k in sensitive)
         {
@@ -92,7 +93,7 @@ public class GunnerAimQueryPointTests : IDisposable
         var controller = (GunnerAimController)s.GroundShotAim;
         hero.Place(300, 100, false, HeroMotion.Rest, 0);
         var sensitive = new List<int>();
-        for (int k = 60; k < 150; k++)
+        for (int k = 50; k < 160; k++)                            // 深度窗口只有目标深度上下约 18 像素,负深度上不会有敏感位置(也到不了)
         {
             if (!GroundAnswer(s, hero, 300, k, 0, dirX, dirY, finisher).Equals(GroundAnswer(s, hero, 300, k + 1, 0, dirX, dirY, finisher)))
             {
@@ -109,6 +110,53 @@ public class GunnerAimQueryPointTests : IDisposable
             Assert.Equal(GroundAnswer(s, hero, 300, k, 0, dirX, dirY, finisher), (got.Stance, got.YawCorrection, got.PitchCorrection));
             Assert.NotEqual(GroundAnswer(s, hero, 300, k + 1, 0, dirX, dirY, finisher), (got.Stance, got.YawCorrection, got.PitchCorrection));
         }
+    }
+
+    [Theory]
+    [InlineData(2, 0, 0, 0, false)]
+    [InlineData(2, 0, 1, 0, false)]
+    [InlineData(5, 2, 0, 0, true)]
+    public void TheGroundQueryPointFloorsTheHeroZOnItsOwn(int job, int gun, int dirX, int dirY, bool finisher)
+    {
+        // 地面链里主角总站在地上(Z 恰好是 0),控制器对 Z 的取整只有"直接问它、主角在空中"时才看得出来:让主角起跳,在空中每一步直接问一次
+        RoomCombatSession s = ReadyGround(job, gun);
+        TownHero hero = s.Hero;
+        var controller = (GunnerAimController)s.GroundShotAim;
+        hero.Place(300, 100, false, HeroMotion.Rest, 0);          // 把链中止、站稳
+        s.SkillsHeld = SkillKeys.None;
+        s.Update(10, 0, 0, false, true);                          // 起跳
+
+        int airborne = 0;
+        int sensitiveRound = 0;                                   // 小数位 ≥ .5 且向上取整的答案与向下取整的不同:四舍五入与向上取整都会答错
+        int sensitiveCeil = 0;                                    // 小数位 > 0 且向上取整的答案与向下取整的不同:向上取整会答错
+        for (int i = 0; i < 1500; i++)
+        {
+            s.Update(1, 0, 0, false, false);                      // 一毫秒一步:跳起来的 Z 每步只变不到一个像素,小数位采得足够密
+            double z = hero.Z;
+            if (z <= 0)
+            {
+                continue;
+            }
+            airborne++;
+
+            int fz = (int)Math.Floor(z);
+            var want = GroundAnswer(s, hero, 300, 100, fz, dirX, dirY, finisher);
+            GroundStanceChoice got = controller.ChooseStance(hero, dirX, dirY, finisher);
+            Assert.Equal(want, (got.Stance, got.YawCorrection, got.PitchCorrection));
+
+            if (z != fz && !GroundAnswer(s, hero, 300, 100, fz + 1, dirX, dirY, finisher).Equals(want))
+            {
+                sensitiveCeil++;
+                if (z - fz >= 0.5)
+                {
+                    sensitiveRound++;
+                }
+            }
+        }
+
+        Assert.True(airborne >= 200, "主角在空中的步数只有 " + airborne);                  // 前提:真的跳起来了
+        Assert.True(sensitiveRound >= 3, "四舍五入会答错的步数只有 " + sensitiveRound);
+        Assert.True(sensitiveCeil >= 3, "向上取整会答错的步数只有 " + sensitiveCeil);
     }
 
     // ------------------------------------------------------------------ 跳射:出生点的 X、Y、Z
@@ -169,9 +217,9 @@ public class GunnerAimQueryPointTests : IDisposable
         var sensitive = new List<(int X, int Y, int Z)>();                  // 这一点上取 k 与取 k + 1 的答案不同;轴上的值是 k
         (int lo, int hi) = axis switch
         {
-            Axis.X => (200, 430),
-            Axis.Y => (60, 150),
-            _ => (0, 160),
+            Axis.X => (-120, 430),
+            Axis.Y => (50, 160),
+            _ => (-60, 160),
         };
         foreach (int fx in axis == Axis.X ? new[] { 0 } : xs)
         {
@@ -192,8 +240,12 @@ public class GunnerAimQueryPointTests : IDisposable
             }
         }
         Assert.True(sensitive.Count >= MinSensitive, "取整方式敏感的位置只有 " + sensitive.Count + " 个");
+        if (axis == Axis.Z || (axis == Axis.X && gun == 0))                // 负坐标上也有敏感位置(向下取整 ≠ 向零截断;深度的窗口太窄、第 2 把枪的基准俯仰太陡,那两处摆不出来)
+        {
+            Assert.Contains(sensitive, p => (axis == Axis.X ? p.X : p.Z) < 0);
+        }
 
-        foreach ((int x, int y, int z) in sensitive.Take(60))
+        foreach ((int x, int y, int z) in sensitive)
         {
             double mx = axis == Axis.X ? x + 0.75 : x;
             double my = axis == Axis.Y ? y + 0.75 : y;
