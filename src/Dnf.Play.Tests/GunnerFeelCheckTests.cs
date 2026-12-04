@@ -140,8 +140,134 @@ public class GunnerFeelCheckTests
         if (diameter > 2)
         {
             Assert.True(s.NonZero > 0, "半径够大时抽 " + TestDraws + " 次不会全是 0");
+            Assert.True(s.MaxRadius > 0 && s.MaxYaw > 0 && s.MaxPitch > 0, "半径够大时三个最大值都该是正的(取最大、不是取最小)");
         }
         AssertAllPass(GunnerFeel.DrawChecks(s, diameter, "枪"));
+    }
+
+    [Theory]
+    [InlineData(11)]
+    [InlineData(23)]
+    [InlineData(361)]
+    public void TheDrawStatisticsEqualAnIndependentReferenceLoop(int diameter)
+    {
+        // 参照:自己写一遍循环(用同一个随机源类、同一个抽样),水平与俯仰偏移取绝对值再比大小
+        var source = new GunnerFeel.ScatterSource(TestSeed);
+        int maxRadius = 0, maxYaw = 0, maxPitch = 0, nonZero = 0;
+        for (int i = 0; i < TestDraws; i++)
+        {
+            ScatterOffset o = GunnerScatter.Sample(diameter, source.Next);
+            maxRadius = Math.Max(maxRadius, o.Radius);
+            maxYaw = Math.Max(maxYaw, Math.Abs(o.Yaw));
+            maxPitch = Math.Max(maxPitch, Math.Abs(o.Pitch));
+            nonZero += o.Yaw != 0 || o.Pitch != 0 ? 1 : 0;
+        }
+
+        GunnerFeel.DrawStats s = GunnerFeel.DrawMany(diameter, TestSeed, TestDraws);
+
+        Assert.Equal(maxRadius, s.MaxRadius);
+        Assert.Equal(maxYaw, s.MaxYaw);
+        Assert.Equal(maxPitch, s.MaxPitch);
+        Assert.Equal(nonZero, s.NonZero);
+        Assert.Equal(source.Calls, s.Calls);
+    }
+
+    // ------------------------------------------------------------------ 四条判据对故意做坏的抽样器逐项报(抽样器经 DrawMany 的可选参数注入)
+
+    /// <summary>做坏的抽样器:每次恰好问两次随机数(与好的一样),返回 <paramref name="make"/>(第几次) 给的偏移。</summary>
+    private static GunnerFeel.DrawStats DrawBroken(int diameter, Func<int, ScatterOffset> make)
+    {
+        int shot = 0;
+        return GunnerFeel.DrawMany(diameter, TestSeed, TestDraws, (_, rand) =>
+        {
+            rand(360);
+            rand(2);
+            return make(shot++);
+        });
+    }
+
+    private const int BrokenDiameter = 11;                  // 一半直径 5
+
+    [Theory]
+    [InlineData(1, 0, 6)]                                   // 只有偏角超过
+    [InlineData(6, 0, 5)]                                   // 只有水平偏移超过
+    [InlineData(-6, 0, 5)]                                  // 水平偏移是负的:取绝对值
+    [InlineData(0, 6, 5)]                                   // 只有俯仰偏移超过
+    [InlineData(0, -6, 5)]                                  // 俯仰偏移是负的
+    public void ABrokenSamplerWhoseOffsetsExceedHalfTheDiameterIsCaughtOnEachAxis(int yaw, int pitch, int radius)
+    {
+        GunnerFeel.DrawStats s = DrawBroken(BrokenDiameter, _ => new ScatterOffset(yaw, pitch, 90, 0, radius));
+        List<string> failed = Failed(GunnerFeel.DrawChecks(s, BrokenDiameter, "枪"));
+
+        Assert.Equal(Math.Max(radius, 0), s.MaxRadius);
+        Assert.Equal(Math.Abs(yaw), s.MaxYaw);
+        Assert.Equal(Math.Abs(pitch), s.MaxPitch);
+        Assert.Contains("超过了一半直径", Assert.Single(failed));
+    }
+
+    [Fact]
+    public void ABrokenSamplerThatNeverBendsABulletIsCaughtAsAllZero()
+    {
+        GunnerFeel.DrawStats s = DrawBroken(BrokenDiameter, _ => new ScatterOffset(0, 0, 90, 0, 0));
+
+        Assert.Equal(0, s.NonZero);
+        Assert.Contains("偏移全是 0", Assert.Single(Failed(GunnerFeel.DrawChecks(s, BrokenDiameter, "枪"))));
+    }
+
+    [Fact]
+    public void AnOffsetOnJustOneAxisAlreadyCountsAsBent()
+    {
+        GunnerFeel.DrawStats yawOnly = DrawBroken(BrokenDiameter, _ => new ScatterOffset(1, 0, 90, 0, 1));
+        GunnerFeel.DrawStats pitchOnly = DrawBroken(BrokenDiameter, _ => new ScatterOffset(0, -1, 90, 0, 1));
+
+        Assert.Equal(TestDraws, yawOnly.NonZero);
+        Assert.Equal(TestDraws, pitchOnly.NonZero);
+        Assert.Empty(Failed(GunnerFeel.DrawChecks(yawOnly, BrokenDiameter, "枪")));
+        Assert.Empty(Failed(GunnerFeel.DrawChecks(pitchOnly, BrokenDiameter, "枪")));
+    }
+
+    [Theory]
+    [InlineData(-1, 91)]                                    // 方位角为负
+    [InlineData(360, -270)]                                 // 方位角到了 360
+    [InlineData(361, -271)]                                 // 方位角超过 360
+    [InlineData(10, 10)]                                    // 滚转不是 90 − 方位角
+    [InlineData(10, 100)]                                   // 滚转是 90 + 方位角
+    [InlineData(0, 0)]                                      // 方位角对,滚转没设
+    public void ABrokenSamplerWithABadAzimuthOrRollIsCaughtAsMalformed(int azimuth, int roll)
+    {
+        GunnerFeel.DrawStats s = DrawBroken(BrokenDiameter, _ => new ScatterOffset(1, 0, roll, azimuth, 1));
+
+        Assert.Equal(TestDraws, s.Malformed);
+        Assert.Contains("方位角", Assert.Single(Failed(GunnerFeel.DrawChecks(s, BrokenDiameter, "枪"))));
+    }
+
+    [Fact]
+    public void TheAzimuthEndsZeroAndThreeFiftyNineWithTheirRollsAreNotMalformed()
+    {
+        // 奇偶次交替给两端:0(滚转 90)与 359(滚转 −269)
+        GunnerFeel.DrawStats s = DrawBroken(BrokenDiameter, n => n % 2 == 0 ? new ScatterOffset(1, 0, 90, 0, 1) : new ScatterOffset(1, 0, -269, 359, 1));
+
+        Assert.Equal(0, s.Malformed);
+        Assert.Empty(Failed(GunnerFeel.DrawChecks(s, BrokenDiameter, "枪")));
+    }
+
+    [Theory]
+    [InlineData(0)]                                         // 一次也不问
+    [InlineData(1)]                                         // 只问方位角
+    [InlineData(3)]                                         // 多问一次
+    public void ABrokenSamplerThatAsksTheWrongNumberOfRandomsIsCaughtByTheCallCount(int callsPerShot)
+    {
+        GunnerFeel.DrawStats s = GunnerFeel.DrawMany(BrokenDiameter, TestSeed, TestDraws, (_, rand) =>
+        {
+            for (int i = 0; i < callsPerShot; i++)
+            {
+                rand(360);
+            }
+            return new ScatterOffset(1, 0, 90, 0, 1);
+        });
+
+        Assert.Equal(TestDraws * callsPerShot, s.Calls);
+        Assert.Contains("随机数调用", Assert.Single(Failed(GunnerFeel.DrawChecks(s, BrokenDiameter, "枪"))));
     }
 
     [Fact]

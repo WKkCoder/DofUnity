@@ -122,14 +122,18 @@ internal static class GunnerFeel
         return half >= 1 && half < GunnerScatter.TableLength ? 2 : 1;
     }
 
-    /// <summary>用固定种子抽 <paramref name="count"/> 次(<see cref="GunnerScatter.Sample"/>),统计偏移、偏角、非零次数与随机数调用次数。</summary>
-    internal static DrawStats DrawMany(int diameter, uint seed, int count)
+    /// <summary>
+    /// 用固定种子抽 <paramref name="count"/> 次(<see cref="GunnerScatter.Sample"/>),统计偏移、偏角、非零次数与随机数调用次数。
+    /// <paramref name="sampler"/> 缺省就是产品里的抽样;测试可以换一份故意做坏的,看四条判据各自报不报。
+    /// </summary>
+    internal static DrawStats DrawMany(int diameter, uint seed, int count, Func<int, Func<int, int>, ScatterOffset>? sampler = null)
     {
+        sampler ??= GunnerScatter.Sample;
         var source = new ScatterSource(seed);
         var stats = new DrawStats { Count = count };
         for (int i = 0; i < count; i++)
         {
-            ScatterOffset o = GunnerScatter.Sample(diameter, source.Next);
+            ScatterOffset o = sampler(diameter, source.Next);
             stats.MaxRadius = Math.Max(stats.MaxRadius, o.Radius);
             stats.MaxYaw = Math.Max(stats.MaxYaw, Math.Abs(o.Yaw));
             stats.MaxPitch = Math.Max(stats.MaxPitch, Math.Abs(o.Pitch));
