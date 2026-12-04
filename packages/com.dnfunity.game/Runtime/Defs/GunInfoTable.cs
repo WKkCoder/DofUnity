@@ -7,13 +7,14 @@ using Dnf.Data;
 // 七个字符串的含义取自它们的内容(前三个是三份 .ptl,文件名分别带上、下、跳,后四个是声音标签),也是推断;十个整数按原样存着(RawInts)。
 // G-2b 起,跳射用到的六个整数有了名字(位置与含义来自台账 E-517 第 (2) 条的原生读码结果,取值不入库):
 // [1] 每次起跳最多几发、[2] 跳射冲量、[3] 开火延迟 tA(毫秒量级)、[4] 开火后到可接下一发的间隔、[5] 收枪动画的千分速度基数、[9] 挥击(起手)动画的千分速度基数;
-// 其余四个([0] 连发长度参数、[6]、[7]、[8])仍只存着、不解释(地面连发、技能系数等不在跳射范围内)。
+// M3a 起地面普攻的 5 步链再用到 [0] 连发长度参数(一次连发里"普通发"的个数 = max(1, [0] − 2),另加 1 发终结弹,同条 (2)(3));
+// 其余三个([6]、[7]、[8])仍只存着、不解释(技能系数等不在射击范围内)。
 namespace Dnf.Game
 {
     /// <summary>
     /// 枪手资料表里的一行:一种枪的射击资料。字符串槽的顺序是:上射 .ptl、下射 .ptl、跳射 .ptl、开枪声 A、开枪声 B、命中声、爆头命中声
     /// (空串与缺项一律读成 null;路径与标签都按文件里写的原样给出,路径是 PVF 根目录下的完整路径)。
-    /// <see cref="RawInts"/> 是 [integer] 块里的整数,按文件里的顺序原样存着,不截断、不补齐;跳射用到的六个另有具名读取(<see cref="MaxJumpShots"/> 等,越界为 null)。
+    /// <see cref="RawInts"/> 是 [integer] 块里的整数,按文件里的顺序原样存着,不截断、不补齐;射击用到的七个([0] 与跳射的六个)另有具名读取(<see cref="BurstLength"/>、<see cref="MaxJumpShots"/> 等,越界为 null)。
     /// </summary>
     public sealed class GunInfoRow
     {
@@ -24,6 +25,9 @@ namespace Dnf.Game
         public const int FireSoundBSlot = 4;
         public const int HitSoundSlot = 5;
         public const int HeadHitSoundSlot = 6;
+
+        /// <summary>连发长度参数在整数块里的位置(E-517 第 (2) 条的 [0];地面一次连发里普通发的个数 = max(1, 它 − 2),再加一发终结弹)。</summary>
+        public const int BurstLengthIndex = 0;
 
         /// <summary>每次起跳最多几发(L)在整数块里的位置(E-517 第 (2) 条的 [1])。</summary>
         public const int MaxJumpShotsIndex = 1;
@@ -84,6 +88,9 @@ namespace Dnf.Game
         {
             return (uint)index < (uint)RawInts.Count ? RawInts[index] : (int?)null;
         }
+
+        /// <summary>连发长度参数(地面连发的普通发个数 = max(1, 它 − 2));整数不够长为 null。</summary>
+        public int? BurstLength => IntAt(BurstLengthIndex);
 
         /// <summary>每次起跳最多几发(L);整数不够长为 null。</summary>
         public int? MaxJumpShots => IntAt(MaxJumpShotsIndex);
