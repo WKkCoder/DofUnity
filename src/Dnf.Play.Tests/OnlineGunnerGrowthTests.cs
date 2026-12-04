@@ -1,7 +1,5 @@
-using System.Text;
 using Dnf.Game;
-using Dnf.Game.Tests;
-using Dnf.Render;
+using static Dnf.Play.Tests.GunnerGrowthWorld;
 
 namespace Dnf.Play.Tests;
 
@@ -11,221 +9,14 @@ namespace Dnf.Play.Tests;
 /// <see cref="HeroProgress.IsJobFallback"/> 都与以前一样;鬼剑士与其它职业(哪怕它们的角色脚本里有自己的成长)仍是鬼剑士的曲线;
 /// 枪手自己的角色脚本读不到或没有 [initial value] 时退回鬼剑士曲线(不抛异常,<see cref="HeroProgress.GrowthFromJob"/> 为假)。
 /// <para>
-/// 合成数据(与原版无关):每个职业一份角色脚本,九项属性在每个块里是"单位量 × (项序号 + 1)"(生命 ×1、魔法 ×2……命中恢复 ×9),所以一个标量 S 就能手算整块;
-/// 各职业的单位量(初始 / 成长类型 1 / 成长类型 2 / 成长类型 3 / 觉醒 1 / 觉醒 2,觉醒块只挂在成长类型 2 下,成长类型 3 没有觉醒块,没有更高的成长类型):
-/// 鬼剑士 11 / 2 / 3 / 13 / 5 / 7;枪手 17 / 19 / 23 / 37 / 29 / 31;女枪手 41 / 43 / 47 / 61 / 53 / 59;其它职业(法师等,共用一份)67 / 71 / 73 / 89 / 79 / 83(全是编的小质数)。
-/// 等级 L 的标量 S = 初始 + 14 × 成长类型 1 + n1 × 所选成长类型 + n2 × 觉醒(没觉醒就仍是所选成长类型),n1 = min(L − 1, 49) − 14(不小于 0)、n2 = L − 50(不小于 0)——
-/// 1 到 14 级的增量固定取成长类型 1 的块,15 到 49 级取所选的块,50 级起取所选成长类型的觉醒块;缺块全 0。期望值是按这个规则逐项手算的。
-/// 经验表每级门槛 (级 − 1) × 100、技能点表每级 3 点;鬼剑士的技能目录有 901、902、903(分别由初始块、成长类型 2、成长类型 3 白送),枪手(职业 2)的目录是另一组 931、932。
+/// 合成数据(与原版无关)与标量 S 的算法见 <see cref="GunnerGrowthWorld"/>:期望值是按那里的规则逐项手算的。
 /// </para>
 /// </summary>
 public sealed class OnlineGunnerGrowthTests
 {
-    private const int Slayer = EquipRules.SwordmanJob;
-    private const int Gunner = JobCombatProfile.GunnerJob;
-    private const int Female = JobCombatProfile.FemaleGunnerJob;
-
-    /// <summary>成长曲线里九项的顺序(第 f 项的单位量倍数是 f + 1)。</summary>
-    private static readonly string[] StatTags =
-    {
-        "[HP MAX]", "[MP MAX]", "[physical attack]", "[physical defense]", "[magical attack]",
-        "[magical defense]", "[inventory limit]", "[MP regen speed]", "[hit recovery]",
-    };
-
-    /// <summary>一个职业的成长单位量(见类说明)。</summary>
-    private sealed record Plan(int Initial, int Growtype1, int Growtype2, int Growtype3, int Awakening1, int Awakening2);
-
-    private static readonly Plan SlayerPlan = new(11, 2, 3, 13, 5, 7);
-    private static readonly Plan GunnerPlan = new(17, 19, 23, 37, 29, 31);
-    private static readonly Plan FemalePlan = new(41, 43, 47, 61, 53, 59);
-    private static readonly Plan OtherPlan = new(67, 71, 73, 89, 79, 83);
-
-    /// <summary>既不是鬼剑士也不是枪手系的职业号(共用同一份"其它职业"角色脚本)。</summary>
-    private static readonly int[] OtherJobs = { 1, 3, 4, 6, 7, 8, 9, 10 };
-
-    /// <summary>枪手系角色脚本在合成数据里的状态。</summary>
-    public enum ChrState
-    {
-        /// <summary>完整:初始块、成长类型 1 到 3、觉醒块。</summary>
-        Full,
-
-        /// <summary>只有初始块,没有任何成长块。</summary>
-        InitialOnly,
-
-        /// <summary>有成长块与觉醒块,但没有 [initial value]。</summary>
-        NoInitial,
-
-        /// <summary>脚本里只有 [job] 一行(旧测试夹具里的样子)。</summary>
-        JobTagOnly,
-
-        /// <summary>character.lst 里没有这个职业。</summary>
-        NotListed,
-
-        /// <summary>character.lst 里有,脚本文件读不到。</summary>
-        FileMissing,
-    }
-
-    // ───────────────────────── 合成数据 ─────────────────────────
-
-    private static void Block(TokenWriter w, string header, int unit)
-    {
-        w.Tag(header);
-        for (int f = 0; f < StatTags.Length; f++)
-        {
-            w.Tag(StatTags[f]).Int(unit * (f + 1));
-        }
-    }
-
-    private static void Gift(TokenWriter w, int[] gifts, int index)
-    {
-        if (index < gifts.Length && gifts[index] != 0)
-        {
-            w.Tag("[skill]").Int(gifts[index]).Int(1);
-        }
-    }
-
-    private static void Chr(Fixture fx, string path, string jobTag, Plan plan, bool initial, bool blocks, int[] gifts)
-    {
-        fx.Tokens(path, w =>
-        {
-            w.Tag("[job]").Str(jobTag);
-            if (initial)
-            {
-                Block(w, "[initial value]", plan.Initial);
-                Gift(w, gifts, 0);
-            }
-            if (blocks)
-            {
-                Block(w, "[growtype 1]", plan.Growtype1);
-                Block(w, "[growtype 2]", plan.Growtype2);
-                Gift(w, gifts, 1);
-                Block(w, "[awakening 1]", plan.Awakening1);
-                Block(w, "[awakening 2]", plan.Awakening2);
-                Block(w, "[growtype 3]", plan.Growtype3);
-                Gift(w, gifts, 2);
-            }
-        });
-    }
-
-    /// <summary>枪手系的角色脚本按 <paramref name="state"/> 写(白送技能与鬼剑士的错开:谁用错了脚本,主技能簿的白送就会不同)。</summary>
-    private static void GunnerChr(Fixture fx, string path, Plan plan, ChrState state)
-    {
-        int[] gifts = { 903, 901, 902 };
-        switch (state)
-        {
-            case ChrState.Full:
-                Chr(fx, path, "[gunner]", plan, true, true, gifts);
-                break;
-            case ChrState.InitialOnly:
-                Chr(fx, path, "[gunner]", plan, true, false, gifts);
-                break;
-            case ChrState.NoInitial:
-                Chr(fx, path, "[gunner]", plan, false, true, gifts);
-                break;
-            case ChrState.JobTagOnly:
-                Chr(fx, path, "[gunner]", plan, false, false, gifts);
-                break;
-        }
-    }
-
-    private static void AddEntry(List<(int Id, string Path)> list, int job, string path, ChrState state)
-    {
-        if (state != ChrState.NotListed)
-        {
-            list.Add((job, path));
-        }
-    }
-
-    private static void Skill(Fixture fx, string path)
-    {
-        fx.Tokens(path, w => w.Tag("[type]").Str("[active]").Tag("[maximum level]").Int(10));
-    }
-
-    private static GameData Data(ChrState gunner = ChrState.Full, ChrState female = ChrState.Full)
-    {
-        var thresholds = new int[99];
-        for (int i = 0; i < thresholds.Length; i++)
-        {
-            thresholds[i] = (i + 1) * 100;
-        }
-        var fx = new Fixture();
-        var list = new List<(int Id, string Path)> { (Slayer, "slayer/test.chr") };
-        foreach (int job in OtherJobs)
-        {
-            list.Add((job, "other/test.chr"));
-        }
-        AddEntry(list, Gunner, "gunner/test.chr", gunner);
-        AddEntry(list, Female, "female/test.chr", female);
-        fx.List(GameData.CharacterListPath, list.ToArray());
-        Chr(fx, "character/slayer/test.chr", "[swordman]", SlayerPlan, true, true, new[] { 901, 902, 903 });
-        Chr(fx, "character/other/test.chr", "[mage]", OtherPlan, true, true, new[] { 901, 902, 903 });
-        GunnerChr(fx, "character/gunner/test.chr", GunnerPlan, gunner);
-        GunnerChr(fx, "character/female/test.chr", FemalePlan, female);
-        fx.Tokens(ExpTable.Path, w => w.Ints(thresholds))
-            .Tokens(SpTable.Path, w =>
-            {
-                w.Tag("[sp table]");
-                for (int level = 1; level <= 60; level++)
-                {
-                    w.Int(level).Int(3);
-                }
-            });
-        fx.List("skill/skilllist.lst", (Slayer, "slayer.lst"), (Gunner, "gunner.lst"))
-            .List("skill/slayer.lst", (901, "slayer/s901.skl"), (902, "slayer/s902.skl"), (903, "slayer/s903.skl"))
-            .List("skill/gunner.lst", (931, "gunner/s931.skl"), (932, "gunner/s932.skl"));
-        foreach (int id in new[] { 901, 902, 903 })
-        {
-            Skill(fx, "skill/slayer/s" + id + ".skl");
-        }
-        foreach (int id in new[] { 931, 932 })
-        {
-            Skill(fx, "skill/gunner/s" + id + ".skl");
-        }
-        return new GameData(fx.Build());
-    }
-
-    /// <summary>只把职业 <paramref name="job"/>(2 或 5)的角色脚本做成 <paramref name="state"/>,另一个枪手系职业照旧完整。</summary>
-    private static GameData DataWith(int job, ChrState state)
-    {
-        return Data(job == Gunner ? state : ChrState.Full, job == Female ? state : ChrState.Full);
-    }
-
-    private static OnlineHeroProfile Profile(int job, int growTypeByte = 0x00, int level = 60)
-    {
-        var entry = new OnlineCharacterEntry(9301, Encoding.UTF8.GetBytes("GrowthHero"), 0, (byte)job, (byte)growTypeByte, (byte)level,
-            0, 0, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        return OnlineHeroProfile.FromEntry(entry, 0);
-    }
-
-    private static HeroProgress Hero(int job, int growTypeByte = 0x00, int level = 60, GameData data = null)
-    {
-        HeroProgress progress = HeroProgress.CreateOnline(data ?? Data(), null, Profile(job, growTypeByte, level));
-        Assert.NotNull(progress);
-        return progress;
-    }
-
-    /// <summary>九项属性都等于 S × (项序号 + 1) × 10(十分之一单位)。</summary>
-    private static void AssertStats(long s, StatBlock actual)
-    {
-        Assert.Equal(10 * s * 1, actual.HpMax);
-        Assert.Equal(10 * s * 2, actual.MpMax);
-        Assert.Equal(10 * s * 3, actual.PhysicalAttack);
-        Assert.Equal(10 * s * 4, actual.PhysicalDefense);
-        Assert.Equal(10 * s * 5, actual.MagicalAttack);
-        Assert.Equal(10 * s * 6, actual.MagicalDefense);
-        Assert.Equal(10 * s * 7, actual.InventoryLimit);
-        Assert.Equal(10 * s * 8, actual.MpRegenSpeed);
-        Assert.Equal(10 * s * 9, actual.HitRecovery);
-    }
-
-    private static int[] LearnedFlat(HeroProgress progress)
-    {
-        return progress.Skills.Learned.SelectMany(p => new[] { p.Key, p.Value }).ToArray();
-    }
-
     // ───────────────────────── 规则 A:枪手取自己职业的成长 ─────────────────────────
 
-    // 字节的低四位是成长类型、第 4 到 6 位是觉醒;S 的算法见类说明(手算,逐行):
+    // 字节的低四位是成长类型、第 4 到 6 位是觉醒;S 的算法见 GunnerGrowthWorld 的说明(手算,逐行):
     //   枪手(初始 17,成长类型 1 = 19、成长类型 2 = 23、成长类型 3 = 37,觉醒 1 = 29、觉醒 2 = 31):1~14 级的增量都是 19,所以 15 级 = 17 + 14 × 19 = 283;
     //   成长类型 0、60 级 = 283 + 35 × 19 + 10 × 19 = 1138;成长类型 1:50 级 = 283 + 35 × 23 = 1088,51 级(第 50 级的增量取觉醒块)= 1088 + 29 = 1117,60 级 = 1088 + 10 × 29 = 1378;
     //   觉醒 2 = 1088 + 10 × 31 = 1398(字节 0x71 的觉醒号 7 夹成 2,同值);成长类型 2、没觉醒 = 283 + 45 × 37 = 1948;成长类型 2 + 觉醒 1:它没有觉醒块,50 级以后增量全 0 = 283 + 35 × 37 = 1578;
@@ -283,7 +74,7 @@ public sealed class OnlineGunnerGrowthTests
     {
         var profile = new OnlineHeroProfile(0, 9301, 9302, Gunner, 0, growType, awakening, 60, "GrowthHero", "GrowthClass", 0, null, default, null);
 
-        HeroProgress progress = HeroProgress.CreateOnline(Data(), null, profile);
+        HeroProgress progress = HeroProgress.CreateOnline(MakeData(), null, profile);
 
         Assert.NotNull(progress);
         Assert.True(progress.GrowthFromJob);
@@ -359,7 +150,7 @@ public sealed class OnlineGunnerGrowthTests
     public void The_skill_side_of_a_gunner_does_not_move_with_the_growth_source(int job, int growTypeByte)
     {
         HeroProgress own = Hero(job, growTypeByte, 52);
-        HeroProgress retreated = Hero(job, growTypeByte, 52, DataWith(job, ChrState.JobTagOnly));
+        HeroProgress retreated = Hero(job, growTypeByte, 52, MakeDataWith(job, ChrState.JobTagOnly));
 
         Assert.True(own.GrowthFromJob);
         Assert.False(retreated.GrowthFromJob);
@@ -402,7 +193,7 @@ public sealed class OnlineGunnerGrowthTests
     [InlineData(Female, ChrState.JobTagOnly)]
     public void A_gunner_without_a_usable_own_chr_retreats_to_the_swordman_curve(int job, ChrState state)
     {
-        GameData data = DataWith(job, state);
+        GameData data = MakeDataWith(job, state);
 
         foreach ((int level, int s) in new[] { (60, 129), (16, 41), (1, 11) })
         {
@@ -431,7 +222,7 @@ public sealed class OnlineGunnerGrowthTests
     [InlineData(Female, 41)]
     public void A_gunner_chr_with_only_an_initial_block_is_enough_and_never_grows(int job, int s)
     {
-        GameData data = DataWith(job, ChrState.InitialOnly);
+        GameData data = MakeDataWith(job, ChrState.InitialOnly);
 
         foreach (int level in new[] { 1, 16, 60 })
         {
@@ -483,7 +274,7 @@ public sealed class OnlineGunnerGrowthTests
     [Fact]
     public void An_offline_hero_has_no_job_growth_and_its_growth_indices_are_its_own()
     {
-        GameData data = Data();
+        GameData data = MakeData();
         CharacterGrowth growth = data.GetGrowth(data.GetCharacter(Slayer));
         var hero = new HeroProgress(data.ExpTable, data.SpTable, growth, null, data.ExpRates, 60, -1, 1, 2);
 
