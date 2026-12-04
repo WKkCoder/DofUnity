@@ -23,13 +23,15 @@
   6. 一次原子推送(--dry-run 时在第 5 步后停止),推完再核对远端。
 
 用法:
-  tools/publish-github.sh [--dry-run] [--ssh] [--url 地址] [--twice] [--keep] [--force-branches]
+  tools/publish-github.sh [--dry-run] [--ssh] [--url 地址] [--twice] [--keep] [--force-branches] [--main-only]
     --dry-run          只做审计、脱敏与全部校验,打印发布计划,不推送
     --ssh              用 git@github.com:WKkCoder/DofUnity.git 代替 https 地址
     --url 地址          发布到别的远端(例如本地裸仓库,用来演练)
     --twice            把重写做两遍并比对全部提交号,验证确定性
     --keep             保留临时目录(排错用)
     --force-branches   允许覆盖远端上被改写过的普通分支(main 与标签除外)
+    --main-only        只发布 main 与标签:其余本地分支不进快照、不审计、不推送。
+                       有任务分支正在进行(尚未验收)时用它,免得把没验收的分支推到公开仓库;远端已有的其余引用原样不动
   需要本机有 local.secrets.env(环境变量 DNF_SECRETS_FILE 优先,其次当前工作区、主工作区)。
   推送需要 GitHub 授权:在终端里运行时 git 会自己提示(https 用个人访问令牌当密码;或改用 --ssh 并先把公钥登记到 GitHub)。
 """
@@ -164,6 +166,9 @@ def run(args):
     refs = local_refs(root)
     if MAIN_REF not in refs:
         raise Abort("本地没有 main 分支")
+    if args.main_only:
+        # 只发布 main 与标签:其余分支(多半是进行中、没验收的任务分支)根本不进快照,也就不会被审计、改写或推送
+        refs = OrderedDict((r, v) for r, v in refs.items() if r == MAIN_REF or r.startswith("refs/tags/"))
     heads = [r for r in refs if r.startswith("refs/heads/")]
     tags = [r for r in refs if r.startswith("refs/tags/")]
 
@@ -270,7 +275,9 @@ def run(args):
                 note = "  (--force-branches:用 --force-with-lease 覆盖)"
             say("    %-4s %-34s %s → %s%s" % (names[action], r, short(old), short(new), note))
         extra = sorted(r for r in remote if r not in after and r not in skipped)
-        if extra:
+        if extra and args.main_only:
+            say("  --main-only:远端另有 %d 个引用不在本次范围内,原样不动" % len(extra))
+        elif extra:
             say("  远端另有 %d 个本次没有的引用(不会删除):%s" % (len(extra), "、".join(extra[:6]) + (" …" if len(extra) > 6 else "")))
 
         if args.dry_run:
@@ -311,6 +318,7 @@ def main(argv=None):
     ap.add_argument("--twice", action="store_true")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--force-branches", action="store_true")
+    ap.add_argument("--main-only", action="store_true")
     ap.add_argument("--scrub-file", action="append", default=[], help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     try:

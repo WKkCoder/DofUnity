@@ -609,6 +609,47 @@ class PublishTests(unittest.TestCase):
         self.assertIn("没有推送任何东西", out)
         self.assertEqual(self.remote_refs(), {})
 
+    def test_main_only_publishes_just_main_and_tags(self):
+        rc, out = self.publish("--main-only")
+        self.assertEqual(rc, 0, out)
+        got = self.remote_refs()
+        self.assertEqual(sorted(got), ["refs/heads/main", "refs/tags/v1"], out)
+        self.assertNotIn("没通过审计", out)          # 其余分支(含坏分支)根本没进快照,不会被审计、也不会被点名
+        for ref in got:
+            self.assertEqual(self.remote.git("rev-parse", ref + "^{tree}"), self.src.git("rev-parse", ref + "^{tree}"), ref)
+            self.assertEqual(self.remote.git("rev-list", "--count", ref), self.src.git("rev-list", "--count", ref), ref)
+        dump = self.remote.git("log", "--all", "-p", "--format=%H%n%B")
+        for name, value in SYN:
+            self.assertNotIn(value, dump, name)       # main 的旧提交里带过取值:main-only 一样脱敏
+
+    def test_main_only_leaves_work_branches_out_and_remote_extras_alone(self):
+        self.assertEqual(self.publish()[0], 0)        # 先整体发一次:远端有 good、merged
+        before = self.remote_refs()
+        self.src.git("checkout", "-q", "-b", "wip-task")
+        self.src.commit("wip", {"src/wip.txt": "w\n"})
+        self.src.git("checkout", "-q", "main")
+        self.src.commit("c4 more work", {"src/b.txt": "b\n"})
+        rc, out = self.publish("--main-only")
+        self.assertEqual(rc, 0, out)
+        after = self.remote_refs()
+        self.assert_plan(out, "快进", "refs/heads/main")
+        self.assertNotIn("refs/heads/wip-task", after, out)     # 进行中的任务分支不上公开仓库
+        self.assertIn("--main-only:远端另有", out)
+        for ref in before:
+            if ref != "refs/heads/main":
+                self.assertEqual(after[ref], before[ref], ref)  # 远端已有的其余引用原样不动
+        self.assertNotEqual(after["refs/heads/main"], before["refs/heads/main"])
+        # 不加 --main-only 的发布仍然会带上它(默认行为不变)
+        rc, out = self.publish()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("refs/heads/wip-task", self.remote_refs())
+
+    def test_main_only_dry_run_changes_nothing(self):
+        rc, out = self.publish("--main-only", "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 个分支、1 个标签", out)
+        self.assertEqual(self.remote_refs(), {})
+
     def test_failing_main_aborts_before_anything_is_pushed(self):
         self.src.commit("oops", {"out/x.txt": "x\n"})
         rc, out = self.publish()

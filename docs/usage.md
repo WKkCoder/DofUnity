@@ -331,11 +331,15 @@ tools/publish-github.sh --url ssh://git@ssh.github.com:443/WKkCoder/DofUnity.git
 tools/publish-github.sh                    # 走 https(推送时终端里会提示授权)
 tools/publish-github.sh --twice            # 再把重写做一遍并比对全部提交号,验证确定性(排错用)
 tools/publish-github.sh --force-branches   # 允许覆盖远端上被改写过的普通分支(见下)
+tools/publish-github.sh --main-only        # 只发布 main 与标签:有任务分支正在进行、还没验收时用它(见下)
 ```
 
 ### 发布什么、不发什么
 
 - **发布**:本地全部分支(`refs/heads/*`)与标签(`refs/tags/*`),保留开发过程。任务分支名里的轮次(`r7-…`、`r14-…`)本身就是过程记录。
+- **`--main-only`(2026-12-04 新增)**:只发布 `main` 与标签。其余本地分支不进快照、不审计、不改写、不推送;远端已有的其余引用原样不动(脚本只打个数)。
+  用在"有任务分支正在进行、还没验收"的时候(每完成一项任务就推一次时就是这种情形):分支里的内容在验收之前不该上公开仓库。
+  脱敏、审计、树哈希与提交数校验、对照远端、原子推送与不强推 `main` 的规则与整体发布完全一样;`main` 的提交号与整体发布时相同(重写是确定性的)。
 - **永远不发布**:`refs/original`(`git filter-branch` 留下的脱敏前备份)、`refs/stash`、远程跟踪分支;
   以及 worktree 里没提交的改动与被忽略的文件(`local.secrets.env`、`HANDOFF.json` ……)。
 - 一个引用能不能发,只看**它自己的整段历史**能不能通过审计。不合格的引用被跳过并写明原因,不拖累别的引用;`main` 不合格则整次中止、什么都不推。
