@@ -113,6 +113,112 @@ internal static class GunnerAimKit
         }
     }
 
+    /// <summary>"x,y,z;x,y,z" 形式的怪物清单(z 大于 0 是悬在那个高度上);空串是没有怪物。</summary>
+    public static (double X, double Y, double Z)[] ParseMonsters(string monsters)
+    {
+        if (string.IsNullOrEmpty(monsters))
+        {
+            return Array.Empty<(double, double, double)>();
+        }
+        return monsters.Split(';').Select(p =>
+        {
+            double[] v = p.Split(',').Select(s => double.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+            return (X: v[0], Y: v[1], Z: v[2]);
+        }).ToArray();
+    }
+
+    /// <summary>
+    /// 按职业缓存的合成世界(<see cref="GunShotSpec.WithAimMonsters"/>,一个测试类用一份,类里的每个用例各造自己的会话)与"造会话并把怪物摆到位"。
+    /// </summary>
+    public sealed class Worlds : IDisposable
+    {
+        private readonly Dictionary<int, GunnerLookWorld> _worlds = new Dictionary<int, GunnerLookWorld>();
+
+        public void Dispose()
+        {
+            foreach (GunnerLookWorld w in _worlds.Values)
+            {
+                w.Dispose();
+            }
+        }
+
+        public GunnerLookWorld World(int job)
+        {
+            if (!_worlds.TryGetValue(job, out GunnerLookWorld w))
+            {
+                w = new GunnerLookWorld(GunShotSpec.WithAimMonsters, job);
+                _worlds[job] = w;
+            }
+            return w;
+        }
+
+        /// <summary>造会话:穿第 <paramref name="gun"/> 把标准枪,怪物按清单精确摆到位(只能在第一次 Update 之前摆,见 <see cref="Place"/>)。</summary>
+        public RoomCombatSession Build(int job, int gun, string monsters)
+        {
+            (double X, double Y, double Z)[] list = ParseMonsters(monsters);
+            GunnerLookWorld w = World(job);
+            RoomCombatSession s = w.CreateSession(w.NewHeroWearing(w.Fx.ShotGuns[gun]), false, list.Select(m => (int)m.X).ToArray());
+            for (int i = 0; i < list.Length; i++)
+            {
+                Place(s.Monsters[i], list[i].X, list[i].Y, list[i].Z);
+                Assert.Equal((list[i].X, list[i].Y), (s.Monsters[i].X, s.Monsters[i].Y));         // 前提:怪物确实停在要的位置
+            }
+            return s;
+        }
+    }
+
+    /// <summary>
+    /// 跳射的小台子:第 0 步按跳跃(朝左时同一步按 ←、之后放开,主角原地转身),第 <see cref="AttackStep"/> 步按下攻击键并一直按着;每步 10 毫秒。
+    /// 每放出一颗空中子弹(跳射)就记下步号、那颗子弹,以及放行那一步结束时主角的位置(出生点 = 主角位置 + 枪口偏移)。
+    /// </summary>
+    public sealed class JumpRig
+    {
+        /// <summary>按下攻击键的步号。</summary>
+        public const int AttackStep = 12;
+
+        private int _seen;
+
+        public JumpRig(RoomCombatSession session, bool facingLeft = false)
+        {
+            S = session;
+            FacingLeft = facingLeft;
+            Spy = new Spy(session);
+            _seen = Spy.AirFires.Count;
+        }
+
+        public RoomCombatSession S { get; }
+
+        public bool FacingLeft { get; }
+
+        public Spy Spy { get; }
+
+        /// <summary>已经走过的步数(下一步的步号)。</summary>
+        public int Steps { get; private set; }
+
+        /// <summary>按先后放出来的空中子弹(落地以后地面链放的不记)。</summary>
+        public List<(int Step, HeroProjectile Shot, double HeroX, double HeroY, double HeroZ)> Air { get; }
+            = new List<(int, HeroProjectile, double, double, double)>();
+
+        /// <summary>走 <paramref name="steps"/> 步;<paramref name="beforeStep"/> 在每一步的 Update 之前调用(参数是步号),用来在中途改怪物。</summary>
+        public void Run(int steps, Action<int> beforeStep = null)
+        {
+            for (int n = 0; n < steps; n++)
+            {
+                int i = Steps++;
+                beforeStep?.Invoke(i);
+                Spy.Step = i;
+                S.SkillsHeld = i >= AttackStep ? SkillKeys.Attack : SkillKeys.None;
+                S.Update(10, i == 0 && FacingLeft ? -1 : 0, 0, i == AttackStep, i == 0);
+                // 用间谍的"开火后回调"取子弹:放行那一步子弹就打中怪物消失的(出生点贴着怪物),在子弹表里已经找不到了
+                while (_seen < Spy.AirFires.Count)
+                {
+                    Air.Add((i, Spy.AirFires[_seen].Shot, S.Hero.X, S.Hero.Y, S.Hero.Z));
+                    _seen++;
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// 站着按住攻击键的小台子(地面链):第 0 步是按下的边沿,之后一直按着;方向键按步号给。每放出一发就记下步号与那颗子弹。
     /// </summary>
