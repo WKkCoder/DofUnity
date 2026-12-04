@@ -261,6 +261,9 @@ internal static class GunShots
     /// <summary>下射槽是空串。</summary>
     public const int GroundEmptyDownSlotSubType = 36;
 
+    /// <summary>变异补测:上射、下射 .ptl 都指向"后备"那份(<see cref="FallbackPtl"/>,被动对象没有 [attack info])的枪;地面子弹的攻击信息只能沿用空中攻击自己的。</summary>
+    public const int GroundFallbackSubType = 37;
+
     /// <summary>上面五把"门控缺一条"的枪的武器 [sub type]。</summary>
     public static readonly int[] GroundGateSubTypes = { GroundNoDownSubType, GroundNoUpSubType, GroundShortRowSubType, GroundEmptyUpSlotSubType, GroundEmptyDownSlotSubType };
 

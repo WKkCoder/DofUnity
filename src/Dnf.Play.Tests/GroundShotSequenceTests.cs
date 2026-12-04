@@ -64,10 +64,14 @@ public class GroundShotSequenceTests : IDisposable
         public readonly List<Snap> Log = new List<Snap>();
         private int _step = -1;
 
-        public Rig(GunnerLookWorld w, GroundShotPlan plan, bool facingLeft = false, bool attachPlan = true)
+        public Rig(GunnerLookWorld w, GroundShotPlan plan, bool facingLeft = false, bool attachPlan = true, string attackChr = null)
         {
             Plan = plan;
             Hero = w.Fx.CreateHero(500, 100, facingLeft, HoldFramePolicy.Placeholder);   // 与真会话里枪手的一致:近战普攻的定住帧按占位放行
+            if (attackChr != null)
+            {
+                Hero.LoadAttackMotions(w.Assets, attackChr);                              // 普攻段数换成那份角色脚本的 [attack motion](etc 动作仍是主角色脚本的)
+            }
             if (attachPlan)
             {
                 Hero.GroundShotPlanSource = _ =>
@@ -582,6 +586,80 @@ public class GroundShotSequenceTests : IDisposable
         Assert.Equal((false, false, 0), (rig.Log[141].Active, rig.Log[141].Strikeless, rig.Log[141].Stage));
     }
 
+    [Fact]
+    public void TheSwingAnimationRunsAtTheSwingSpeedNotTheReloadSpeed()
+    {
+        // 挥击速度 2.0、换弹速度 1.0:挥击 1 的动画走墙钟的 2 倍:第 3 步墙钟 40 毫秒 → 动画 80,帧 0;第 5 步墙钟 60 → 动画 120,帧 1(按换弹速度算只有 60,还在帧 0);
+        // 挥击 1 到最后一帧 200 ÷ 2 = 100 毫秒,第 9 步进入连发
+        var rig = new Rig(_w, Plan(swing: 2000, reload: 1000));
+
+        rig.Run(10, Hold());
+
+        Assert.Equal((GroundShotStep.Swing1, 0), (rig.Log[3].Gs, rig.Log[3].Frame));
+        Assert.Equal((GroundShotStep.Swing1, 1), (rig.Log[5].Gs, rig.Log[5].Frame));
+        Assert.Equal(GroundShotStep.Burst, rig.Log[9].Gs);
+    }
+
+    [Fact]
+    public void TheTimeLeftOverWhenTheFinisherEndsCarriesIntoTheReload()
+    {
+        // 换弹速度 3.0:终结弹尾巴 = 100 + 100000 ÷ 3000(整除得 33)= 133 毫秒:第 99 步进终结弹,第 112 步走到 130,第 113 步只要 3 毫秒、余 7 毫秒带进换弹;
+        // 换弹动画 220 ÷ 3 = 73.3 毫秒,带着 7 毫秒的余量,第 120 步回站立(余量丢掉的话要到第 121 步)
+        var rig = new Rig(_w, Plan(reload: 3000));
+
+        rig.Run(125, Hold());
+
+        Assert.Equal(GroundShotStep.Finisher, rig.Log[112].Gs);
+        Assert.Equal(GroundShotStep.Reload, rig.Log[113].Gs);
+        Assert.Equal(GroundShotStep.Reload, rig.Log[119].Gs);
+        Assert.Equal((HeroMotion.Rest, false), (rig.Log[120].Motion, rig.Log[120].Active));
+    }
+
+    [Fact]
+    public void TheMotionClockFollowsTheStepClockInEveryStep()
+    {
+        // 动作时钟(MotionMs:近战判定与攻击动画毫秒都由它来)就是链里当前步的时钟:进入一步归零,之后每步加 10
+        var rig = new Rig(_w, Plan());
+
+        rig.Run(6, Hold());
+        Assert.Equal((GroundShotStep.Swing1, 60L), (rig.Hero.GroundShotStep, rig.Hero.MotionMs));       // 第 5 步:挥击 1 走了 60 毫秒
+        rig.Run(16, Hold());
+        Assert.Equal((GroundShotStep.Burst, 20L), (rig.Hero.GroundShotStep, rig.Hero.MotionMs));        // 第 21 步:第一发进入(第 19 步)后 20 毫秒
+        rig.Run(39, Hold());
+        Assert.Equal((GroundShotStep.Swing2, 110L), (rig.Hero.GroundShotStep, rig.Hero.MotionMs));      // 第 60 步:挥击 2 进入(第 49 步)后 110 毫秒
+    }
+
+    [Fact]
+    public void TheMotionClockIsZeroedTheMomentTheChainEndsAndGoesBackToRest()
+    {
+        // 只点一下:第 53 步连发已等了 340 毫秒;第 54 步到 350 毫秒的尾巴,回站立,动作时钟归零(站立的待机动画从头播)
+        var rig = new Rig(_w, Plan());
+
+        rig.Run(54);
+        Assert.Equal((HeroMotion.Attack, 340L), (rig.Hero.Motion, rig.Hero.MotionMs));
+        rig.Run(1);
+
+        Assert.Equal((HeroMotion.Rest, 0L), (rig.Hero.Motion, rig.Hero.MotionMs));
+    }
+
+    [Fact]
+    public void TheCurrentAnimationPathIsTheChainsOwnMotionInEveryStep()
+    {
+        string Rel(string file) => PvfPath.ResolveRelativeTo(_w.Fx.ChrPath, file);
+        var rig = new Rig(_w, Plan());
+
+        rig.Run(5, Hold());
+        Assert.Equal(Rel("animation/attack1.ani"), rig.Hero.CurrentAnimationPath);          // 第 4 步:挥击 1
+        rig.Run(20, Hold());
+        Assert.Equal(Rel(GunShots.ShootAUpAni), rig.Hero.CurrentAnimationPath);             // 第 24 步:连发 A 上射(不是近战的 attack1)
+        rig.Run(30, Hold());
+        Assert.Equal(Rel("animation/attack2.ani"), rig.Hero.CurrentAnimationPath);          // 第 54 步:挥击 2
+        rig.Run(50, Hold());
+        Assert.Equal(Rel(GunShots.ShootBUpAni), rig.Hero.CurrentAnimationPath);             // 第 104 步:终结弹 B 上射
+        rig.Run(20, Hold());
+        Assert.Equal(Rel(GunShots.ReloadAni), rig.Hero.CurrentAnimationPath);               // 第 124 步:换弹(不是近战的 attack2)
+    }
+
     // ------------------------------------------------------------------ 没有方案或动作缺了:近战普攻一个字节不变
 
     [Fact]
@@ -680,6 +758,30 @@ public class GroundShotSequenceTests : IDisposable
     }
 
     [Fact]
+    public void TheMissingMotionListCountsTheNormalAttackSegmentsToo()
+    {
+        // 普攻读完是 0 段:挥击 1、2 都缺;只有 1 段:只缺挥击 2;两段:不缺(这个世界的五个 etc 动作都读得到)
+        Assert.Equal(new[] { "swing1", "swing2" }, new Rig(_w, Plan(), attackChr: _w.Fx.NoAttackChrPath).Hero.MissingGroundShotMotions());
+        Assert.Equal(new[] { "swing2" }, new Rig(_w, Plan(), attackChr: _w.Fx.OneAttackChrPath).Hero.MissingGroundShotMotions());
+        Assert.Empty(new Rig(_w, Plan()).Hero.MissingGroundShotMotions());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void WithFewerThanTwoNormalAttackSegmentsTheChainNeverStartsAndTheDelegateIsNotAsked(int segments)
+    {
+        var rig = new Rig(_w, Plan(), attackChr: segments == 0 ? _w.Fx.NoAttackChrPath : _w.Fx.OneAttackChrPath);
+        rig.Held = true;
+
+        Snap press = rig.Step(0, 0, true, false);
+
+        Assert.Equal((false, GroundShotStep.None, 0), (press.Active, press.Gs, rig.PlanAsked));
+        // 一段的近战普攻照旧(攻击 1);没有普攻的什么也不会发生
+        Assert.Equal(segments == 0 ? HeroMotion.Rest : HeroMotion.Attack, press.Motion);
+    }
+
+    [Fact]
     public void TheDashAttackStillComesFirstWhenRunning()
     {
         // 奔跑中按攻击键仍是奔跑攻击(链只管站立与行走起手)
@@ -759,5 +861,52 @@ public class GroundShotSequenceTests : IDisposable
 
         Assert.False(rig.Hero.GroundShotActive);
         Assert.Equal((HeroMotion.Attack, 1, "attack2.ani"), (rig.Hero.Motion, rig.Hero.AttackStage, rig.Hero.AttackMotionFile));
+    }
+
+    [Fact]
+    public void ABufferedPressLeftBehindByADroppedChainDoesNotLeakIntoTheNextRound()
+    {
+        // 连发进入后第 22、24 步各按一下(离 tB 还早,缓冲攒到 2);第 26 步被打,链作废但缓冲里的 2 没人清;受击结束回站立,再按一下起新一轮:缓冲从 0 数起
+        var rig = new Rig(_w, Plan());
+        rig.Run(26, new Keys { Press = i => i == 0 || i == 22 || i == 24 });
+        Assert.Equal((GroundShotStep.Burst, 2), (rig.Log[25].Gs, rig.Log[25].Buffer));
+        Assert.True(rig.Hero.BeginHurt(100, 0, 100, false));
+        rig.Run(40, new Keys { Press = _ => false });
+        Assert.Equal(HeroMotion.Rest, rig.Hero.Motion);
+
+        Snap restart = rig.Step(0, 0, true, false);
+
+        Assert.Equal((GroundShotStep.Swing1, 1, 0), (restart.Gs, restart.Count, restart.Buffer));
+    }
+
+    [Fact]
+    public void PlacingTheHeroEmptiesTheBufferOfTheDroppedChain()
+    {
+        var rig = new Rig(_w, Plan());
+        rig.Run(26, new Keys { Press = i => i == 0 || i == 22 || i == 24 });
+        Assert.Equal(2, rig.Hero.GroundShotBuffered);
+
+        rig.Hero.Place(300, 60, false, HeroMotion.Attack, 0);
+
+        Assert.False(rig.Hero.GroundShotActive);
+        Assert.Equal(0, rig.Hero.GroundShotBuffered);
+    }
+
+    [Fact]
+    public void ReloadingTheAttackMotionsGivesTheNextRoundTheNewSwingAnimations()
+    {
+        // 挥击动作按动画对象缓存:两段普攻重新读成对调的(先 attack2 后 attack1)以后,下一轮链播的是新的第 0 段(attack2),不是上一轮缓存下来的 attack1
+        string Rel(string file) => PvfPath.ResolveRelativeTo(_w.Fx.ChrPath, "animation/" + file);
+        var rig = new Rig(_w, Plan());
+        rig.Run(5, Hold());
+        Assert.Equal(Rel("attack1.ani"), rig.Hero.CurrentAnimationPath);
+        rig.Hero.Place(300, 100, false, HeroMotion.Rest, 0);
+        Assert.False(rig.Hero.GroundShotActive);
+        rig.Hero.LoadAttackMotions(_w.Assets, _w.Fx.SwappedAttackChrPath);
+
+        rig.Run(5, Hold());                                         // 键还按着:站立里起新一轮
+
+        Assert.Equal(GroundShotStep.Swing1, rig.Hero.GroundShotStep);
+        Assert.Equal(Rel("attack2.ani"), rig.Hero.CurrentAnimationPath);
     }
 }

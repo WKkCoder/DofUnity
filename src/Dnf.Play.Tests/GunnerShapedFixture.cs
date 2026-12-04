@@ -1022,6 +1022,16 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>M3a(B)追加:门控缺一条的枪,键是武器 [sub type](<see cref="GunShots.GroundGateSubTypes"/>);只有地面链的规格有,否则是 null。</summary>
     public IReadOnlyDictionary<int, LookItem> GroundGateGuns { get; private set; }
 
+    /// <summary>变异补测:武器 [sub type] 是 <see cref="GunShots.GroundFallbackSubType"/>:上射与下射 .ptl 都是"后备"那份,被动对象没有 [attack info];只有地面链的规格有,否则是 null。</summary>
+    public LookItem ShotGunGroundFallback { get; private set; }
+
+    /// <summary>变异补测:与主角色脚本同目录的几个小角色脚本,只在 [attack motion] 上不同(动画路径相对它们所在目录):没有普攻、只有一段、两段对调(先 attack2 后 attack1);只有地面链的规格有。</summary>
+    public string NoAttackChrPath { get; private set; }
+
+    public string OneAttackChrPath { get; private set; }
+
+    public string SwappedAttackChrPath { get; private set; }
+
     /// <summary>
     /// 带子弹数据的夹具。构造函数的参数表末尾是 params,没法再追加可选参数,所以经线程内的一次性待用参数把开关交给构造函数(造完立刻清掉,不影响别的线程与别的夹具)。
     /// </summary>
@@ -1288,6 +1298,18 @@ internal sealed class GunnerShapedFixture : IDisposable
                 gate[subType] = Gun(subType);
             }
             GroundGateGuns = gate;
+
+            // 变异补测:上射与下射都指向"后备"那份 .ptl 的枪(它的被动对象没有 [attack info],地面子弹要沿用空中攻击自己的)
+            Row(GunShots.GroundFallbackSubType, GunShots.JumpPtl(0), upPtl: GunShots.FallbackPtl, downPtl: GunShots.FallbackPtl);
+            ShotGunGroundFallback = Gun(GunShots.GroundFallbackSubType);
+
+            // 变异补测:只有 [rest motion](读完普攻是 0 段)、只有一段普攻、两段对调的小角色脚本;动画沿用主角色脚本的 attack1 / attack2
+            NoAttackChrPath = ChrDir + "g1bnoatk.chr";
+            OneAttackChrPath = ChrDir + "g1bone.chr";
+            SwappedAttackChrPath = ChrDir + "g1bswap.chr";
+            scripts.Add((NoAttackChrPath, NewScript().Tag("[rest motion]").Str("animation/g1b_a.ani").Build()));
+            scripts.Add((OneAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Build()));
+            scripts.Add((SwappedAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack2.ani").Str("animation/attack1.ani").Build()));
         }
 
         // 可破坏的木桶(与出口那个空壳物件不同,放在 breakableobject 目录下):打 1 下就碎。基础动画一帧带受击框(类型 14)
