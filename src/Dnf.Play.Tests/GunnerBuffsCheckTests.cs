@@ -801,6 +801,21 @@ public sealed class GunnerBuffsCheckTests
     }
 
     [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void ThePassiveColumnsTheCheckRequiresAreTheHighestOverTheAmmoBuffsWhateverTheRegistrationOrder(int job)
+    {
+        // 四条弹药制增益共用一条被动,各自引用被动的哪一列不同:要求的列数由其中最大的决定,与登记顺序无关(引用最大列的排在最前面时也一样)
+        List<JobThrowEntry> highestFirst = SkillRecipes.Default.AllJobThrows
+            .OrderByDescending(e => e.Job == job && e.Recipe.Holding != null ? e.Recipe.Holding.PassiveColumn : -1).ToList();
+        int[] columns = highestFirst.Where(e => e.Job == job && e.Recipe.Holding != null).Select(e => e.Recipe.Holding!.PassiveColumn).ToArray();
+        Assert.True(columns.Length == 4 && columns[0] > columns[^1]);                  // 前提:四条,且最大的确实排在最前、各条引用的列确实不同
+        GunnerBuffsCheck.JobReport report = Check(job, throws: highestFirst);
+        Assert.Empty(report.Failures);
+        Assert.Equal((1, 1), (report.PassivesGood, report.PassivesWanted));
+    }
+
+    [Theory]
     [InlineData(JobCombatProfile.GunnerJob, "S04")]
     [InlineData(JobCombatProfile.GunnerJob, "S05")]
     [InlineData(JobCombatProfile.GunnerJob, "S06")]

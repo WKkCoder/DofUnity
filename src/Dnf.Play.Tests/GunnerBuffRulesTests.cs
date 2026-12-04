@@ -538,4 +538,32 @@ public sealed class GunnerBuffRulesTests
             (default(BuffValueMode), default(BuffCondition), default(AdditionalPercentKind), default(ConditionalRateTarget), default(UnwiredCategory)));
         Assert.Equal(UnwiredCategory.None, default(UnwiredColumn).Category);
     }
+
+    // ------------------------------------------------------------------ 变异扫描补:增益的详情给空引用时读作空表
+
+    [Fact]
+    public void ABuffGivenNoEntriesAndNoWhitelistKeepsEmptyListsAndTheCopyForANewRoomCarriesTheDetailAlong()
+    {
+        // 没给属性项表与白名单(空引用)就读作空表,不是空引用;取值方式照存;换房间抄一份时带过去。给了内容就照内容存
+        var buffs = new HeroBuffs();
+        HeroBuff buff = buffs.Apply(SkillA, BuffStat.JumpPower, 0, 60000);
+        buff.SetDetail(null, null, BuffValueMode.Percent);
+        Assert.NotNull(buff.Entries);
+        Assert.Empty(buff.Entries);
+        Assert.NotNull(buff.Whitelist);
+        Assert.Empty(buff.Whitelist);
+        Assert.Equal(BuffValueMode.Percent, buff.Mode);
+
+        HeroBuff copy = buff.CopyWithState();
+        Assert.NotNull(copy.Entries);
+        Assert.Empty(copy.Entries);
+        Assert.NotNull(copy.Whitelist);
+        Assert.Empty(copy.Whitelist);
+        Assert.Equal(BuffValueMode.Percent, copy.Mode);
+
+        buff.SetDetail(new[] { E(7, BuffValueMode.Percent, BuffCondition.None, 25) }, new[] { SkillB, SkillC }, BuffValueMode.Sum);
+        Assert.Equal((7, 25.0), (Assert.Single(buff.Entries).StatType, buff.Entries[0].Value));
+        Assert.Equal(new[] { SkillB, SkillC }, buff.Whitelist);
+        Assert.Equal(BuffValueMode.Sum, buff.Mode);
+    }
 }

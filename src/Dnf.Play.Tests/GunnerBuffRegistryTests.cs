@@ -366,6 +366,16 @@ public sealed class GunnerBuffRegistryTests
     }
 
     [Fact]
+    public void TheWhitelistAndUnwiredBuildersRejectNullNamingTheParameterAndTakeEmptyLists()
+    {
+        BuffRecipe recipe = SkillRecipes.GunnerBuffS24(901);
+        Assert.Equal("skillIds", Assert.Throws<ArgumentNullException>(() => recipe.WithWhitelist(null)).ParamName);
+        Assert.Equal("items", Assert.Throws<ArgumentNullException>(() => recipe.WithUnwired(null)).ParamName);
+        Assert.Empty(recipe.WithWhitelist().SkillWhitelist);
+        Assert.Empty(recipe.WithUnwired().UnwiredColumns);
+    }
+
+    [Fact]
     public void AnUnwiredColumnRejectsEveryNegativeIndexAndAcceptsZero()
     {
         foreach (bool isStatic in new[] { false, true })
