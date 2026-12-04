@@ -27,10 +27,31 @@ namespace Dnf.Play
 
         /// <summary>
         /// 联网主角在服务端档案里的真实职业号(<see cref="OnlineHeroProfile.Job"/>);离线主角是 0。
-        /// 与 <see cref="Job"/> 无关:<see cref="CreateOnline"/> 仍把 <see cref="Job"/> 写成鬼剑士的 0(进度、装备规则、成长都按鬼剑士算),
+        /// 与 <see cref="Job"/> 无关:<see cref="CreateOnline"/> 仍把 <see cref="Job"/> 写成鬼剑士的 0(进度、装备规则都按鬼剑士算;成长也是,
+        /// 只有联网枪手系读到自己职业的角色脚本时例外,见 <see cref="GrowthFromJob"/>),
         /// 这个只读属性只给"要不要走职业自己的战斗路径"的选择器(<see cref="JobCombatGate"/>)用(G-1)。
         /// </summary>
         public int OnlineJob { get; private set; }
+
+        /// <summary>
+        /// 成长(<see cref="BaseStats"/>)是不是取自联网主角<b>自己职业</b>的角色脚本(神枪手线 M2):联网枪手系(职业 2、5,<see cref="JobCombatProfile.IsGunner"/>)
+        /// 读到了自己职业 .chr 的 [initial value] 块时为真;读不到自己的角色脚本、或脚本没有 [initial value](这时退回鬼剑士的成长曲线,不抛异常),
+        /// 以及鬼剑士、其它非鬼剑士职业与离线主角,都是假。
+        /// 只读观察:不改变 <see cref="IsJobFallback"/>(仍真:技能、装备规则、外观还是鬼剑士那一套)、<see cref="Job"/>、<see cref="Growtype"/>、<see cref="Awakening"/> 的含义。
+        /// </summary>
+        public bool GrowthFromJob { get; private set; }
+
+        private int _growthGrowtype;
+        private int _growthAwakening;
+
+        /// <summary>
+        /// 取成长块用的成长类型下标:<see cref="GrowthFromJob"/> 为真时是联网档案里的成长类型(不小于 0),否则就是 <see cref="Growtype"/>。
+        /// 与 <see cref="Growtype"/> 分开,是因为后者同时决定主技能簿的白送技能与技能窗口——枪手仍按鬼剑士的技能表走(<see cref="IsJobFallback"/>),不能跟着档案值变。
+        /// </summary>
+        public int GrowthGrowtype => GrowthFromJob ? _growthGrowtype : Growtype;
+
+        /// <summary>取成长块用的觉醒号:<see cref="GrowthFromJob"/> 为真时是联网档案里的觉醒(夹在 0 到 2),否则就是 <see cref="Awakening"/>。</summary>
+        public int GrowthAwakening => GrowthFromJob ? _growthAwakening : Awakening;
 
         private Func<ItemInfo, bool> _combatWeaponFilter;
         private ItemInfo _combatWeaponChecked;
@@ -151,6 +172,10 @@ namespace Dnf.Play
         /// <summary>
         /// 按联网选中角色在内存中建立主角进度(绝不读写离线 <see cref="HeroSave"/>):
         /// 仅鬼剑士(<see cref="EquipRules.SwordmanJob"/>)套用真实一转与觉醒成长增量;其他职业显式退回鬼剑士基础数据并标记 <see cref="IsJobFallback"/>。
+        /// 例外只在"成长"一件事上(神枪手线 M2):联网枪手系(职业 2、5,<see cref="JobCombatProfile.IsGunner"/>)的属性曲线取自<b>自己职业</b>的 .chr
+        /// (<c>[initial value]</c> 与成长块、觉醒块,成长类型与觉醒按档案值夹取:<see cref="GrowthGrowtype"/>、<see cref="GrowthAwakening"/>,<see cref="GrowthFromJob"/> 为真);
+        /// 自己的角色脚本读不到或没有 <c>[initial value]</c> 时退回鬼剑士曲线(<see cref="GrowthFromJob"/> 为假)。
+        /// 其余一概不变:<see cref="Job"/>、<see cref="Growtype"/>、<see cref="Awakening"/>、技能目录与白送技能、装备规则、外观、<see cref="IsJobFallback"/> 都还是退回鬼剑士那一套。
         /// </summary>
         public static HeroProgress CreateOnline(GameData data, MobRewardTable rewards, OnlineHeroProfile profile)
         {
@@ -168,13 +193,27 @@ namespace Dnf.Play
             {
                 return null;
             }
-            int growtype = fallback ? DefaultGrowtype : Math.Max(0, profile.GrowType);
-            int awakening = fallback ? 0 : Math.Max(0, Math.Min(2, profile.Awakening));
+            int pickedGrowtype = Math.Max(0, profile.GrowType);                       // 档案里的成长类型与觉醒按这个夹取:鬼剑士的进度与枪手的成长块共用这两个值
+            int pickedAwakening = Math.Max(0, Math.Min(2, profile.Awakening));
+            int growtype = fallback ? DefaultGrowtype : pickedGrowtype;
+            int awakening = fallback ? 0 : pickedAwakening;
+            CharacterGrowth growth = data.GetGrowth(chr);
+            bool growthFromJob = false;
+            if (JobCombatProfile.IsGunner(profile.Job))                               // 神枪手线 M2:枪手系的成长取自己职业的 .chr;读不到或没有 [initial value] 就留着鬼剑士的曲线
+            {
+                CharacterDef jobChr = data.GetCharacter(profile.Job);
+                CharacterGrowth jobGrowth = jobChr == null ? null : data.GetGrowth(jobChr);
+                if (jobGrowth != null && jobGrowth.HasInitial)
+                {
+                    growth = jobGrowth;
+                    growthFromJob = true;
+                }
+            }
             ExpTable table = data.ExpTable;
             var progress = new HeroProgress(
                 table,
                 data.SpTable,
-                data.GetGrowth(chr),
+                growth,
                 rewards ?? MobRewardTable.Placeholder(table),
                 data.ExpRates,
                 profile.Level < 1 ? 1 : profile.Level,
@@ -189,6 +228,12 @@ namespace Dnf.Play
             progress.Job = chr.Job;
             progress.IsJobFallback = fallback;
             progress.OnlineJob = profile.Job;
+            if (growthFromJob)
+            {
+                progress.GrowthFromJob = true;                // 成长块的下标另存,不写进 Growtype/Awakening(它们还决定主技能簿的白送技能,枪手仍按鬼剑士的技能表走)
+                progress._growthGrowtype = pickedGrowtype;
+                progress._growthAwakening = pickedAwakening;
+            }
             progress.AttachSkills(SkillCatalog.Load(data, chr.Job), chr.Tags.Lines, grantTotalPoints: true);
             progress.SeedOnlineLook(profile.AppearanceSeed);   // 外观先以角色列表里的紧凑记录起步;进城后收到装备数据再以它为准(T-D)
             return progress;

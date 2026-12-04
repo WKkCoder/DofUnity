@@ -14,7 +14,8 @@ namespace Dnf.Cli.Analysis;
 /// <item><c>profile</c>:枪手(职业 2)与女枪手(职业 5)各走一遍——档案(<see cref="JobCombatProfile.For"/>)的字段与已有的职业表(<see cref="DnfCharacterTitles"/>、
 /// <see cref="EquipRules"/>、<see cref="JobOutfits"/>)一致;角色脚本读得出,[attack motion] 与 [attack info] 各 2 段;基础外观(<see cref="JobCombatProfile.CreateBaseOutfit"/>)有图层、不缺图、不带武器;
 /// 语音表里的标签在 audio.xml 里都有、都解析得到文件;攻击动画定住帧放行策略前后,每一击(两段普攻、冲刺攻击、空中攻击)的时长是多少毫秒
-/// (并且推进主角时实际挥完的时刻与时间表一致);宿主选择函数(<see cref="JobCombatGate.Select"/>)的真值表。</item>
+/// (并且推进主角时实际挥完的时刻与时间表一致);宿主选择函数(<see cref="JobCombatGate.Select"/>)的真值表;
+/// 以及“成长来源”一节(神枪手线 M2,逻辑在 <see cref="GunnerGrowthCheck"/>):联网枪手的属性成长取自自己职业的角色脚本(生命魔法上限与鬼剑士曲线不同、进度字段不变、屏蔽脚本后的退路可达),只输出个数与布尔。</item>
 /// <item><c>combat</c>:用档案造副本房间会话(<see cref="DemoCombat.CreateJobSession"/>,与联网副本宿主同一个入口),每个职业四段:
 /// ① 自动机(<see cref="DungeonBot.NextInRoom"/>)打 <c>--seconds</c>(默认 60)秒:至少命中一次、没有异常、攻击动画没有在同一帧上停留超过 <see cref="StallLimitMs"/> 毫秒、连招打到过第二段,
 /// 主角每挨一次没被挡下的打,就恰好有一条受击(或死亡)语音;② 动作巡礼(房间里没有怪):普攻、起跳、空中攻击、奔跑与冲刺攻击、六个技能键(魔法耗尽时、冷却中、正常放)逐个走到,
@@ -30,7 +31,7 @@ namespace Dnf.Cli.Analysis;
 /// 面板的装备加成只有占位,与空手一样;不一样就是外观链与占位叠加出了毛病——整合之前枪画在手上、占位让位、面板落到 0,每击 1 点)。</item>
 /// </list>
 /// 只输出个数、毫秒数与通过与否;不输出路径、标签名、编号与数值内容(件数与毫秒数来自本机的数据,只在终端看,不要抄进入库的文件)。
-/// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击、枪手技能与真实成长。
+/// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击与枪手技能;成长来源只在 <c>profile</c> 的那一节里核对(<c>combat</c> 的主角是本地主角,<c>look</c> 与 <c>shoot</c> 走联网进度)。
 /// 任何一项不满足以退出码 1 结束。
 /// </summary>
 internal static class GunnerCheck
@@ -140,8 +141,30 @@ internal static class GunnerCheck
             if (Wanted(opts, job))
             {
                 CheckProfile(assets, data, lib, job, tally);
+                CheckGrowthSource(data, job, tally);
             }
         }
+        CheckGrowthControl(data, tally);
+    }
+
+    /// <summary>"成长来源"一节(神枪手线 M2,逻辑在 <see cref="GunnerGrowthCheck"/>):联网枪手的成长取自自己职业的角色脚本,只打印个数与布尔。</summary>
+    private static void CheckGrowthSource(GameData data, int job, Tally tally)
+    {
+        string name = "职业 " + job;
+        Console.WriteLine(name + " 成长来源:");
+        PrintGrowth(GunnerGrowthCheck.Evaluate(data, job), name, tally);
+    }
+
+    /// <summary>成长来源的对照一节:鬼剑士与其它非枪手职业的成长来源不变。</summary>
+    private static void CheckGrowthControl(GameData data, Tally tally)
+    {
+        Console.WriteLine("成长来源对照:");
+        PrintGrowth(GunnerGrowthCheck.EvaluateControl(data), "成长来源对照", tally);
+    }
+
+    private static void PrintGrowth(GunnerGrowthCheck.Report report, string name, Tally tally)
+    {
+        report.Replay(name, tally.Check, Console.WriteLine);
     }
 
     /// <summary>宿主选择函数的真值表(纯逻辑,与数据无关):开关开且职业 2 或 5 才走新路径,其余一律走旧路径。</summary>
