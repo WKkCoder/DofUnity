@@ -295,4 +295,97 @@ public sealed class GunnerRollDamageTests
         using var placeholder = new Arena(new[] { (340, 100) });
         Assert.Throws<InvalidOperationException>(() => placeholder.Session.RollFormulaDamage(Physical(), placeholder.Session.Monsters[0], 1u, default, out _));
     }
+
+
+    // ------------------------------------------------------------------ 变异阶段补:面板自带的百分点与暴击加成同效果相加、人类率与要塞率各落各的
+
+    /// <summary>拿到会话里真正的攻击者面板对象(覆盖的回调拿到的就是它;不带任何效果,什么也不改),用来给面板预先填上自带的百分点与暴击加成。</summary>
+    private static AttackerPanel LivePanel(RoomCombatSession s)
+    {
+        AttackerPanel live = null;
+        s.RollWithPanelOverride(new ShotBuffEffects(0, 0, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f), panel =>
+        {
+            live = panel;
+            return 0;
+        });
+        Assert.NotNull(live);
+        return live;
+    }
+
+    [Fact]
+    public void ThePanelsOwnPercentPointsAndCriticalAddStackWithTheEffectsInsideTheOverrideAndComeBackAfter()
+    {
+        using Arena arena = FormulaArena();
+        RoomCombatSession s = arena.Session;
+        AttackerPanel live = LivePanel(s);
+        live.PhysicalPercent = 10f;                                                                  // 面板自己带的(以后装备与成长会填;这里把"相加而不是顶替"钉住)
+        live.MagicalPercent = 4f;
+        live.CriticalAdd = 0.25f;
+        var effects = new ShotBuffEffects(40, 30, 2.0f, 1.5f, 25f, 12f, 0.5f, 0f, 0f, 0f);
+
+        (int, int, float, float, float) inside = default;
+        s.RollWithPanelOverride(effects, panel =>
+        {
+            inside = (panel.PhysicalAttack, panel.MagicalAttack, panel.PhysicalPercent, panel.MagicalPercent, panel.CriticalAdd);
+            return 0;
+        });
+        // 里面:物攻 int((50 + 40) × 2.0) = 180、魔攻 int((100 + 30) × 1.5) = 195;百分点 10 + 25、4 + 12;暴击加成 0.25 + 0.5
+        Assert.Equal((180, 195, 35f, 16f, 0.75f), inside);
+        // 外面:原样(面板自带的值还在)
+        Assert.Equal((50, 100, 10f, 4f, 0.25f), (live.PhysicalAttack, live.MagicalAttack, live.PhysicalPercent, live.MagicalPercent, live.CriticalAdd));
+    }
+
+    [Fact]
+    public void ThePanelsOwnPercentPointsAndCriticalAddAddUpWithTheBuffsInTheDamage()
+    {
+        using Arena arena = FormulaArena();
+        RoomCombatSession s = arena.Session;
+        MonsterActor m = s.Monsters[0];
+        AttackerPanel live = LivePanel(s);
+        live.PhysicalPercent = 100f;
+        live.MagicalPercent = 50f;
+        live.CriticalAdd = 0.5f;
+
+        // 只有面板自带的:物理 30 × (100 × 0.01 + 1) × (50 / 100 + 1) = 90;魔法 20 × (50 × 0.01 + 1) × (100 / 100 + 1) = 60;暴击再乘 1.5 + 0.5 = 2.0:90 × 2 = 180
+        Assert.Equal((90, 60), (s.RollFormulaDamage(Physical(), m, 1u, default, out _), s.RollFormulaDamage(Magical(), m, 1u, default, out _)));
+        Assert.Equal(180, s.RollFormulaDamage(Physical(Always), m, 1u, default, out _));
+
+        // 挂上增益:附加物理百分点 100、附加魔法百分点 50、暴击加成 50(× 0.01 = 0.5),三项都与面板自带的相加
+        Add(s.Buffs, SkillA, BuffValueMode.Percent, null,
+            E(BuffStatIds.PhysicalAttackPercent, BuffValueMode.Percent, BuffCondition.None, 100),
+            E(BuffStatIds.MagicalAttackPercent, BuffValueMode.Percent, BuffCondition.None, 50));
+        Add(s.Buffs, SkillB, BuffValueMode.Sum, null, E(BuffStatIds.PhysicalCriticalDamage, BuffValueMode.Sum, BuffCondition.None, 50));
+        // 物理百分点 100 + 100 = 200:30 × (200 × 0.01 + 1) × 1.5 = 135;魔法 50 + 50 = 100:20 × (100 × 0.01 + 1) × 2 = 80;
+        // 暴击倍率 1.5 + 0.5 + 0.5 = 2.5:135 × 2.5 = 337.5 向下取整 337
+        Assert.Equal((135, 80), (Roll(s, Physical(), default), Roll(s, Magical(), default)));
+        Assert.Equal(337, Roll(s, Physical(Always), default));
+        // 算完面板还原成自带的值:不带上下文的旧签名再算一次,仍是只有面板自带的数
+        Assert.Equal((90, 60, 180), (s.RollFormulaDamage(Physical(), m, 1u, out _), s.RollFormulaDamage(Magical(), m, 1u, out _), s.RollFormulaDamage(Physical(Always), m, 1u, out _)));
+    }
+
+    [Theory]
+    //          列 B 的落点                          防御方的护甲类别(−1 = 没有)                          条件率 100 + 30 落下:90 × 1.3 = 117;不落:90
+    [InlineData(ConditionalRateTarget.Human, ConditionalDamageRateFlags.HumanArmorCategoryId, 117)]
+    [InlineData(ConditionalRateTarget.Human, ConditionalDamageRateFlags.FortArmorCategoryId, 90)]
+    [InlineData(ConditionalRateTarget.Human, -1, 90)]
+    [InlineData(ConditionalRateTarget.Fort, ConditionalDamageRateFlags.FortArmorCategoryId, 117)]
+    [InlineData(ConditionalRateTarget.Fort, ConditionalDamageRateFlags.HumanArmorCategoryId, 90)]
+    [InlineData(ConditionalRateTarget.Fort, -1, 90)]
+    [InlineData(ConditionalRateTarget.Monster, -1, 117)]
+    [InlineData(ConditionalRateTarget.Monster, ConditionalDamageRateFlags.HumanArmorCategoryId, 90)]
+    [InlineData(ConditionalRateTarget.Monster, ConditionalDamageRateFlags.FortArmorCategoryId, 90)]
+    public void TheColumnBRateLandsOnlyOnADefenderWhoseArmorCategoryMatchesItsTarget(ConditionalRateTarget target, int category, int expected)
+    {
+        using Arena arena = FormulaArena();
+        RoomCombatSession s = arena.Session;
+        if (category >= 0)
+        {
+            s.Monsters[0].AddActCategory(category);
+        }
+        // 一级:列 0(弹药)= 6,列 1(物理百分点)= 100,列 2(条件率)= 30;不要求类型符合,所以上下文不用给 typeMatches
+        var spec = new GunnerHoldingSpec("X1", 0, 0, 1, AdditionalPercentKind.Physical, 2, target, false, 951, 0);
+        SkillDef def = GunnerBuffKit.Def(SkillA, 1, new[] { 100 }, new[] { 1 }, new[] { 100 }, new[] { 0 }, new[] { new[] { 6, 100, 30 } });
+        s.Buffs.LoadHolding(GunnerHolding.Create(spec, SkillA, 1, def, 0, null));
+        Assert.Equal(expected, Roll(s, Physical(), Shot(usesHolding: true)));
+    }
 }

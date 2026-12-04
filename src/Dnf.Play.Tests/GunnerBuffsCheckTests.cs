@@ -12,9 +12,9 @@ namespace Dnf.Play.Tests;
 /// </summary>
 public sealed class GunnerBuffsCheckTests
 {
-    /// <summary>一个合成技能的形状:列数、静态位个数、可见的等级行数、[maximum level]、是不是被动、施法时间、成长类型最高级、取格函数。</summary>
+    /// <summary>一个合成技能的形状:列数、静态位个数、可见的等级行数、[maximum level]、是不是被动、施法时间、成长类型最高级、取格函数、末尾多出的零散值个数、静态位的取值。</summary>
     private sealed record Spec(int Columns, int Statics, int Rows = 3, int MaxLevel = 3, bool Passive = false, int[] CastTime = null, int[] Growtype = null,
-        Func<int, int, int> Cell = null);
+        Func<int, int, int> Cell = null, int Stray = 0, int StaticValue = 1);
 
     private static readonly int[] Cast = { 100, 300 };
 
@@ -72,7 +72,7 @@ public sealed class GunnerBuffsCheckTests
         }
         if (spec.Statics > 0)
         {
-            lines.Add(GunnerBuffKit.Line("[static data]", Enumerable.Repeat(1, spec.Statics).ToArray()));
+            lines.Add(GunnerBuffKit.Line("[static data]", Enumerable.Repeat(spec.StaticValue, spec.Statics).ToArray()));
         }
         Func<int, int, int> cell = spec.Cell ?? ((level, column) => 100 * level + column + 1);
         var flat = new List<int> { spec.Columns };
@@ -82,6 +82,10 @@ public sealed class GunnerBuffsCheckTests
             {
                 flat.Add(cell(level, column));
             }
+        }
+        for (int i = 0; i < spec.Stray; i++)
+        {
+            flat.Add(1);                                                                // 末尾多出的零散值:整数个数不再是列数的整倍数
         }
         lines.Add(GunnerBuffKit.Line("[level info]", flat.ToArray()));
         return new SkillDef(id, "skill/test/m4check_" + id + ".skl", lines.ToArray());
@@ -475,5 +479,254 @@ public sealed class GunnerBuffsCheckTests
         GunnerBuffsCheck.JobReport empty = GunnerBuffsCheck.CheckJob(JobCombatProfile.FemaleGunnerJob, SkillRecipes.Default.AllJobBuffs, SkillRecipes.Default.AllJobThrows,
             new SkillCatalog(JobCombatProfile.FemaleGunnerJob, Array.Empty<SkillDef>()), AllMotionsFine);
         Assert.Equal(5 + 4 + 1, empty.Failures.Count(f => f.Contains("技能脚本读不到")));
+    }
+
+    // ------------------------------------------------------------------ 第三棒变异阶段补的:登记数、数据形状、可学等级、被动共用、动作帧数与核对项计数的规则
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob, "S04")]
+    [InlineData(JobCombatProfile.GunnerJob, "S06")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S05")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S10")]
+    public void ADuplicateAmmoRegistrationFailsLikeADuplicateTimedOneAndIsNotCounted(int job, string label)
+    {
+        List<JobThrowEntry> throws = SkillRecipes.Default.AllJobThrows.Concat(SkillRecipes.Default.AllJobThrows.Where(e => e.Job == job && e.Recipe.Label == label)).ToList();
+        GunnerBuffsCheck.JobReport report = Check(job, throws: throws);
+        // 重复的那一条不计入、也不再往下核对,所以被动引用的最大列号可能跟着变小而多出别的失败(丢掉的恰是引用被动较高列号的那条时);这里只钉"重复恰报一次、且不计数"
+        Assert.Single(report.Failures, f => f.Contains(label) && f.Contains("应恰有一条(实际 2 条)"));
+        Assert.Equal(3, report.AmmoRegistered);
+    }
+
+    [Fact]
+    public void ARegistrationOfAnotherJobUnderTheSameSkillNumberIsNotAClashInEitherDirection()
+    {
+        int job = JobCombatProfile.GunnerJob;
+        const int someOtherJob = 9;
+        // 别的职业在 0x0d 里登记了与本职业 S21 同号的一条,在 0x11 里登记了与本职业 S04 同号的一条:都不算本职业的撞号,也不进本职业的计数
+        ThrowRecipe elsewhereInAmmo = SkillRecipes.GunnerHoldingS04(BuffOf(job, "S21").SkillId, ThrowOf(job, "S04").Holding!.PassiveSkillId);
+        BuffRecipe elsewhereInTimed = SkillRecipes.GunnerBuffS21(ThrowOf(job, "S04").SkillId);
+        List<JobThrowEntry> throws = SkillRecipes.Default.AllJobThrows.Append(new JobThrowEntry(someOtherJob, elsewhereInAmmo)).ToList();
+        List<JobBuffEntry> buffs = SkillRecipes.Default.AllJobBuffs.Append(new JobBuffEntry(someOtherJob, elsewhereInTimed)).ToList();
+        GunnerBuffsCheck.JobReport report = Check(job, buffs: buffs, throws: throws);
+        Assert.Empty(report.Failures);
+        Assert.Equal((5, 4), (report.TimedRegistered, report.AmmoRegistered));
+    }
+
+    [Fact]
+    public void ASkillThatIsNotActiveIsReportedOnceAndItsDataAreNotCheckedAnyFurther()
+    {
+        // 脚本是被动技能、列数与等级行数也对不上:只报"不是主动技能"这一条,不再数列数、等级与时长(也不把它的等级数计进去)
+        GunnerBuffsCheck.JobReport timed = Check(JobCombatProfile.GunnerJob, With("S25", s => s with { Passive = true, Columns = 9, Rows = 1 }));
+        AssertOnlyFailure(timed, "S25", "不是主动技能");
+        Assert.Equal(4 * 3, timed.DurationLevels);
+        GunnerBuffsCheck.JobReport ammo = Check(JobCombatProfile.FemaleGunnerJob, With("S05", s => s with { Passive = true, Columns = 9, Rows = 1 }));
+        AssertOnlyFailure(ammo, "S05", "不是主动技能");
+        Assert.Equal(3 * 3, ammo.AmmoLevels);
+    }
+
+    [Fact]
+    public void AnAmmoBuffWhoseScriptIsPassiveIsNotAnActiveSkillEither()
+    {
+        AssertOnlyFailure(Check(JobCombatProfile.GunnerJob, With("S06", s => s with { Passive = true })), "S06", "不是主动技能");
+        AssertOnlyFailure(Check(JobCombatProfile.FemaleGunnerJob, With("S04", s => s with { Passive = true })), "S04", "不是主动技能");
+    }
+
+    [Theory]
+    [InlineData("S22", 1)]
+    [InlineData("S25", 2)]
+    [InlineData("S06", 1)]
+    [InlineData("S05", 4)]
+    public void ALevelTableWhoseValueCountIsNotAWholeNumberOfRowsFailsTheShapeCheckEvenWithEnoughRows(string label, int stray)
+    {
+        GunnerBuffsCheck.JobReport report = Check(JobCombatProfile.GunnerJob, With(label, s => s with { Stray = stray }));
+        AssertOnlyFailure(report, label, "结构不自洽或行数不到最高级");
+    }
+
+    [Theory]
+    [InlineData("S23")]
+    [InlineData("S10")]
+    public void AMaximumLevelOfZeroFailsTheShapeCheckAndTheLearnableLevelsAndTheValueChecksToo(string label)
+    {
+        GunnerBuffsCheck.JobReport report = Check(JobCombatProfile.FemaleGunnerJob, With(label, s => s with { MaxLevel = 0 }));
+        Assert.Equal(3, report.Failures.Count);
+        Assert.Contains(report.Failures, f => f.Contains(label) && f.Contains("结构不自洽或行数不到最高级"));
+        Assert.Contains(report.Failures, f => f.Contains(label) && f.Contains("没有可学等级"));
+        Assert.Contains(report.Failures, f => f.Contains(label) && (f.Contains("时长列") || f.Contains("弹药数列")));
+    }
+
+    [Fact]
+    public void AnAmmoBuffWithNoLearnableLevelFailsBothTheLevelCountAndTheAmmoCountChecks()
+    {
+        GunnerBuffsCheck.JobReport report = Check(JobCombatProfile.GunnerJob, With("S10", s => s with { Growtype = new[] { 0, 0 } }));
+        Assert.Equal(2, report.Failures.Count);
+        Assert.Contains(report.Failures, f => f.Contains("S10") && f.Contains("没有可学等级"));
+        Assert.Contains(report.Failures, f => f.Contains("S10") && f.Contains("弹药数列"));
+        Assert.Equal(3 * 3, report.AmmoLevels);                                        // 另三条各 3 级,这一条一级也没数
+    }
+
+    [Fact]
+    public void APassiveWithNoLearnableLevelFailsBothTheLevelCountAndTheNonNegativeChecks()
+    {
+        GunnerBuffsCheck.JobReport report = Check(JobCombatProfile.GunnerJob, With("Pa", s => s with { Growtype = new[] { 0, 0 } }));
+        Assert.Equal(2, report.Failures.Count);
+        Assert.Contains(report.Failures, f => f.Contains("被动") && f.Contains("没有可学等级"));
+        Assert.Contains(report.Failures, f => f.Contains("被动") && f.Contains("被引用的列"));
+        Assert.Equal((0, 1), (report.PassivesGood, report.PassivesWanted));
+    }
+
+    [Fact]
+    public void AnActiveScriptInThePassiveSlotIsReportedOnceAndItsShapeIsNotCheckedFurther()
+    {
+        GunnerBuffsCheck.JobReport report = Check(JobCombatProfile.GunnerJob, With("Pa", s => s with { Passive = false, Columns = 1 }));
+        AssertOnlyFailure(report, "被动", "不是被动技能");
+        Assert.Equal((0, 1), (report.PassivesGood, report.PassivesWanted));
+    }
+
+    [Fact]
+    public void ANegativePassiveValueAnywhereInTheReferencedColumnsAndLearnableLevelsFailsAndZeroIsFine()
+    {
+        foreach ((int badLevel, int badColumn) in new[] { (1, 0), (1, 1), (3, 0), (3, 1) })
+        {
+            Func<int, int, int> cell = (level, column) => level == badLevel && column == badColumn ? -1 : 3;
+            AssertOnlyFailure(Check(JobCombatProfile.GunnerJob, With("Pa", s => s with { Cell = cell })), "被动", "被引用的列在某个可学等级上是负数");
+        }
+        GunnerBuffsCheck.JobReport zero = Check(JobCombatProfile.GunnerJob, With("Pa", s => s with { Cell = (level, column) => 0 }));
+        Assert.Empty(zero.Failures);
+        Assert.Equal(1, zero.PassivesGood);
+    }
+
+    [Fact]
+    public void TwoDifferentPassivesAmongTheAmmoBuffsFailTheSharedPassiveCheck()
+    {
+        int job = JobCombatProfile.GunnerJob;
+        int passiveId = ThrowOf(job, "S04").Holding!.PassiveSkillId;
+        ThrowRecipe other = SkillRecipes.GunnerHoldingS06(ThrowOf(job, "S06").SkillId, passiveId + 1);
+        List<JobThrowEntry> throws = SkillRecipes.Default.AllJobThrows.Where(e => !(e.Job == job && e.Recipe.Label == "S06")).Append(new JobThrowEntry(job, other)).ToList();
+        GunnerBuffsCheck.JobReport report = Check(job, throws: throws);
+        Assert.Contains(report.Failures, f => f.Contains("应共用同一条被动(实际 2 条)"));
+        Assert.Equal(2, report.PassivesWanted);
+    }
+
+    [Fact]
+    public void WithNoAmmoBuffRegisteredThereIsNoPassiveToShareAndNothingToComplainAboutOnThatScore()
+    {
+        int job = JobCombatProfile.FemaleGunnerJob;
+        List<JobThrowEntry> throws = SkillRecipes.Default.AllJobThrows.Where(e => e.Job != job).ToList();
+        GunnerBuffsCheck.JobReport report = Check(job, throws: throws);
+        Assert.Equal(4, report.Failures.Count);                                       // 只有四条弹药制增益各一条"应恰有一条(实际 0 条)"
+        Assert.All(report.Failures, f => Assert.Contains("应恰有一条(实际 0 条)", f));
+        Assert.Equal((0, 0, 0), (report.AmmoRegistered, report.PassivesWanted, report.PassivesGood));
+    }
+
+    [Fact]
+    public void ATimedBuffNeedsABuffMotionWithAtLeastOneFrame()
+    {
+        Assert.Empty(Check(JobCombatProfile.GunnerJob, motion: _ => new GunnerBuffsCheck.MotionFacts(1, false)).Failures);
+    }
+
+    [Fact]
+    public void AnAmmoBuffsChargePoseWithNoFrameFailsAndOneWithASingleFramePasses()
+    {
+        GunnerBuffsCheck.JobReport empty = Check(JobCombatProfile.GunnerJob,
+            motion: tag => tag == "[throw motion 1-1]" ? new GunnerBuffsCheck.MotionFacts(0, false) : new GunnerBuffsCheck.MotionFacts(3, false));
+        Assert.Equal(4, empty.Failures.Count);
+        Assert.All(empty.Failures, f => Assert.Contains("[throw motion 1-1]", f));
+        Assert.Empty(Check(JobCombatProfile.GunnerJob, motion: tag => tag.StartsWith("[throw") ? new GunnerBuffsCheck.MotionFacts(1, false) : new GunnerBuffsCheck.MotionFacts(3, false)).Failures);
+    }
+
+    [Fact]
+    public void ANegativeStageOneDurationSlotFailsAndZeroIsFine()
+    {
+        AssertOnlyFailure(Check(JobCombatProfile.GunnerJob, With("S06", s => s with { StaticValue = -1 })), "S06", "阶段 1 的时长位是负数");
+        Assert.Empty(Check(JobCombatProfile.GunnerJob, With("S06", s => s with { StaticValue = 0 })).Failures);
+    }
+
+    // ------------------------------------------------------------------ 核对项计数
+
+    [Fact]
+    public void EveryCheckIsCountedAndOnlyTheFailedOnesAreRecordedWithTheirText()
+    {
+        var report = new GunnerBuffsCheck.JobReport(JobCombatProfile.GunnerJob);
+        report.Check(true, "a");
+        report.Check(false, "b");
+        report.Check(true, "c");
+        report.Check(false, "d");
+        Assert.Equal(4, report.Checks);
+        Assert.Equal(new[] { "b", "d" }, report.Failures);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void AConsistentCatalogRunsTheHandCountedNumberOfChecks(int job)
+    {
+        // 登记:九条各 2 项(条数、跨族撞号)= 18;限时增益每条 8 项(类别词、主动、形状 3 项、可学等级、时长列、动作)= 40;
+        // 弹药制增益每条 13 项(类别词、主动、形状 3 项加静态位 1 项、施法时间、阶段 1 时长位、可学等级、弹药列、列 A 与 B、两段动作)= 52;被动:共用 1 项加那一条的 6 项(类型、形状 3 项、可学等级、非负)= 7
+        Assert.Equal(18 + 40 + 52 + 7, Check(job).Checks);
+    }
+
+    // ------------------------------------------------------------------ 登记引用量与分类的规则(合成配方,手算;真实登记碰不到的分支也要钉住)
+
+    private static BuffRecipe SyntheticTimed(int durationColumn, int primaryStatic, int primaryColumn, params BuffStatEntry[] extras)
+    {
+        BuffRecipe recipe = new BuffRecipe(901, BuffStat.MagicalAttack, durationColumn, primaryStatic, primaryColumn).WithLabel("X1");
+        return extras.Length == 0 ? recipe : recipe.WithExtraStats(extras);
+    }
+
+    private static BuffStatEntry SyntheticExtra(int staticIndex, int column, UnwiredCategory category)
+    {
+        return new BuffStatEntry(BuffStatIds.InternalRobotStrength, staticIndex, column, 1.0, BuffValueMode.Sum, BuffCondition.None, category);
+    }
+
+    private static ThrowRecipe SyntheticAmmo(int shootStatic, int ammoColumn, int columnA, int columnB, int[] listColumns = null, params UnwiredColumn[] unwired)
+    {
+        List<UnwiredColumn> list = (listColumns ?? Array.Empty<int>()).Select(c => new UnwiredColumn(false, c, UnwiredCategory.FreezeLevel)).ToList();
+        var spec = new GunnerHoldingSpec("X1", 0, ammoColumn, columnA, AdditionalPercentKind.Physical, columnB, ConditionalRateTarget.None, false, 951, 0, list, unwired);
+        return ThrowRecipe.ForHolding(901, shootStatic, 1, spec);
+    }
+
+    [Fact]
+    public void TheTimedFootprintIsTheHighestOfTheDurationColumnTheAmountSourcesAndTheUnwiredItems()
+    {
+        Assert.Equal((7, -1), GunnerBuffsCheck.Footprint(SyntheticTimed(7, -1, 2)));                                                         // 时长列最大
+        Assert.Equal((6, -1), GunnerBuffsCheck.Footprint(SyntheticTimed(1, -1, 3,
+            SyntheticExtra(-1, 6, UnwiredCategory.RobotStrength), SyntheticExtra(-1, 2, UnwiredCategory.RobotStrength))));                   // 额外属性的取数列最大
+        Assert.Equal((0, 0), GunnerBuffsCheck.Footprint(SyntheticTimed(0, 0, -1)));                                                          // 取数来源是静态位 0:进静态位、不进列
+        Assert.Equal((0, 5), GunnerBuffsCheck.Footprint(SyntheticTimed(0, 3, -1,
+            SyntheticExtra(5, -1, UnwiredCategory.RobotStrength), SyntheticExtra(1, -1, UnwiredCategory.RobotStrength))));                   // 静态位取最大下标
+        Assert.Equal((4, 9), GunnerBuffsCheck.Footprint(SyntheticTimed(0, -1, 1).WithUnwired(
+            new UnwiredColumn(true, 9, UnwiredCategory.ShotCap), new UnwiredColumn(false, 4, UnwiredCategory.ShotCap), new UnwiredColumn(true, 2, UnwiredCategory.ShotCap))));   // 未接线项:列与静态位各取最大
+    }
+
+    [Fact]
+    public void TheAmmoFootprintIsTheHighestOfTheThreeColumnsTheListedColumnsTheUnwiredItemsAndTheStageOneSlot()
+    {
+        Assert.Equal((9, 2), GunnerBuffsCheck.Footprint(SyntheticAmmo(2, 9, 3, 4)));                                                         // 弹药数列最大
+        Assert.Equal((8, 2), GunnerBuffsCheck.Footprint(SyntheticAmmo(2, 1, 8, 4)));                                                         // 列 A 最大
+        Assert.Equal((7, 2), GunnerBuffsCheck.Footprint(SyntheticAmmo(2, 1, 3, 7)));                                                         // 列 B 最大
+        Assert.Equal((5, 0), GunnerBuffsCheck.Footprint(SyntheticAmmo(0, 1, 1, 1, new[] { 5 })));                                            // 异常状态表的列最大
+        Assert.Equal((3, 8), GunnerBuffsCheck.Footprint(SyntheticAmmo(5, 1, 2, 3, null, new UnwiredColumn(true, 8, UnwiredCategory.ShotCap))));   // 未接线静态位比阶段 1 时长位大
+        Assert.Equal((3, 6), GunnerBuffsCheck.Footprint(SyntheticAmmo(6, 1, 2, 3, null, new UnwiredColumn(true, 4, UnwiredCategory.ShotCap))));   // 阶段 1 时长位比未接线静态位大
+        Assert.Equal((9, 1), GunnerBuffsCheck.Footprint(SyntheticAmmo(1, 0, 0, 0, new[] { 6 }, new UnwiredColumn(false, 9, UnwiredCategory.ShotCap))));   // 未接线的列
+        Assert.Equal((0, 0), GunnerBuffsCheck.Footprint(SyntheticAmmo(0, 0, 0, 0)));
+    }
+
+    [Fact]
+    public void ClassifyingATimedRecipeCountsTheConsumedEntriesAndListsTheOthersAsColumnOrStaticSlots()
+    {
+        BuffRecipe recipe = SyntheticTimed(0, -1, 1,
+            SyntheticExtra(0, -1, UnwiredCategory.RobotStrength), SyntheticExtra(-1, 5, UnwiredCategory.RobotMaxHp))
+            .WithUnwired(new UnwiredColumn(true, 7, UnwiredCategory.ShotCap), new UnwiredColumn(false, 0, UnwiredCategory.HitRate));
+        var items = new List<GunnerBuffsCheck.DataItem>();
+        int consumed = 0;
+        GunnerBuffsCheck.Classify(recipe, items, ref consumed);
+        Assert.Equal(1, consumed);                                                     // 只有主属性(魔法攻击、加和)有消费者
+        Assert.Equal(
+            new[]
+            {
+                ("X1", true, 0, UnwiredCategory.RobotStrength), ("X1", false, 5, UnwiredCategory.RobotMaxHp),
+                ("X1", true, 7, UnwiredCategory.ShotCap), ("X1", false, 0, UnwiredCategory.HitRate),
+            },
+            items.Select(i => (i.Label, i.IsStatic, i.Index, i.Category)).ToArray());
     }
 }

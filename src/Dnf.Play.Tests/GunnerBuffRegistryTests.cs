@@ -339,4 +339,41 @@ public sealed class GunnerBuffRegistryTests
             Assert.Empty(ThrowOf(job, "S10").Holding.Unwired);
         }
     }
+
+
+    // ------------------------------------------------------------------ 变异阶段补:S22 的占位属性号、小构造器的参数校验
+
+    [Fact]
+    public void TheFloatPowerBuffTakesTheInternalFloatPowerPlaceholderAsItsPrimaryStatAndNoOtherBuffDoes()
+    {
+        foreach (int job in Gunners)
+        {
+            Assert.Equal((BuffStat)BuffStatIds.InternalFloatPower, BuffOf(job, "S22").Stat);
+            foreach (string other in new[] { "S21", "S23", "S24", "S25" })
+            {
+                Assert.NotEqual((BuffStat)BuffStatIds.InternalFloatPower, BuffOf(job, other).Stat);
+            }
+        }
+    }
+
+    [Fact]
+    public void TheLabelBuilderRejectsNullButTakesAnEmptyString()
+    {
+        BuffRecipe recipe = SkillRecipes.GunnerBuffS24(901);
+        Assert.Throws<ArgumentNullException>(() => recipe.WithLabel(null));
+        Assert.Equal("", recipe.WithLabel("").Label);
+        Assert.Equal("X9", recipe.WithLabel("X9").Label);
+    }
+
+    [Fact]
+    public void AnUnwiredColumnRejectsEveryNegativeIndexAndAcceptsZero()
+    {
+        foreach (bool isStatic in new[] { false, true })
+        {
+            UnwiredColumn zero = new UnwiredColumn(isStatic, 0, UnwiredCategory.FloatPower);
+            Assert.Equal((isStatic, 0, UnwiredCategory.FloatPower), (zero.IsStatic, zero.Index, zero.Category));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new UnwiredColumn(isStatic, -1, UnwiredCategory.FloatPower));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new UnwiredColumn(isStatic, -2, UnwiredCategory.FloatPower));
+        }
+    }
 }

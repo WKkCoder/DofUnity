@@ -1,6 +1,7 @@
 using Dnf.Game;
 using Dnf.Render;
 using Dnf.Render.Tests;
+using Dnf.Script;
 
 namespace Dnf.Play.Tests;
 
@@ -371,9 +372,12 @@ public sealed class GunnerAmmoTests
         RoomCombatSession s = arena.Session;
         CastAndLoad(arena, 200);
         arena.Run(ShootMs);
-        while (s.HeroFiredOneShot())
+        int fired = 0;
+        while (fired < 100 && s.HeroFiredOneShot())                                                   // 带上限:消耗接口写坏成永远返回真时由下面的断言杀掉,不靠超时
         {
+            fired++;
         }
+        Assert.Equal(12, fired);
         arena.Run(GunnerBuffRules.FadeWindowMs);                                                      // 打光之后淡出走完,失效
         Assert.False(s.Buffs.Holding.Active);
         Assert.Equal(1, s.Buffs.HoldingExpired);
@@ -498,9 +502,12 @@ public sealed class GunnerAmmoTests
         Assert.Equal((7, 6), (from.Ammo, copy.Ammo));
 
         // 淡出状态也抄:原来的把弹药打光、淡出走了一半,再抄一份,抄的那份接着从剩下的时间走
-        while (from.Consume())
+        int rest = 0;
+        while (rest < 100 && from.Consume())                                                           // 带上限,理由同上
         {
+            rest++;
         }
+        Assert.Equal(7, rest);
         s.Buffs.Advance(500);
         var later = new HeroBuffs();
         later.CopyStateFrom(s.Buffs);
@@ -521,5 +528,180 @@ public sealed class GunnerAmmoTests
         Assert.NotNull(target.Holding);
         target.CopyStateFrom(source);                                                                  // 抄一个没有持有物的容器:目标的持有物也没了
         Assert.Null(target.Holding);
+    }
+
+
+    // ------------------------------------------------------------------ 变异阶段补:持有物的取值边界、摘除后不再耗弹、淡出钉零、复制保留失效、规格校验
+
+    /// <summary>直接按登记的规格建一个持有物(不经会话):技能等级 <paramref name="level"/>、被动等级 <paramref name="passiveLevel"/>(≥ 1 时给被动的技能数据)。</summary>
+    private static GunnerHolding Hold(string label, int level = 2, int passiveLevel = 2)
+    {
+        return GunnerHolding.Create(Recipe(label).Holding, SkillId, level, Def(), passiveLevel, passiveLevel >= 1 ? PassiveDef() : null);
+    }
+
+    private static GunnerHoldingSpec Spec(string label = "X1", int ammoColumn = 0, int columnA = 1, int columnB = 2, int passiveSkillId = PassiveId, int passiveColumn = 0)
+    {
+        return new GunnerHoldingSpec(label, 0, ammoColumn, columnA, AdditionalPercentKind.Physical, columnB, ConditionalRateTarget.Monster, true, passiveSkillId, passiveColumn);
+    }
+
+    [Fact]
+    public void ThePassiveBonusNeedsBothALearnedLevelAndTheSkillDataAndOneLevelIsEnough()
+    {
+        GunnerHoldingSpec spec = Recipe("S04").Holding;
+        SkillDef passive = PassiveDef();
+        GunnerHolding learned = GunnerHolding.Create(spec, SkillId, 2, Def(), 2, passive);
+        Assert.Equal((4, 12), (learned.PassiveBonus, learned.Ammo));                                  // 弹药 8 + 被动 2 级第 0 列 4
+        GunnerHolding levelOne = GunnerHolding.Create(spec, SkillId, 2, Def(), 1, passive);
+        Assert.Equal((3, 11), (levelOne.PassiveBonus, levelOne.Ammo));                                // 1 级正好算学会:第 0 列 3
+        foreach (int level in new[] { 0, -1 })
+        {
+            // 没学会、被动的技能数据却在手:加成仍是 0(数据表读 0 级会落到第一行的 3,不能因此凭空多出一笔加成)
+            GunnerHolding unlearned = GunnerHolding.Create(spec, SkillId, 2, Def(), level, passive);
+            Assert.Equal((0, 8), (unlearned.PassiveBonus, unlearned.Ammo));
+        }
+        GunnerHolding noData = GunnerHolding.Create(spec, SkillId, 2, Def(), 2, null);                // 学会了、被动的技能数据读不到:加成 0
+        Assert.Equal((0, 8), (noData.PassiveBonus, noData.Ammo));
+    }
+
+    [Fact]
+    public void WithoutSkillDataEveryColumnReadsAsZeroAndASpecIsRequired()
+    {
+        GunnerHoldingSpec s05 = Recipe("S05").Holding;
+        GunnerHolding bare = GunnerHolding.Create(s05, SkillId, 2, null, 0, null);
+        Assert.Equal((0, 0, 0, 0, 0), (bare.Ammo, bare.ColumnA, bare.ColumnB, bare.PassiveBonus, bare.Consumed));
+        Assert.Equal(new[] { 0, 0, 0 }, bare.List.ToArray());                                          // 列表有三项,每项都读 0
+        GunnerHolding bonusOnly = GunnerHolding.Create(s05, SkillId, 2, null, 2, PassiveDef());         // 技能数据读不到、被动读得到:弹药就是被动加成
+        Assert.Equal((4, 4, 0, 0), (bonusOnly.Ammo, bonusOnly.PassiveBonus, bonusOnly.ColumnA, bonusOnly.ColumnB));
+        Assert.Throws<ArgumentNullException>(() => GunnerHolding.Create(null, SkillId, 2, Def(), 2, PassiveDef()));
+    }
+
+    [Fact]
+    public void ARemovedHoldingCanNoLongerBeConsumedAndKeepsItsAmmoAndStaysOutOfTheFade()
+    {
+        var buffs = new HeroBuffs();
+        GunnerHolding first = Hold("S04");
+        GunnerHolding second = Hold("S06");
+        buffs.LoadHolding(first);
+        Assert.True(first.Consume());
+        buffs.LoadHolding(second);                                                                     // 先放的被后放的顶掉
+        Assert.False(first.Active);
+        Assert.False(first.Consume());
+        Assert.Equal((11, 1, false), (first.Ammo, first.Consumed, first.Fading));                      // 摘掉之后一发也没再扣
+        buffs.Clear();                                                                                 // 倒下清空:同样摘掉
+        Assert.False(second.Active);
+        Assert.False(second.Consume());
+        Assert.Equal((12, 0, false), (second.Ammo, second.Consumed, second.Fading));
+    }
+
+    [Fact]
+    public void TheConsumedCountGrowsByExactlyOnePerAcceptedShotAndNotAtAllForRefusedOnes()
+    {
+        GunnerHolding h = Hold("S06", level: 1, passiveLevel: 0);                                      // 弹药 6
+        for (int shot = 1; shot <= 6; shot++)
+        {
+            Assert.True(h.Consume());
+            Assert.Equal((6 - shot, shot), (h.Ammo, h.Consumed));
+        }
+        Assert.False(h.Consume());                                                                     // 淡出期间不收
+        Assert.False(h.Consume());
+        Assert.Equal((0, 6), (h.Ammo, h.Consumed));
+    }
+
+    [Fact]
+    public void WhenTheFadeWindowEndsTheCountdownIsPinnedAtZeroAndStillCountsAsFading()
+    {
+        GunnerHolding h = Hold("S06", level: 1, passiveLevel: 0);                                      // 弹药 6
+        for (int shot = 0; shot < 6; shot++)
+        {
+            Assert.True(h.Consume());
+        }
+        Assert.Equal((true, 1200.0), (h.Fading, h.FadeLeftMs));                                        // 打光:淡出窗口 1200 毫秒
+        Assert.False(h.Advance(1199.5));                                                               // 还差 0.5 毫秒
+        Assert.Equal((true, true, 0.5), (h.Active, h.Fading, h.FadeLeftMs));
+        Assert.True(h.Advance(100));                                                                   // 走过头 99.5 毫秒:这一步刚好失效
+        Assert.Equal((false, true, 0.0), (h.Active, h.Fading, h.FadeLeftMs));                          // 倒计时钉在 0(不是 −99.5),仍算已启动的淡出
+        Assert.False(h.Advance(100));                                                                  // 失效之后再走也不变
+        Assert.Equal((false, true, 0.0), (h.Active, h.Fading, h.FadeLeftMs));
+        Assert.False(h.Consume());                                                                     // 失效且淡出:不收
+    }
+
+    [Fact]
+    public void AnExpiredHoldingStaysExpiredWhenTheContainerIsCopied()
+    {
+        var source = new HeroBuffs();
+        source.LoadHolding(Hold("S06", level: 1, passiveLevel: 0));                                    // 弹药 6
+        for (int shot = 0; shot < 6; shot++)
+        {
+            Assert.True(source.Holding.Consume());
+        }
+        source.Advance(1200);                                                                          // 淡出走满:失效(失效的持有物仍留在槽里,直到被顶掉)
+        Assert.False(source.Holding.Active);
+
+        var target = new HeroBuffs();
+        target.CopyStateFrom(source);
+        GunnerHolding copy = target.Holding;
+        Assert.NotNull(copy);
+        Assert.NotSame(source.Holding, copy);
+        Assert.Equal((false, 0, true, 0.0, 6), (copy.Active, copy.Ammo, copy.Fading, copy.FadeLeftMs, copy.Consumed));
+        Assert.False(copy.Consume());                                                                  // 抄过去的也不会"复活"
+        Assert.Equal(6, copy.Consumed);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void EachColumnNumberOfAHoldingSpecAcceptsZeroAndRejectsNegatives(int which)
+    {
+        // 0 弹药列、1 列 A、2 列 B、3 被动列:四个都只拒绝负数,0 是合法的列号
+        GunnerHoldingSpec Make(int value)
+        {
+            return Spec(ammoColumn: which == 0 ? value : 0, columnA: which == 1 ? value : 1, columnB: which == 2 ? value : 2, passiveColumn: which == 3 ? value : 0);
+        }
+        GunnerHoldingSpec zero = Make(0);
+        Assert.Equal((0, which == 1 ? 0 : 1, which == 2 ? 0 : 2, 0), (zero.AmmoColumn, zero.ColumnA, zero.ColumnB, zero.PassiveColumn));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Make(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Make(-7));
+    }
+
+    [Fact]
+    public void AHoldingSpecNeedsAPositivePassiveSkillIdAndALabelButTheLabelMayBeEmpty()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Spec(passiveSkillId: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Spec(passiveSkillId: -5));
+        Assert.Equal(1, Spec(passiveSkillId: 1).PassiveSkillId);
+        Assert.Throws<ArgumentNullException>(() => Spec(label: null));
+        Assert.Equal("", Spec(label: "").Label);
+    }
+
+    // ------------------------------------------------------------------ 建槽:弹药制增益的槽带着"按技能号找技能"的函数(TH07、TH08)
+
+    [Fact]
+    public void TheSlotBuiltForAHoldingRecipeCarriesTheSkillLookupSoThePassiveCanBeReadWhenTheHoldingLoads()
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        var data = new GameData(new PvfScriptSource(assets.Pvf));
+        CharacterDef baseChr = data.GetCharacter(0);
+        var chr = new CharacterDef(JobCombatProfile.GunnerJob, baseChr.Path, baseChr.Tags.Lines);
+        var book = new SkillBook(SkillCatalog.Load(data, 0));
+        book.SetGiven(SkillGrants.Read(chr.Tags.Lines, 0));
+        var levels = book.Learned.Where(kv => kv.Key != AvatarFixture.WaveSkill).ToList();
+        levels.Add(new KeyValuePair<int, int>(AvatarFixture.WaveSkill, 1));
+        book.Restore(levels, new List<KeyValuePair<int, int>> { new KeyValuePair<int, int>(0, AvatarFixture.WaveSkill) }, 0, 0);
+        var spec = new GunnerHoldingSpec("X1", 0, 0, 1, AdditionalPercentKind.Physical, 2, ConditionalRateTarget.None, false, AvatarFixture.MagicBuffSkill, 0);
+        SkillRecipes recipes = new SkillRecipes(Array.Empty<SkillRecipe>()).WithJobScoped(
+            jobThrows: new[] { new JobThrowEntry(JobCombatProfile.GunnerJob, ThrowRecipe.ForHolding(AvatarFixture.WaveSkill, 0, 1, spec)) });
+
+        HeroSkills skills = HeroSkills.Create(data, chr, JobCombatProfile.GunnerJob, book, recipes);
+
+        HeroSkillSlot slot = skills.SlotOfSkill(AvatarFixture.WaveSkill);
+        Assert.NotNull(slot.Throw?.Holding);                                          // 这个槽确实是弹药制增益的槽
+        Assert.NotNull(slot.PassiveResolveSkill);                                     // 带着找技能的函数:装载持有物时靠它读被动的数据
+        SkillDef passive = slot.PassiveResolveSkill(AvatarFixture.MagicBuffSkill);
+        Assert.NotNull(passive);
+        Assert.Equal(AvatarFixture.MagicBuffSkill, passive.Id);
+        Assert.Null(slot.PassiveResolveSkill(987654));                                // 目录里没有的技能号:读不到就是 null,不抛
     }
 }

@@ -349,4 +349,57 @@ public sealed class GunnerBuffCastTests
         arena.Run(10, SkillKeys.A);                                                      // 冷却还没走完
         Assert.Equal((1, SkillCastResult.Cooldown), (arena.Session.BuffCasts, arena.Skills.LastCastResult));
     }
+
+
+    // ------------------------------------------------------------------ 变异阶段补:配方上的技能白名单、记录入口的两条防御分支
+
+    [Fact]
+    public void ASkillWhitelistOnTheRecipeReachesTheBuffAndTravelsWithItToTheNextRoom()
+    {
+        const int listed = 907;
+        const int unlisted = 908;
+        BuffRecipe recipe = Recipe("S25").WithWhitelist(listed);
+        SkillDef def = GunnerBuffKit.Def(SkillId, 2, new[] { Cooldown, Cooldown }, new[] { Mp, Mp }, null, null, Rows);
+        var skills = new HeroSkills(new[] { new HeroSkillSlot(SkillKeys.A, SkillId, 2, def) { Buff = recipe } }, null, JobCombatProfile.GunnerJob);
+        using var arena = new GunnerBuffKit.Arena(skills);
+        arena.Run(10, SkillKeys.A);
+        arena.Run(400);
+        HeroBuff buff = Assert.Single(arena.Session.Buffs.Active);
+        Assert.Equal(new[] { listed }, buff.Whitelist.ToArray());                                       // 配方上的名单记到了增益上
+
+        // 名单内的技能吃到攻击力项(第 2 列 = 22 个百分点,倍率格 1 + 22 × 0.01),名单外的与没有技能号的一击中性
+        Assert.Equal(1.22, Shot(arena.Session.Buffs, false, GunKinds.Unknown, listed).PhysicalAttackMultiplier, 4);
+        Assert.Equal(1.22, Shot(arena.Session.Buffs, false, GunKinds.Unknown, listed).MagicalAttackMultiplier, 4);
+        Assert.True(Shot(arena.Session.Buffs, false, GunKinds.Unknown, unlisted).IsNeutral);
+        Assert.True(Shot(arena.Session.Buffs, false, GunKinds.Unknown, 0).IsNeutral);
+
+        // 换房间:名单跟着增益抄过去,新容器里照样只放行名单内的技能
+        var next = new HeroBuffs();
+        next.CopyStateFrom(arena.Session.Buffs);
+        Assert.Equal(new[] { listed }, next.Find(SkillId).Whitelist.ToArray());
+        Assert.Equal(1.22, Shot(next, false, GunKinds.Unknown, listed).PhysicalAttackMultiplier, 4);
+        Assert.True(Shot(next, false, GunKinds.Unknown, unlisted).IsNeutral);
+    }
+
+    [Fact]
+    public void RecordingTheDetailOfASlotWhoseBuffOrRecipeIsMissingDoesNothingAndNeverThrows()
+    {
+        // 唯一的调用点保证"增益已挂上、槽有配方",这两条防御分支从公开入口走不到;这里直接调私有入口把它们钉住
+        using var arena = new GunnerBuffKit.Arena(Skills("S21"));
+        RoomCombatSession s = arena.Session;
+        System.Reflection.MethodInfo record = typeof(RoomCombatSession).GetMethod("RecordBuffDetail", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(record);
+
+        HeroSkillSlot slot = s.Skills.SlotOfSkill(SkillId);
+        Assert.NotNull(slot.Buff);
+        record.Invoke(s, new object[] { slot });                                                         // 槽有配方、增益没挂上:不记、不抛
+        Assert.Equal(0, s.Buffs.Count);
+
+        s.Buffs.Apply(SkillId, BuffStat.MagicalAttack, 10, 5000);                                        // 增益挂上了、槽却没有配方
+        var bare = new HeroSkillSlot(SkillKeys.S, SkillId, 1, slot.Def);
+        Assert.Null(bare.Buff);
+        record.Invoke(s, new object[] { bare });
+        Assert.Empty(s.Buffs.Find(SkillId).Entries);
+        Assert.Empty(s.Buffs.Find(SkillId).Whitelist);
+    }
 }

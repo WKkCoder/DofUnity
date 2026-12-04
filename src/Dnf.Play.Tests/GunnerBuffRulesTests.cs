@@ -423,4 +423,97 @@ public sealed class GunnerBuffRulesTests
         Assert.Equal(0.0f, GunnerBuffRules.Evaluate(buffs, Shot(jump: true, gunKind: GunKinds.Auto, skillId: SkillB, usesHolding: true)).CriticalAdd);
         Assert.Equal(0.0f, GunnerBuffRules.Evaluate(buffs, Shot(jump: true, gunKind: GunKinds.Revolver, skillId: SkillB, usesHolding: false)).FortRateAdd);
     }
+
+
+    // ------------------------------------------------------------------ 变异阶段补:中性判定的十个字段、取整的进位边界、白名单空引用
+
+    /// <summary>十个字段全在中性值,只让第 <paramref name="field"/> 个偏离到 <paramref name="value"/>:0 物理加和、1 魔法加和、2 物理倍率、3 魔法倍率、4 物理百分点、5 魔法百分点、6 暴击加成、7 人类率、8 要塞率、9 怪物率。</summary>
+    private static ShotBuffEffects OneFieldOff(int field, double value)
+    {
+        int physicalSum = 0;
+        int magicalSum = 0;
+        float physicalMultiplier = 1.0f;
+        float magicalMultiplier = 1.0f;
+        float physicalPercent = 0.0f;
+        float magicalPercent = 0.0f;
+        float criticalAdd = 0.0f;
+        float humanAdd = 0.0f;
+        float fortAdd = 0.0f;
+        float monsterAdd = 0.0f;
+        switch (field)
+        {
+            case 0: physicalSum = (int)value; break;
+            case 1: magicalSum = (int)value; break;
+            case 2: physicalMultiplier = (float)value; break;
+            case 3: magicalMultiplier = (float)value; break;
+            case 4: physicalPercent = (float)value; break;
+            case 5: magicalPercent = (float)value; break;
+            case 6: criticalAdd = (float)value; break;
+            case 7: humanAdd = (float)value; break;
+            case 8: fortAdd = (float)value; break;
+            case 9: monsterAdd = (float)value; break;
+            default: throw new ArgumentOutOfRangeException(nameof(field));
+        }
+        return new ShotBuffEffects(physicalSum, magicalSum, physicalMultiplier, magicalMultiplier, physicalPercent, magicalPercent, criticalAdd, humanAdd, fortAdd, monsterAdd);
+    }
+
+    [Fact]
+    public void TheEffectsWithEveryFieldAtItsNeutralValueAreNeutral()
+    {
+        // 中性值:两个加和 0、两个倍率正好 1.0、其余六个都是 0
+        Assert.True(new ShotBuffEffects(0, 0, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f).IsNeutral);
+    }
+
+    [Theory]
+    [InlineData(0, 1.0)]
+    [InlineData(0, -3.0)]
+    [InlineData(1, 1.0)]
+    [InlineData(1, -3.0)]
+    [InlineData(2, 0.5)]
+    [InlineData(2, 1.5)]
+    [InlineData(3, 0.5)]
+    [InlineData(3, 1.5)]
+    [InlineData(4, 1.0)]
+    [InlineData(4, -2.0)]
+    [InlineData(5, 1.0)]
+    [InlineData(5, -2.0)]
+    [InlineData(6, 0.25)]
+    [InlineData(6, -0.25)]
+    [InlineData(7, 5.0)]
+    [InlineData(7, -5.0)]
+    [InlineData(8, 5.0)]
+    [InlineData(8, -5.0)]
+    [InlineData(9, 5.0)]
+    [InlineData(9, -5.0)]
+    public void AnySingleFieldAwayFromItsNeutralValueMakesTheEffectsNotNeutral(int field, double value)
+    {
+        Assert.False(OneFieldOff(field, value).IsNeutral);
+    }
+
+    [Theory]
+    [InlineData(103, 0, 1.25f, 128)]        // 128.75:向零取整是 128(四舍五入会进到 129)
+    [InlineData(-103, 0, 1.25f, -128)]      // −128.75:向零是 −128(四舍五入与向下取整都是 −129)
+    [InlineData(100, 3, 1.25f, 128)]        // 加和先并进面板再乘:(100 + 3) × 1.25
+    [InlineData(102, 0, 1.25f, 127)]        // 127.5:截断是 127(银行家舍入会是 128)
+    [InlineData(-102, 0, 1.25f, -127)]      // −127.5:向零是 −127(银行家舍入会是 −128)
+    [InlineData(5, 0, 1.5f, 7)]             // 7.5 → 7(进位会是 8)
+    [InlineData(-5, 0, 1.5f, -7)]           // −7.5 → −7
+    [InlineData(3, 0, 1.5f, 4)]             // 4.5 → 4
+    public void TheAttackTotalDropsTheFractionTowardZeroEvenWhenItIsHalfOrMore(int panel, int sum, float multiplier, int expected)
+    {
+        Assert.Equal(expected, GunnerBuffRules.AttackTotal(panel, sum, multiplier));
+        // 效果结构的两个入口取同一个数:加和与倍率分别来自它自己的字段
+        var fx = new ShotBuffEffects(sum, sum, multiplier, multiplier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        Assert.Equal((expected, expected), (fx.PhysicalAttackTotal(panel), fx.MagicalAttackTotal(panel)));
+    }
+
+    [Fact]
+    public void AWhitelistConditionWithNoListAtAllNeverHoldsInsteadOfThrowing()
+    {
+        Assert.False(GunnerBuffRules.ConditionHolds(BuffCondition.SkillWhitelist, null, Shot(skillId: SkillA)));        // 没有名单(空引用):不成立、不抛
+        Assert.False(GunnerBuffRules.ConditionHolds(BuffCondition.SkillWhitelist, null, default));
+        Assert.False(GunnerBuffRules.ConditionHolds(BuffCondition.SkillWhitelist, Array.Empty<int>(), Shot(skillId: SkillA)));
+        Assert.True(GunnerBuffRules.ConditionHolds(BuffCondition.SkillWhitelist, new[] { SkillB, SkillA }, Shot(skillId: SkillA)));
+        Assert.False(GunnerBuffRules.ConditionHolds(BuffCondition.SkillWhitelist, new[] { SkillB, SkillA }, Shot(skillId: 0)));
+    }
 }
