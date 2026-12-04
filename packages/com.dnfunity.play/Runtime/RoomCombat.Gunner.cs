@@ -47,7 +47,8 @@ namespace Dnf.Play
                 return;
             }
             _holdingLoadedRun = run;
-            int passiveLevel = slot.PassiveSkillLevelOf == null ? 0 : slot.PassiveSkillLevelOf(spec.PassiveSkillId);
+            // 被动加成:被动学到的等级取 HeroSkills.SkillLevelOf(技能簿创建时接上;没接就都当没学,加成为 0),被动的技能数据按槽上的解析函数取
+            int passiveLevel = Skills?.SkillLevelOf == null ? 0 : Skills.SkillLevelOf(spec.PassiveSkillId);
             SkillDef passive = passiveLevel >= 1 && slot.PassiveResolveSkill != null ? slot.PassiveResolveSkill(spec.PassiveSkillId) : null;
             _buffs.LoadHolding(GunnerHolding.Create(spec, slot.SkillId, slot.Level, slot.Def, passiveLevel, passive));
         }
@@ -88,6 +89,19 @@ namespace Dnf.Play
             bool bonusHit = HitDamage.BonusHitApplies(defender.Level, monster.LastAttackerId == HeroAttackerId);
             ShotBuffEffects effects = GunnerBuffRules.Evaluate(_buffs, context);
             HitInput input = info.Input.WithConditionalRateAdd(effects.HumanRateAdd, effects.FortRateAdd, effects.MonsterRateAdd);
+            bool rolledCritical = false;
+            int damage = RollWithPanelOverride(effects,
+                panel => HitDamage.Roll(input, panel, defender, bonusHit, _damageConstants, seed, out rolledCritical));
+            critical = rolledCritical;
+            return damage;
+        }
+
+        /// <summary>
+        /// 把这一击的增益输入临时覆盖到攻击者面板上(攻击力合计、附加攻击力百分点、暴击伤害加成),调 <paramref name="roll"/> 算伤害,算完在 finally 里还原——
+        /// 算的过程抛异常时面板也照样还原。把"真正算伤害的函数"拎成参数,是为了让这条还原路径在测试里可以被一个会抛异常的函数走到。
+        /// </summary>
+        internal int RollWithPanelOverride(ShotBuffEffects effects, Func<AttackerPanel, int> roll)
+        {
             int panelPhysical = _attacker.PhysicalAttack;
             int panelMagical = _attacker.MagicalAttack;
             float panelPhysicalPercent = _attacker.PhysicalPercent;
@@ -100,7 +114,7 @@ namespace Dnf.Play
             _attacker.CriticalAdd = panelCriticalAdd + effects.CriticalAdd;
             try
             {
-                return HitDamage.Roll(input, _attacker, defender, bonusHit, _damageConstants, seed, out critical);
+                return roll(_attacker);
             }
             finally
             {

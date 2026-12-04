@@ -79,8 +79,7 @@ namespace Dnf.Play
             slot.ThrowPoses = charge != null && shoot != null ? new[] { charge, shoot } : null;
             if (recipe.Holding != null)
             {
-                // 弹药制增益装载持有物时要读被动技能的等级与数据(被动没学会等级为 0);房间会话在阶段 1 进来时用
-                slot.PassiveSkillLevelOf = levelOf;
+                // 弹药制增益装载持有物时要读被动技能的数据;房间会话在阶段 1 进来时用(被动学到的等级取 HeroSkills.SkillLevelOf,没学会是 0)
                 slot.PassiveResolveSkill = resolve;
             }
         }

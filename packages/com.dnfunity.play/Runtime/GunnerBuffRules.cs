@@ -79,16 +79,12 @@ namespace Dnf.Play
 
         /// <summary>
         /// 攻击力合计:max(int(float(面板 + 加和) × 倍率), −1500)(向零取整、float32 逐步舍入,与工程里 <c>DamageFormula</c> 的 F() 口径一致;
-        /// 客户端的 x87 与 SSE 取舍没有读到,【推】)。倍率正好是 1.0(没有百分比项)时不过取整与下限,直接是 面板 + 加和——与 E-141 既有的"魔法攻击力加和临时加进面板"逐位相同。
+        /// 客户端的 x87 与 SSE 取舍没有读到,【推】)。倍率格没有百分比项时是正好 1.0,合计就是 面板 + 加和(面板在 float 能精确表示的范围内,
+        /// 即与 E-141 既有的"魔法攻击力加和临时加进面板"逐位相同);下限 −1500 对任何倍率都生效,与客户端取数槽一致。
         /// </summary>
         public static int AttackTotal(int panel, int sum, float multiplier)
         {
-            int plain = panel + sum;
-            if (multiplier == 1.0f)
-            {
-                return plain;
-            }
-            float scaled = (float)((float)plain * multiplier);
+            float scaled = (float)((float)(panel + sum) * multiplier);
             int total = (int)scaled;
             return total < AttackTotalFloor ? AttackTotalFloor : total;
         }
