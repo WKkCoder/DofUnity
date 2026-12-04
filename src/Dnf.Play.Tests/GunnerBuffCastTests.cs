@@ -259,6 +259,79 @@ public sealed class GunnerBuffCastTests
         Assert.Equal(from.RemainingMs - 1000, copy.RemainingMs, 6);
     }
 
+    // ------------------------------------------------------------------ 放出来的增益到算伤输入:条件各管各的
+
+    private static GunnerBuffKit.Arena CastAndKeep(string label)
+    {
+        var arena = new GunnerBuffKit.Arena(Skills(label));
+        arena.Run(10, SkillKeys.A);
+        arena.Run(400);
+        Assert.Equal(1, arena.Session.Buffs.Count);
+        return arena;
+    }
+
+    private static ShotBuffEffects Shot(HeroBuffs buffs, bool jump, int gunKind, int skillId = 0)
+    {
+        return GunnerBuffRules.Evaluate(buffs, new GunnerShotContext(jump, gunKind, skillId, false, false));
+    }
+
+    [Fact]
+    public void TheAttackUpBuffReachesTheShotOnlyOnJumpShotsOfAnyGunKind()
+    {
+        using GunnerBuffKit.Arena arena = CastAndKeep("S21");
+        HeroBuffs buffs = arena.Session.Buffs;
+        foreach (int gun in new[] { GunKinds.Revolver, GunKinds.Auto, GunKinds.Musket, GunKinds.HandCannon, GunKinds.Bowgun, GunKinds.Unknown })
+        {
+            ShotBuffEffects jump = Shot(buffs, true, gun);
+            // 第 1 列的 21 无论落在倍率格(每项 × 0.01)还是百分点(整数),合起来都是 21 个百分点
+            Assert.Equal(21.0, (jump.PhysicalAttackMultiplier - 1.0) * 100.0 + jump.PhysicalAdditionalPercent, 4);
+            Assert.Equal(21.0, (jump.MagicalAttackMultiplier - 1.0) * 100.0 + jump.MagicalAdditionalPercent, 4);
+            Assert.Equal((0, 0, 0.0f), (jump.PhysicalAttackSum, jump.MagicalAttackSum, jump.CriticalAdd));   // 其余输入不动(五个发射数上限列没有消费者)
+            Assert.Equal((0.0f, 0.0f, 0.0f), (jump.HumanRateAdd, jump.FortRateAdd, jump.MonsterRateAdd));
+            Assert.True(Shot(buffs, false, gun).IsNeutral);                                                 // 地面上的一击完全中性
+            Assert.True(Shot(buffs, false, gun, skillId: 7).IsNeutral);                                     // 技能放出来的非跳跃一击也一样
+        }
+        Assert.True(GunnerBuffRules.Evaluate(buffs, default).IsNeutral);
+    }
+
+    [Fact]
+    public void TheCriticalBuffReachesTheShotOnlyWithTheRevolverWhetherOrNotItIsAJumpShot()
+    {
+        using GunnerBuffKit.Arena arena = CastAndKeep("S24");
+        HeroBuffs buffs = arena.Session.Buffs;
+        foreach (bool jump in new[] { false, true })
+        {
+            ShotBuffEffects revolver = Shot(buffs, jump, GunKinds.Revolver);
+            Assert.Equal(0.21, revolver.CriticalAdd, 5);                                                    // 第 1 列(21)× 0.01
+            Assert.Equal((0, 0, 1.0f, 1.0f), (revolver.PhysicalAttackSum, revolver.MagicalAttackSum, revolver.PhysicalAttackMultiplier, revolver.MagicalAttackMultiplier));
+            Assert.Equal((0.0f, 0.0f), (revolver.PhysicalAdditionalPercent, revolver.MagicalAdditionalPercent));
+            foreach (int gun in new[] { GunKinds.Auto, GunKinds.Musket, GunKinds.HandCannon, GunKinds.Bowgun, GunKinds.Unknown })
+            {
+                Assert.True(Shot(buffs, jump, gun).IsNeutral);
+            }
+        }
+        Assert.True(GunnerBuffRules.Evaluate(buffs, default).IsNeutral);
+    }
+
+    [Theory]
+    [InlineData("S22")]
+    [InlineData("S23")]
+    [InlineData("S25")]
+    public void TheOtherCastBuffsGiveTheShotNothingYet(string label)
+    {
+        // S22 没有属性项;S23 的数不进任何一击的输入;S25 的攻击力提升挂在空白名单上(M5 填名单之前永不生效),命中率没有消费者
+        using GunnerBuffKit.Arena arena = CastAndKeep(label);
+        HeroBuffs buffs = arena.Session.Buffs;
+        foreach (bool jump in new[] { false, true })
+        {
+            foreach (int gun in new[] { GunKinds.Revolver, GunKinds.Auto, GunKinds.Unknown })
+            {
+                Assert.True(Shot(buffs, jump, gun).IsNeutral);
+                Assert.True(Shot(buffs, jump, gun, skillId: 7).IsNeutral);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ 耗蓝与冷却
 
     [Fact]
