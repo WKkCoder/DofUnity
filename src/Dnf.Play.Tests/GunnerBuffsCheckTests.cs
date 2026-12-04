@@ -124,6 +124,7 @@ public sealed class GunnerBuffsCheckTests
     {
         GunnerBuffsCheck.JobReport report = Check(job);
         Assert.Empty(report.Failures);
+        Assert.Equal(job, report.Job);                                                   // 报告记得自己是哪个职业的
         Assert.Equal((5, 4, 1, 1), (report.TimedRegistered, report.AmmoRegistered, report.PassivesGood, report.PassivesWanted));
         Assert.Equal((5 * 3, 4 * 3), (report.DurationLevels, report.AmmoLevels));       // 五条 × 三个等级、四条 × 三个等级
         Assert.Equal(16, report.Unwired.Count);
@@ -147,6 +148,7 @@ public sealed class GunnerBuffsCheckTests
     [Theory]
     [InlineData(new[] { 0, 2, 3 }, 5, 3)]
     [InlineData(new[] { 9 }, 4, 4)]
+    [InlineData(new[] { 2 }, 5, 2)]                       // 只有一项、比 [maximum level] 小:取那一项(不是只有两项以上才认成长类型表)
     [InlineData(new int[0], 6, 6)]
     [InlineData(new[] { 0, 0 }, 6, 0)]
     public void LearnableLevelsAreTheBestGrowtypeLimitCappedByTheMaximumLevel(int[] growtype, int maxLevel, int expected)
@@ -728,5 +730,23 @@ public sealed class GunnerBuffsCheckTests
                 ("X1", true, 7, UnwiredCategory.ShotCap), ("X1", false, 0, UnwiredCategory.HitRate),
             },
             items.Select(i => (i.Label, i.IsStatic, i.Index, i.Category)).ToArray());
+    }
+
+
+    // ------------------------------------------------------------------ 变异扫描补:最少的合法形状(只有 1 级)也要过
+
+    [Fact]
+    public void ASingleLevelSkillWithPositiveColumnsStillPassesEveryShapeAndLevelCheck()
+    {
+        // 只有 1 级:[maximum level] 为 1、数据一行。"至少一级"不能被写成"多于一级":形状、可学等级、时长列、弹药列、被动列的判断都要放行
+        Dictionary<string, Spec> specs = DefaultSpecs();
+        foreach (string label in specs.Keys.ToArray())
+        {
+            specs[label] = specs[label] with { Rows = 1, MaxLevel = 1 };
+        }
+        GunnerBuffsCheck.JobReport report = Check(JobCombatProfile.GunnerJob, specs);
+        Assert.Empty(report.Failures);
+        Assert.Equal((5 * 1, 4 * 1), (report.DurationLevels, report.AmmoLevels));
+        Assert.Equal((1, 1), (report.PassivesGood, report.PassivesWanted));
     }
 }
