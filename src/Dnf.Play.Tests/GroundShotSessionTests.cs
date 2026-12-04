@@ -1,5 +1,6 @@
 using Dnf.Game;
 using Dnf.Render;
+using Dnf.Script;
 
 namespace Dnf.Play.Tests;
 
@@ -58,6 +59,9 @@ public class GroundShotSessionTests
         /// <summary>每一步放出来的枪声(<c>gs_fire_</c> 开头的标签):步号与标签。</summary>
         public readonly List<(int Step, string Key)> Fire = new List<(int, string)>();
 
+        /// <summary>上面每一条枪声的种类(与 <see cref="Fire"/> 一一对应)。</summary>
+        public readonly List<SoundCueKind> FireKinds = new List<SoundCueKind>();
+
         private int _step = -1;
 
         public Rig(RoomCombatSession s)
@@ -77,6 +81,7 @@ public class GroundShotSessionTests
                 if (c.Key != null && c.Key.StartsWith("gs_fire_"))
                 {
                     Fire.Add((_step, c.Key));
+                    FireKinds.Add(c.Kind);
                 }
             }
             TownHero h = S.Hero;
@@ -277,6 +282,55 @@ public class GroundShotSessionTests
     }
 
     [Fact]
+    public void ABulletWhoseObjectHasNoAttackInfoTakesTheAirAttacksOwnStrike()
+    {
+        // "后备"枪的上射与下射 .ptl 都指向没有 [attack info] 的被动对象:地面子弹与空中序列的子弹一样,沿用角色脚本里空中攻击自己的攻击信息
+        // (加成 JumpAttackBonus,与五把标准枪的都不同);读不到才用后备,所以标准枪的子弹仍是各自 .atk 里的加成
+        using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGunGroundFallback);
+        var rig = new Rig(s);
+
+        rig.Run(24, Hold());                                            // 行与第 0 把标准枪同形:第 23 步放行第一发
+
+        HeroProjectile first = Assert.Single(s.HeroShots);
+        Assert.Equal(GunShots.FallbackPtl, first.Template.Flight.Particle.Path);
+        Assert.Equal(GunShots.JumpAttackBonus, first.Strike.DamageBonus);
+        Assert.DoesNotContain(GunShots.JumpAttackBonus, GunShots.Bonus);
+    }
+
+    [Fact]
+    public void TheReleaseHandedToTheAimNamesTheWornGunsSubType()
+    {
+        // 第 3 把枪(连发长度 2:只有 1 发普通发):放行在第 15 步;FakeAim 缺省选下姿势。交给瞄准的放行信息与子弹上的枪种都是 3(不是缺省的 0)
+        using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[3]);
+        var aim = new FakeAim();
+        s.GroundShotAim = aim;
+        var rig = new Rig(s);
+
+        rig.Run(16, Hold());
+
+        Assert.Equal(new[] { (GroundShotStep.Burst, GroundStance.Down, 2, 3) }, aim.Corrected);
+        (GroundShotRelease release, HeroProjectile shot) = Assert.Single(aim.Fired);
+        Assert.Equal(3, release.Gun);
+        Assert.Equal(3, shot.Gun);
+    }
+
+    [Fact]
+    public void TheGunshotsAreEffectCuesNotVoiceCues()
+    {
+        // 整轮链放出四声枪声(三发连发 A、终结弹 B),种类都是普通音效:语音那一类同一角色不叠放,会把连发的声音吞掉
+        using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        var rig = new Rig(s);
+
+        rig.Run(110, Hold());
+
+        Assert.Equal(4, rig.Fire.Count);
+        Assert.All(rig.FireKinds, k => Assert.Equal(SoundCueKind.Effect, k));
+    }
+
+    [Fact]
     public void TheAttackSpeedScalesTheWholeGroundChainThroughTheRowFormulas()
     {
         // 攻速属性 S = 2000(倍率 0.5):tA = 20、间隔 30(tB = 50),挥击速度 2000、换弹速度 2000;手算:第 9 步进第一发,放行 11;第 14 步 tB 续发,放行 16;第 19 步,放行 21;
@@ -462,6 +516,49 @@ public class GroundShotSessionTests
 
         Assert.Null(s.Hero.GroundShotPlanSource);
         AssertMeleeOnly(s, swingEnds: false);                           // 鬼剑士的攻击动画收招规则是原来的,这里只看:没链、没子弹
+    }
+
+    [Fact]
+    public void AProfileSwappedToANonGunnerAfterInstallingKeepsTheMeleeSwing()
+    {
+        // 装好之后档案换成鬼剑士的:地面链的委托还挂在主角上,问到会话时门控要自己判"不是枪手",仍是近战普攻(没链、没子弹)
+        using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        Assert.NotNull(s.Hero.GroundShotPlanSource);
+
+        s.UseJobProfile(JobCombatProfile.For(0));
+
+        AssertMeleeOnly(s, swingEnds: false);
+    }
+
+    [Fact]
+    public void TakingTheBulletDataAwayAfterInstallingKeepsTheMeleeSwing()
+    {
+        // 装好之后子弹数据撤掉(装 null):委托还挂着,门控要自己判"没有数据",仍是近战普攻
+        using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        Assert.NotNull(s.Hero.GroundShotPlanSource);
+
+        s.UseHeroShots(null);
+
+        AssertMeleeOnly(s);
+    }
+
+    [Fact]
+    public void InstallingTheBulletDataAgainDoesNotReplayTheReleasesTheHeroAlreadyMade()
+    {
+        // 装上子弹数据时把"已处理的放行数"对到主角当前的值:主角已经放行过一次,再装一遍,那一次不能被当成新的又开一枪
+        using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        var rig = new Rig(s);
+        rig.Run(24, Hold());
+        Assert.Equal(1, s.HeroShotsFired);
+
+        s.UseHeroShots(new GameData(new PvfScriptSource(w.Assets.Pvf)));            // 与宿主造会话时同一种读法
+        rig.Run(5, Hold());
+
+        Assert.Equal(1, s.HeroShotsFired);
+        Assert.Single(s.HeroShots);
     }
 
     [Fact]

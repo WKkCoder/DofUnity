@@ -1,6 +1,7 @@
 using Dnf.Game;
 using Dnf.Game.Act;
 using Dnf.Render;
+using Dnf.Script;
 
 namespace Dnf.Play.Tests;
 
@@ -120,6 +121,55 @@ public class GunnerAttackSpeedSessionTests
 
         Assert.Equal(Base, s.HeroAttackSpeed);
         Assert.Equal(0.733, s.Hero.AttackAnimationRate, 12);
+    }
+
+    [Fact]
+    public void AnAppendageTooSmallToChangeTheTruncatedValueLeavesTheRateAlone()
+    {
+        // 枪手不走"附加物倍率相乘"的老路:+1 点(+0.001)按老路会把倍率乘成 1.001(0.733 → 0.733733),
+        // 但 S 是 733 × 1.001 = 733.733 截断后仍是 733,没变就不碰主角的倍率
+        using GunnerLookWorld w = World();
+        RoomCombatSession s = Session(w, wearQuickGun: false, heroVitals: true);
+        Idle(s, 1);
+        Assert.Equal(0.733, s.Hero.AttackAnimationRate, 12);
+
+        s.AddHeroStatAppendage(Flat(1), 0, null);
+        Idle(s, 2);
+
+        Assert.Equal(Base, s.HeroAttackSpeed);
+        Assert.Equal(0.733, s.Hero.AttackAnimationRate, 12);
+    }
+
+    [Fact]
+    public void TheRateIsOnlyWrittenWhenTheValueChangedNotOnEveryStep()
+    {
+        // S 没变的步里不碰主角的倍率:外面(别的规则)把它改成 0.5,后面几步它还是 0.5
+        using GunnerLookWorld w = World();
+        RoomCombatSession s = Session(w, wearQuickGun: false);
+        Idle(s, 1);
+        Assert.Equal(0.733, s.Hero.AttackAnimationRate, 12);
+
+        s.Hero.AttackAnimationRate = 0.5;
+        Idle(s, 3);
+
+        Assert.Equal(0.5, s.Hero.AttackAnimationRate, 12);
+    }
+
+    [Fact]
+    public void InstallingTheBulletDataAgainReadsTheCharacterBaseAgainAndRecomputes()
+    {
+        // 同一个会话再装一份子弹数据(角色脚本的底数换成 517):缓存的 S 作废,下一次问就按新底数重算(装备与附加物都没变,版本号也没变)
+        using GunnerLookWorld w = World();
+        using var other = new GunnerLookWorld(GunShotSpec.WithAttackSpeed(517), 2);
+        RoomCombatSession s = Session(w, wearQuickGun: false);
+        Idle(s, 2);
+        Assert.Equal(Base, s.HeroAttackSpeed);
+
+        s.UseHeroShots(new GameData(new PvfScriptSource(other.Assets.Pvf)));          // 与宿主造会话时同一种读法:按那个世界的 PVF 现读角色脚本
+
+        Assert.Equal(517, s.HeroAttackSpeed);
+        Idle(s, 1);
+        Assert.Equal(0.517, s.Hero.AttackAnimationRate, 12);
     }
 
     [Fact]
