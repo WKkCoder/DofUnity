@@ -118,6 +118,8 @@ public sealed class OnlineGunnerGrowthTests
 
     // 鬼剑士路径的夹取与改动前相同(同一份夹取表达式现在由鬼剑士的进度与枪手的成长块两处共用):档案里的成长类型不小于 0、觉醒夹在 0 到 2。
     // 直接给档案里的整数(服务端字节拆出来永远在范围内,走不到这几个值);成长类型越界时取块的规则会把它当 0(既有规则),所以这里看 Growtype/Awakening 本身。
+    // 负数的下限在这条路径上有两层:CreateOnline 夹一次,HeroProgress 构造函数对 Growtype/Awakening 再夹一次(改动前就是这样),所以负数那几组本身分不出
+    // 是哪一层夹的;只有觉醒的上限(5 夹成 2)只在 CreateOnline 里。枪手的成长下标直接存夹取后的值、构造函数不管它,那条路的下限由枪手的用例盯着。
     [Theory]
     [InlineData(-3, 0, 0, 0)]
     [InlineData(-1, -1, 0, 0)]
