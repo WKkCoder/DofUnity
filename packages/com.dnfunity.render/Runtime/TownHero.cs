@@ -3136,6 +3136,7 @@ namespace Dnf.Render
                 _vz = 0;
                 _descending = false;
                 _landingMs = leftover;
+                AirShotLanding();   // M3b-1:落地打断还在走的开枪序列时放收枪声(TownHero.GunSound.cs)
                 Motion = HeroMotion.Jump;
                 AttackStage = 0;
                 FinishLandingIfDone();

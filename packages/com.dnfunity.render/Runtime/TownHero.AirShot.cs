@@ -133,6 +133,7 @@ namespace Dnf.Render
             _shotRunning = true;
             _shotStage = AirShotStage.Opening;
             _shotClock = 0.0;
+            QueueGunSound(GunnerFixedSound.Draw);       // M3b-1 固定声:进入相位 0(起手)放一次起手声
         }
 
         /// <summary>
@@ -228,6 +229,7 @@ namespace Dnf.Render
                         break;
                     }
                     // 收枪播完:序列结束,回到跳跃(这一跳的空中攻击已经用掉,不会再起新的序列)
+                    QueueGunSound(GunnerFixedSound.Holster);       // M3b-1 固定声:离开跳射回到跳跃,放一次收枪声
                     _shotRunning = false;
                     _shotStage = AirShotStage.None;
                     _shotKickVx = 0.0;

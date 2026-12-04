@@ -298,6 +298,13 @@ namespace Dnf.Render
                 {
                     // 挥击:动画到达最后一帧即换步(不停留),按挥击速度播
                     EtcMotion m = _gStep == GroundShotStep.Swing1 ? _gSwing1 : _gSwing2;
+                    // M3b-1 固定声:挥击 2 的动画走到帧号 ≥ 2 时放一次挥枪声(每步一次;挥击 1 在进入时已放过,见 EnterGroundStep)
+                    if (_gStep == GroundShotStep.Swing2 && !_gSwingSounded && m.Timeline.FrameCount > 2
+                        && (long)((_gClock + remaining) * plan.SwingSpeed) >= m.Timeline.StartMs(2))
+                    {
+                        _gSwingSounded = true;
+                        QueueGunSound(GunnerFixedSound.Swing);
+                    }
                     double need = m.Timeline.StartMs(m.Timeline.FrameCount - 1) / plan.SwingSpeed - _gClock;
                     if (remaining < need)
                     {
@@ -396,11 +403,22 @@ namespace Dnf.Render
         /// </summary>
         private void EnterGroundStep(GroundShotStep step, int dirX, int dirY)
         {
+            bool freshEntry = _gCounter == 0;       // M3b-1 固定声:计数器为 0 = 链的全新进入(GroundShotStart 先清零再进入)
             _gStep = step;
             _gClock = 0.0;
             _gReleased = false;
+            _gSwingSounded = false;
             _gAttackEnabled = true;
             _gCounter++;
+            if (step == GroundShotStep.Swing1)
+            {
+                _gSwingSounded = true;
+                QueueGunSound(GunnerFixedSound.Swing);      // 挥枪:挥击 1 一进入就放(每步只放一次)
+            }
+            if (step == GroundShotStep.Finisher || freshEntry)
+            {
+                QueueGunSound(GunnerFixedSound.Grab);       // 抓枪(原版在进入状态 8 的公共尾部,排在各步自己的进入块之后):进入终结弹步,或链全新进入
+            }
             Motion = HeroMotion.Attack;
             _attackQueued = false;
             _motionMs = 0;

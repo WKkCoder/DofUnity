@@ -206,6 +206,7 @@ namespace Dnf.Play
         {
             FireReleasedShots();
             FireGroundShots();               // M3a C:地面开枪链的放行(RoomCombat.GroundShot.cs)
+            PlayGunnerFixedSounds();         // M3b-1 C:枪械固定声(挥枪、抓枪、起手、收枪;RoomCombat.GunSound.cs)
             for (int i = 0; i < _heroShots.Count; i++)
             {
                 _heroShots[i].Update(deltaMs);
