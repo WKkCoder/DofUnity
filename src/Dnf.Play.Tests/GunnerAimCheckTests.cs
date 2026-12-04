@@ -67,6 +67,12 @@ public class GunnerAimCheckTests : IDisposable
 
     private static List<string> Failed(IEnumerable<(bool Ok, string What)> checks) => checks.Where(c => !c.Ok).Select(c => c.What).ToList();
 
+    /// <summary>照着一颗子弹重造一颗,只换指定的那一项(俯仰修正、偏航修正、地面标记);别的原样,散布不带。</summary>
+    private static HeroProjectile Rebullet(HeroProjectile b, double? yaw = null, double? pitch = null, bool? ground = null)
+    {
+        return new HeroProjectile(b.Template, b.Gun, b.X, b.Y, b.Z, b.FacingLeft, pitch ?? b.PitchCorrectionDegrees, ground ?? b.Ground, yawCorrectionDegrees: yaw ?? b.YawCorrectionDegrees);
+    }
+
     // ------------------------------------------------------------------ 地面链:该过的过
 
     [Theory]
@@ -309,6 +315,49 @@ public class GunnerAimCheckTests : IDisposable
     }
 
     [Fact]
+    public void ACountMismatchThatLeavesTheRestInconsistentStillReportsExactlyOneFailureBecauseTheJudgementStopsEarly()
+    {
+        // 只把开枪数加一时,后面各项本来就一致,不提前返回也只出一条,分不出提前返回有没有;这里多出一次选择(拷第一次、放在最后):
+        // 选择数 ≠ 回调数,而且"最后一次是终结弹"那一项也不成立——不提前返回的话会多出一条杂音
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        r.Selections.Add(r.Selections[0]);
+
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "多一次选择"));
+
+        Assert.Single(failed);
+        Assert.Contains("对不上", failed[0]);
+    }
+
+    [Theory]
+    [InlineData("yaw")]
+    [InlineData("pitch")]
+    [InlineData("air")]
+    public void TheBulletJudgementReportsEachOfItsThreeConditionsOnItsOwn(string what)
+    {
+        // 子弹的判据有三个条件(偏航修正、俯仰修正、是地面子弹),各自单独不成立时都要报;一次只弄坏一项,另外两项保持正确
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        Assert.Empty(Failed(GunnerAimCheck.CheckChain(r, "好的")));
+        var fire = r.Spy.Fires[0];
+        HeroProjectile good = fire.Shot;
+        HeroProjectile spoiled = what switch
+        {
+            "yaw" => Rebullet(good, yaw: good.YawCorrectionDegrees + 1.0),
+            "pitch" => Rebullet(good, pitch: good.PitchCorrectionDegrees + 1.0),
+            _ => Rebullet(good, ground: false),
+        };
+        Assert.Equal((what == "yaw" ? good.YawCorrectionDegrees + 1.0 : good.YawCorrectionDegrees, what == "pitch" ? good.PitchCorrectionDegrees + 1.0 : good.PitchCorrectionDegrees, what != "air"),
+            (spoiled.YawCorrectionDegrees, spoiled.PitchCorrectionDegrees, spoiled.Ground));         // 前提:只有那一项变了
+        r.Spy.Fires[0] = (fire.Release, spoiled, fire.SelectionIndex);
+
+        List<string> failed = Failed(GunnerAimCheck.CheckChain(r, "单项"));
+
+        Assert.Single(failed);
+        Assert.Contains("子弹带的修正", failed[0]);
+    }
+
+    [Fact]
     public void TheStanceJudgementReportsASnapshotStanceThatDiffersEvenWhenTheSelectionIsRight()
     {
         GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
@@ -373,6 +422,80 @@ public class GunnerAimCheckTests : IDisposable
         List<string> failed = Failed(GunnerAimCheck.CheckDepth(r, "无速度", still, still));
 
         Assert.DoesNotContain(failed, f => f.Contains("深度速度"));
+    }
+
+    [Theory]
+    [InlineData(4, -25.0, true)]                          // 偏航为正、深度差为负:报
+    [InlineData(-4, 25.0, true)]                          // 偏航为负、深度差为正:报(两个方向都要报,各自独立)
+    [InlineData(4, 25.0, false)]
+    [InlineData(-4, -25.0, false)]
+    [InlineData(3, 0.0, true)]                            // 有偏航、深度差为 0:符号 1 ≠ 0,报
+    [InlineData(0, 25.0, false)]                          // 没有偏航(不在锥里)的选择不判
+    [InlineData(0, -25.0, false)]
+    [InlineData(0, 0.0, false)]
+    [InlineData(4, double.NaN, false)]                    // 没有怪物就没有深度差:不判(也不能因为 NaN 抛异常)
+    public void TheDepthSignJudgementReportsEachDirectionOfADisagreementAndNothingElse(int yaw, double deltaY, bool reported)
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        Assert.NotEmpty(r.Selections);
+        foreach (GunnerAimCheck.Selection s in r.Selections)
+        {
+            s.Yaw = yaw;
+            s.FirstDeltaY = deltaY;
+        }
+
+        List<(bool Ok, string What)> checks = GunnerAimCheck.CheckDepth(r, "符号", ctx.Up, ctx.Down);
+
+        Assert.Equal(!reported, checks[0].Ok);
+        Assert.Contains("偏航符号", checks[0].What);
+        Assert.True(checks[1].Ok);                        // 速度那一项与这里无关,不受影响
+    }
+
+    [Theory]
+    [InlineData(true)]                                    // 每发都是下射:下射配方没有速度(上射的有)——不要求;反过来下射配方有速度——要求
+    [InlineData(false)]                                   // 每发都是上射:同理
+    public void TheDepthSpeedJudgementReadsTheTemplateOfTheStanceThatWasFired(bool downStance)
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.Keys keys = downStance ? step => (0, step > 0 ? 1 : 0) : step => (step > 0 ? 1 : 0, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "450,100,0", keys);
+        Assert.All(r.Spy.Fires, f => Assert.Equal(downStance ? GroundStance.Down : GroundStance.Up, f.Release.Stance));       // 前提:全是这个姿势
+        int index = r.Spy.Fires.FindIndex(f => f.Shot.DepthSpeed == 0.0);
+        Assert.True(index >= 0, "前提:有一颗没有深度速度的子弹");
+        var fire = r.Spy.Fires[index];
+        r.Spy.Fires[index] = (new GroundShotRelease(fire.Release.Step, fire.Release.Stance, fire.Release.Number, fire.Release.Gun, 3, fire.Release.PitchCorrection), fire.Shot, fire.SelectionIndex);
+        HeroProjectileTemplate still = Template(_worlds.World(2), ctx.Data, GunShots.StationaryPtl);
+        Assert.Equal(0.0, still.Speed);
+        Assert.True(ctx.Up.Speed > 0.0 && ctx.Down.Speed > 0.0);
+
+        // 开出去的姿势的配方没有速度:不要求深度速度;另一个姿势的配方有速度也不相干
+        List<string> skipped = Failed(GunnerAimCheck.CheckDepth(r, "配方", downStance ? ctx.Up : still, downStance ? still : ctx.Down));
+        // 开出去的姿势的配方有速度:要求,没有就报;另一个姿势的配方没有速度也不相干
+        List<string> required = Failed(GunnerAimCheck.CheckDepth(r, "配方", downStance ? still : ctx.Up, downStance ? ctx.Down : still));
+
+        Assert.DoesNotContain(skipped, f => f.Contains("深度速度"));
+        Assert.Contains(required, f => f.Contains("深度速度"));
+    }
+
+    [Fact]
+    public void TheDepthSpeedJudgementReportsABulletWhoseDepthSpeedHasTheOppositeSignOfItsYaw()
+    {
+        GunnerAimCheck.Ctx ctx = CtxOf(2, 0);
+        GunnerAimCheck.GroundRun r = Ground(ctx, "400,125,0");
+        AssertAllPass(GunnerAimCheck.CheckDepth(r, "好的", ctx.Up, ctx.Down));
+        int index = r.Spy.Fires.FindIndex(f => f.Release.YawCorrection != 0 && f.Shot.DepthSpeed != 0.0);
+        Assert.True(index >= 0, "前提:有一发偏航修正不为零的子弹");
+        var fire = r.Spy.Fires[index];
+
+        // 俯仰修正加 180 度:cos 翻成负,深度速度的符号随之翻过来,而水平角(偏航)没变
+        HeroProjectile flipped = Rebullet(fire.Shot, pitch: fire.Shot.PitchCorrectionDegrees + 180.0);
+        Assert.NotEqual(0.0, flipped.DepthSpeed);
+        Assert.Equal(-Math.Sign(fire.Shot.DepthSpeed), Math.Sign(flipped.DepthSpeed));
+        Assert.Equal(Math.Sign(fire.Shot.YawDegrees), Math.Sign(flipped.YawDegrees));
+        r.Spy.Fires[index] = (fire.Release, flipped, fire.SelectionIndex);
+
+        Assert.Contains(Failed(GunnerAimCheck.CheckDepth(r, "反号", ctx.Up, ctx.Down)), f => f.Contains("深度速度"));
     }
 
     // ------------------------------------------------------------------ 跳射
