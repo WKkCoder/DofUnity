@@ -35,6 +35,7 @@ public class AttackSpeedStatTests
     [InlineData(999, 7, 1005)]         // 999 × 1.007 = 1005.993:截断得 1005
     [InlineData(1000, 116, 1116)]      // 装备合计也按 float32 折:116 × 0.001f = 0.11600000(float32),1.0f + 它 = 1.1160000563 → 1116.0(把 116 × 0.001 先按 double 算再折 float32 会得 1.1159999371 → 1115)
     [InlineData(1000, 195, 1195)]      // 同理:1.0f + 195 × 0.001f = 1.1950000525 → 1195.0(按 double 折会得 1.1949999332 → 1194)
+    [InlineData(16777217, 1, 16793994)] // 底数先折成 float32 再乘:(float)16777217 = 16777216(最近偶数),× 1.0010000467 = 16793994.0;底数不折、按 double 乘会得 16793995.001 → 折回 float32 为 16793996
     public void ValueIsTheFloat32ProductTruncatedTowardZero(int baseValue, int equipmentPermille, int expected)
     {
         Assert.Equal(expected, AttackSpeedStat.Compute(baseValue, equipmentPermille, null));
