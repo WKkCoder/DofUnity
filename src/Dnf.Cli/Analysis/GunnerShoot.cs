@@ -161,7 +161,7 @@ internal static class GunnerShoot
         /// <summary>序列走到过"收枪"阶段(发数够了、按完了)。</summary>
         public bool ReachedHolster;
 
-        /// <summary>按下攻击键那一刻空中攻击自己的动画总长(毫秒,已乘攻速倍率还原)、攻速倍率、水平速度系数、重力(像素/秒²)与朝向。</summary>
+        /// <summary>按下攻击键那一刻空中攻击自己的动画按原速播完的长度(毫秒,<see cref="TownHero.JumpAttackBaseMs"/>:不随攻速倍率变、不取整)、攻速倍率、水平速度系数、重力(像素/秒²)与朝向。</summary>
         public double OpeningBaseMs;
         public double AttackRate = 1.0;
         public double SpeedFactorX = 1.0;
@@ -220,7 +220,7 @@ internal static class GunnerShoot
         }
         report.Airborne = true;
         report.AttackRate = hero.AttackAnimationRate > 0.0 ? hero.AttackAnimationRate : 1.0;
-        report.OpeningBaseMs = hero.JumpAttackDurationMs * report.AttackRate;
+        report.OpeningBaseMs = hero.JumpAttackBaseMs;        // 原长:墙钟时长 JumpAttackDurationMs 是除过倍率再向上取整的,倍率不是 1 时乘回去还原不准(M3a 起枪手的倍率是攻速属性 S / 1000,不再恒为 1)
         report.SpeedFactorX = hero.SpeedFactorX;
         report.Gravity = hero.JumpGravity;
         report.FacingLeft = hero.FacingLeft;

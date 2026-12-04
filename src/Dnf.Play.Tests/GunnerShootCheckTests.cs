@@ -128,6 +128,24 @@ public class GunnerShootCheckTests
         Assert.True(r.LandingStep > steps[^1]);
     }
 
+    [Theory]
+    [InlineData(0.75)]
+    [InlineData(1.2)]
+    [InlineData(0.3)]
+    public void TheOpeningLengthInTheFlightReportIsTheExactAnimationLengthWhateverTheRate(double rate)
+    {
+        using var w = new GunnerLookWorld(GunShotSpec.Standard, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        s.Hero.AttackAnimationRate = rate;                              // 100 ÷ 倍率不是整数:墙钟时长向上取整后再乘回倍率还原不回 100
+
+        GunnerShoot.FlightReport r = GunnerShoot.Fly(s, TemplateOf(w, 0));
+
+        Assert.True(r.Fired);
+        Assert.Equal(rate, r.AttackRate);
+        Assert.NotEqual((double)GunShots.OpeningAniMs, Math.Ceiling(GunShots.OpeningAniMs / rate) * rate, 6);      // 前提:旧的"向上取整再乘回"确实还原不准
+        Assert.Equal((double)GunShots.OpeningAniMs, r.OpeningBaseMs, 9);
+    }
+
     [Fact]
     public void TheFlightReportCarriesTheHeroesRateGravityAndSpeedFactor()
     {
@@ -646,6 +664,8 @@ public class GunnerShootCheckTests
     [InlineData(0, 2, 0.25)]        // 攻速倍率 0.25:慢到发数放不完就落地(落地打断序列的那一面)
     [InlineData(2, 2, 0.4)]
     [InlineData(4, 5, 0.3)]
+    [InlineData(4, 2, 0.75)]        // 起手动画 100 毫秒 ÷ 0.75 = 133.33 不是整数:墙钟时长向上取整成 134,乘回倍率是 100.5、不是 100;按这个"还原"的原长算,最后一发(第 36 步)会被算成第 37 步
+    [InlineData(4, 2, 1.2)]         // 100 ÷ 1.2 = 83.33 → 84,乘回 100.8;同一类错,最后一发第 22 步被算成第 23 步
     public void AnObservationOfTheStandardGunsPassesEverySequenceCheck(int k, int job, double rate)
     {
         Observed o = Observe(k, job, rate);

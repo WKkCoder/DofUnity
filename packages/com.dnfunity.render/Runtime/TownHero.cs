@@ -3163,6 +3163,13 @@ namespace Dnf.Render
             }
         }
 
+        /// <summary>
+        /// 空中攻击自己的动画按原速播完的长度(毫秒,不随攻速倍率变、不取整);没有这个动作为 0。
+        /// <see cref="JumpAttackDurationMs"/> 是除过倍率再向上取整的墙钟时长,倍率不是 1 时乘回倍率还原不回原长(差零点几毫秒,能让某一发的放行差一步);
+        /// 空中开枪序列的起手按这个原长除以起手速度走,核对工具(gunner-check shoot)要拿它还原节奏。
+        /// </summary>
+        public double JumpAttackBaseMs => AirAttackTimeline?.TotalMilliseconds ?? 0.0;
+
         /// <summary>这一击的墙钟时长(毫秒):动画总时长除以播放倍率,向上取整。</summary>
         public double AttackDurationMs(int stage)
         {
