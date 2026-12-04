@@ -37,11 +37,61 @@ namespace Dnf.Play
         /// <summary>物理暴击率([physical critical hit rate])。</summary>
         public const int PhysicalCriticalHitRate = 15;
 
-        /// <summary>硬直([hit recovery])。</summary>
+        /// <summary>硬直([hit recovery])。服务端两张属性字典对 30 的叫法冲突,语义【推】(神枪手线 N-5 §0.4 第 4 条,台账待登记)。</summary>
         public const int HitRecovery = 30;
 
-        /// <summary>命中率/回避修正([good hit])。</summary>
+        /// <summary>
+        /// 命中率/回避修正([good hit])。服务端两张属性字典对 33 的叫法冲突,语义【推】(神枪手线 N-5 §0.4 第 4 条,台账待登记)。
+        /// 神枪手 A2 的"命中率百分比"疑似落在这一号,只落表、没有消费者。
+        /// </summary>
         public const int GoodHit = 33;
+
+        /// <summary>
+        /// 附加物理攻击力百分比(服务端枚举号 6;客户端属性应用函数只认百分比模式,整数加和进"百分点"格,台账 E-534;
+        /// 落点 <c>AttackerPanel.PhysicalPercent</c>:基础项与固定加成项各 × (p × 0.01 + 1) 一次)。
+        /// </summary>
+        public const int PhysicalAttackPercent = 6;
+
+        /// <summary>附加魔法攻击力百分比(服务端枚举号 7;同 <see cref="PhysicalAttackPercent"/>,落点 <c>AttackerPanel.MagicalPercent</c>)。</summary>
+        public const int MagicalAttackPercent = 7;
+
+        /// <summary>移动速度百分比(服务端枚举号 11;客户端两种模式都乘一个运行期初始化的保护常量,比例读不到;神枪手 A2 里是友方机器人的,只落表)。</summary>
+        public const int MoveSpeedPercent = 11;
+
+        /// <summary>生命上限百分比(服务端枚举号 13;神枪手 A2 里是友方机器人的,只落表)。</summary>
+        public const int MaxHpPercent = 13;
+
+        /// <summary>
+        /// 物理暴击伤害(服务端枚举号 50;客户端只认模式 0:值 × 0.01 加进暴击倍率格,攻击信息 <c>[attack type]</c> 非 0 时取 51,台账 E-534;
+        /// 落点 <c>AttackerPanel.CriticalAdd</c>,本项目只做 50 这一支)。
+        /// </summary>
+        public const int PhysicalCriticalDamage = 50;
+
+        // ---- 本项目自己的内部号(服务端枚举号只有 0 到 76,内部号从 200 起,不与 100、101 和服务端范围撞车);都是"没有消费者、只落表留证"的项 ----
+
+        /// <summary>友方机器人的力量(内部号;服务端没有对应的枚举号)。</summary>
+        public const int InternalRobotStrength = 200;
+
+        /// <summary>友方机器人的智力(内部号)。</summary>
+        public const int InternalRobotIntelligence = 201;
+
+        /// <summary>只记时长的增益(神枪手 A2 里挂"没有可接线的属性"的那一条)用的占位属性号(内部号;值不写、不读)。</summary>
+        public const int InternalFloatPower = 202;
+
+        /// <summary>跳跃射击发射数上限,左轮(内部号;五个枪种各一列,枪种顺序同 <see cref="GunKinds"/>)。</summary>
+        public const int InternalShotCapRevolver = 210;
+
+        /// <summary>跳跃射击发射数上限,自动。</summary>
+        public const int InternalShotCapAuto = 211;
+
+        /// <summary>跳跃射击发射数上限,火枪。</summary>
+        public const int InternalShotCapMusket = 212;
+
+        /// <summary>跳跃射击发射数上限,手炮。</summary>
+        public const int InternalShotCapHandCannon = 213;
+
+        /// <summary>跳跃射击发射数上限,弩。</summary>
+        public const int InternalShotCapBowgun = 214;
     }
 
     /// <summary>
@@ -50,7 +100,8 @@ namespace Dnf.Play
     /// </summary>
     public sealed class BuffStatEntry
     {
-        public BuffStatEntry(int statType, int amountStaticIndex, int amountColumn, double amountScale = 1.0)
+        public BuffStatEntry(int statType, int amountStaticIndex, int amountColumn, double amountScale = 1.0,
+            BuffValueMode mode = BuffValueMode.Sum, BuffCondition condition = BuffCondition.None, UnwiredCategory category = UnwiredCategory.None)
         {
             if (statType < 0)
             {
@@ -68,7 +119,21 @@ namespace Dnf.Play
             AmountStaticIndex = amountStaticIndex;
             AmountColumn = amountColumn;
             AmountScale = amountScale;
+            Mode = mode;
+            Condition = condition;
+            Category = category;
         }
+
+        /// <summary>取值方式(缺省 <see cref="BuffValueMode.Sum"/>:既有登记都是加和)。</summary>
+        public BuffValueMode Mode { get; }
+
+        /// <summary>生效条件(缺省无条件)。</summary>
+        public BuffCondition Condition { get; }
+
+        /// <summary>
+        /// 这一项在没有消费者(<see cref="GunnerBuffRules.IsConsumed"/> 为假)时属于哪一类"已落表、未接线";有消费者的项这个字段只是备注。缺省无类别。
+        /// </summary>
+        public UnwiredCategory Category { get; }
 
         /// <summary>属性附加体类型枚举号(<see cref="BuffStatIds"/>)。</summary>
         public int StatType { get; }
@@ -413,7 +478,7 @@ namespace Dnf.Play
                     new SkillObjectSpec(objectId: 20018, stage: 0, frame: 0, damageRateColumn: 0, damageFixedColumn: 0),
                 });
 
-            return baseRecipes.WithJobScoped(
+            return AttachGunnerDefaults(baseRecipes.WithJobScoped(      // 神枪手线 M4:枪手系两个职业的增益九条,登记在 SkillRecipes.Gunner.cs
                 jobBuffs: new[]
                 {
                     new JobBuffEntry(0, job0And9Buff38),
@@ -433,7 +498,7 @@ namespace Dnf.Play
                 {
                     new JobThrowEntry(0, job0And9Throw32),
                     new JobThrowEntry(9, job0And9Throw32),
-                });
+                }));
         }
     }
 }

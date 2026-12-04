@@ -1051,7 +1051,7 @@ public sealed class SkillCensusTests
 
         // 阶段 2a 职业作用域接入校验: 跨职业配方与共享基类项生效,首职业局部项不泄漏给其它职业
         Assert.True(SkillCensus.IsCastableForJob(9, 1));
-        Assert.False(SkillCensus.IsCastableForJob(2, 1));
+        Assert.False(SkillCensus.IsCastableForJob(3, 1));      // 取一个没有任何职业专属登记的职业(枪手系两个职业有自己的登记,不适合当"首职业局部项不外泄"的对照)
         Assert.True(SkillCensus.IsCastableForJob(2, SkillIds.BackStep));
         Assert.False(SkillCensus.IsCastableForJob(-1, SkillIds.BackStep));
     }

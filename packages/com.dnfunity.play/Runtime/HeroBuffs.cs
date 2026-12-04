@@ -61,12 +61,43 @@ namespace Dnf.Play
 
         /// <summary>剩余的比例(0 到 1),画增益图标的倒计时遮罩用。</summary>
         public double Fraction => DurationMs > 0.0 ? Math.Min(1.0, Math.Max(0.0, RemainingMs / DurationMs)) : 0.0;
+
+        /// <summary>
+        /// 主属性(<see cref="Stat"/>)的取值方式(神枪手线 M4)。缺省 <see cref="BuffValueMode.Sum"/>;只有 <see cref="BuffValueMode.Sum"/> 的主属性才进
+        /// <see cref="HeroBuffs.Total"/>——百分比类的数走 <see cref="Entries"/> 与 <see cref="GunnerBuffRules.Evaluate"/> 这条单独的读取路径,既有消费者不受影响。
+        /// </summary>
+        public BuffValueMode Mode { get; private set; }
+
+        /// <summary>
+        /// 这个增益的全部属性项(主属性与额外属性,按登记顺序,含取值方式、生效条件与按当前等级折算好的数值)。
+        /// 只有经 <see cref="RoomCombatSession"/> 的施放收尾挂上的增益才有;直接 <see cref="HeroBuffs.Apply"/> 的增益是空表。
+        /// </summary>
+        public IReadOnlyList<HeroBuffEntry> Entries { get; private set; } = Array.Empty<HeroBuffEntry>();
+
+        /// <summary><see cref="BuffCondition.SkillWhitelist"/> 条件用的技能白名单(缺省空表:白名单条件永不生效)。</summary>
+        public IReadOnlyList<int> Whitelist { get; private set; } = Array.Empty<int>();
+
+        internal void SetDetail(IReadOnlyList<HeroBuffEntry> entries, IReadOnlyList<int> whitelist, BuffValueMode mode)
+        {
+            Entries = entries ?? Array.Empty<HeroBuffEntry>();
+            Whitelist = whitelist ?? Array.Empty<int>();
+            Mode = mode;
+        }
+
+        /// <summary>换房间时抄一份(连同剩余时间与属性项)。</summary>
+        internal HeroBuff CopyWithState()
+        {
+            var copy = new HeroBuff(SkillId, Stat, Amount, DurationMs) { RemainingMs = RemainingMs };
+            copy.SetDetail(Entries, Whitelist, Mode);
+            return copy;
+        }
     }
 
     /// <summary>
     /// 主角身上生效中的增益(客户端的附加体容器,E-141)。放增益类技能时,施法动作正常结束的那一刻(状态结束钩子)才挂上,中途被打断就没有;
     /// 同一个技能再放,旧的被换掉、持续时间重新数(客户端:容器里已有这个附加体就先摘下来再挂,时间重写)。
-    /// 属性取"加和"(<see cref="Total"/>):生效中的同属性增益的数相加;倍率那一半(百分比类增益)还没有消费者,不做。
+    /// 属性取"加和"(<see cref="Total"/>):生效中的同属性增益的数相加;倍率那一半(百分比类增益)走 <see cref="GunnerBuffRules.Evaluate"/> 这条单独的读取路径(神枪手线 M4,
+    /// 目前没有射击链的调用方)。
     /// 持续时间按墙钟毫秒倒数(客户端附加体的计时单位与时钟没读,按毫秒与墙钟推断);没有时长的增益挂不上。
     /// </summary>
     public sealed class HeroBuffs
@@ -119,13 +150,16 @@ namespace Dnf.Play
             return null;
         }
 
-        /// <summary>某个属性上所有生效中增益的数之和(没有为 0)。</summary>
+        /// <summary>
+        /// 某个属性上所有生效中增益的数之和(没有为 0)。只加"加和"取值方式的主属性(<see cref="HeroBuff.Mode"/> 为 <see cref="BuffValueMode.Sum"/>,缺省就是);
+        /// 百分比类的主属性不进这个和(它们不是整数加和,走 <see cref="GunnerBuffRules.Evaluate"/>)。生效条件不在这里判:没有条件的既有消费者读它。
+        /// </summary>
         public double Total(BuffStat stat)
         {
             double sum = 0.0;
             foreach (HeroBuff b in _active)
             {
-                if (b.Stat == stat)
+                if (b.Stat == stat && b.Mode == BuffValueMode.Sum)
                 {
                     sum += b.Amount;
                 }
@@ -133,10 +167,49 @@ namespace Dnf.Play
             return sum;
         }
 
-        /// <summary>计时往前走 <paramref name="deltaMs"/> 毫秒,到点的增益失效(同一步里先挂上的先失效)。</summary>
+        /// <summary>
+        /// 主角身上唯一的技能效果持有物(神枪手 A1 弹药制,<see cref="GunnerHolding"/>);没有为 null。倒下、冷启动清空;换房间连同弹药抄过去。
+        /// 失效(淡出走完)后对象还在,<see cref="GunnerHolding.Active"/> 为假。
+        /// </summary>
+        public GunnerHolding Holding { get; private set; }
+
+        /// <summary>装过多少次持有物(顶掉旧的重装也算一次)。</summary>
+        public int HoldingLoads { get; private set; }
+
+        /// <summary>装的时候在场、被顶掉的旧持有物个数(四条互斥,后放的顶掉先放的)。</summary>
+        public int HoldingReplaced { get; private set; }
+
+        /// <summary>淡出走完而失效的持有物个数(被顶掉、被清空的不算)。</summary>
+        public int HoldingExpired { get; private set; }
+
+        /// <summary>装一个持有物:单槽,在场则先摘再装(客户端执行体:持有物已在场就先从主体摘下来再附着),弹药重新装满。</summary>
+        public void LoadHolding(GunnerHolding holding)
+        {
+            if (holding == null)
+            {
+                throw new ArgumentNullException(nameof(holding));
+            }
+            if (Holding != null && Holding.Active)
+            {
+                Holding.Remove();
+                HoldingReplaced++;
+            }
+            Holding = holding;
+            HoldingLoads++;
+        }
+
+        /// <summary>计时往前走 <paramref name="deltaMs"/> 毫秒,到点的增益失效(同一步里先挂上的先失效)。持有物的淡出倒计时也在这里走。</summary>
         public void Advance(double deltaMs)
         {
-            if (deltaMs <= 0.0 || _active.Count == 0)
+            if (deltaMs <= 0.0)
+            {
+                return;
+            }
+            if (Holding != null && Holding.Advance(deltaMs))
+            {
+                HoldingExpired++;
+            }
+            if (_active.Count == 0)
             {
                 return;
             }
@@ -154,13 +227,18 @@ namespace Dnf.Play
             }
         }
 
-        /// <summary>摘掉全部增益(主角倒下:推断,附加体随死亡清掉)。</summary>
+        /// <summary>摘掉全部增益与持有物(主角倒下:推断,附加体随死亡清掉)。</summary>
         public void Clear()
         {
             _active.Clear();
+            Holding?.Remove();
+            Holding = null;
         }
 
-        /// <summary>换房间时把生效中的增益连同剩余时间抄过来(增益跟着人走);原先的先清掉,计数不抄。</summary>
+        /// <summary>
+        /// 换房间时把生效中的增益连同剩余时间抄过来(增益跟着人走);原先的先清掉,计数不抄。
+        /// 持有物也抄(连同弹药与淡出倒计时;客户端持有物附着在主体上、主体跟着人走,【推】)。
+        /// </summary>
         public void CopyStateFrom(HeroBuffs other)
         {
             if (other == null || ReferenceEquals(other, this))
@@ -170,8 +248,9 @@ namespace Dnf.Play
             _active.Clear();
             foreach (HeroBuff b in other._active)
             {
-                _active.Add(new HeroBuff(b.SkillId, b.Stat, b.Amount, b.DurationMs) { RemainingMs = b.RemainingMs });
+                _active.Add(b.CopyWithState());
             }
+            Holding = other.Holding?.Clone();
         }
 
         private void RemoveSkill(int skillId)

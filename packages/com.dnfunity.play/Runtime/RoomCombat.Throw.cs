@@ -87,6 +87,7 @@ namespace Dnf.Play
                 return;
             }
             _throwRun.Advance(heroDelta);
+            LoadHoldingOnPhaseOne();      // 弹药制增益:进入阶段 1 的这一步装载持有物(神枪手线 M4,RoomCombat.Gunner.cs)
             if (_throwRun.Finished)
             {
                 hero.Place(hero.X, hero.Y, hero.FacingLeft, HeroMotion.Rest, 0);
