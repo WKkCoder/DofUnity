@@ -1852,4 +1852,182 @@ public sealed class SkillCensusTests
             },
             sw.ToString().TrimEnd('\r', '\n').Split(new[] { "\r\n", "\n" }, StringSplitOptions.None));
     }
+
+    // ------------------------------------------------------------------ M0c:索引式循环表的项数与回看窗口
+    // 神枪手线 M0c 修 `skill-census` 的两处读码缺陷(N-4 §2.4(A)(C)),下面的用例钉住新读法:
+    //  (A) 下标步进的循环表(`mov reg,[idx+表基址]` 取表项、`add idx,4` 步进、`cmp idx,字节偏移` 收尾)。旧读法取"调用点之后第一条带立即数的 cmp、立即数落在 2..60 就当项数",
+    //      碰上调用点之后、循环尾之前的无关 `cmp [内存], 6` 就读多,把紧邻的另一张表的前几项算成这张表的技能;新读法认被索引寄存器自己的 `cmp idx, imm`(项数 = imm ÷ 4),
+    //      认不出被索引寄存器或没有对应的比较就原样退回旧读法。
+    //  (B) 技能号寄存器装载(`mov edi, 技能号`)相距调用点 228 / 259 字节,旧回看窗口 180 够不着,那个技能被算成"没有入口";新窗口 260。
+    // 全部是合成映像与合成编号(901–970);机器码是按指令形状自己拼的最小样本(xor / mov / push / call / add / cmp / jl),期望值手算;不读任何真数据。
+
+    /// <summary>32 位通用寄存器(ModRM 里的编号)。</summary>
+    public enum Gpr { Eax, Ecx, Edx, Ebx, Esp, Ebp, Esi, Edi }
+
+    /// <summary>把若干字节原样写进 .text,返回写完后的偏移。</summary>
+    private static int Raw(SyntheticPeBuilder pe, int off, params int[] bytes)
+    {
+        foreach (int b in bytes)
+        {
+            pe.Text[off++] = (byte)b;
+        }
+        return off;
+    }
+
+    private static int RawU32(SyntheticPeBuilder pe, int off, uint value)
+    {
+        BitConverter.GetBytes(value).CopyTo(pe.Text, off);
+        return off + 4;
+    }
+
+    private static int EmitNops(SyntheticPeBuilder pe, int off, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            pe.Text[off++] = 0x90;
+        }
+        return off;
+    }
+
+    /// <summary>xor r,r(33 /r、mod=3)。</summary>
+    private static int EmitXorSelf(SyntheticPeBuilder pe, int off, Gpr r) => Raw(pe, off, 0x33, 0xC0 | ((int)r << 3) | (int)r);
+
+    /// <summary>mov dst,[idx+表基址](8B /r、mod=2、无 SIB、disp32)。idx 不能是 ESP(那个 rm 是 SIB 的编码)。</summary>
+    private static int EmitLoadIndexed(SyntheticPeBuilder pe, int off, Gpr dst, Gpr idx, uint tableVa)
+    {
+        off = Raw(pe, off, 0x8B, 0x80 | ((int)dst << 3) | (int)idx);
+        return RawU32(pe, off, tableVa);
+    }
+
+    private static int EmitPushReg(SyntheticPeBuilder pe, int off, Gpr r) => Raw(pe, off, 0x50 + (int)r);
+
+    /// <summary>cmp r,imm8(83 /7 ib,imm8 符号扩展)。</summary>
+    private static int EmitCmpRegImm8(SyntheticPeBuilder pe, int off, Gpr r, int imm) => Raw(pe, off, 0x83, 0xF8 | (int)r, imm & 0xFF);
+
+    /// <summary>cmp r,imm32(81 /7 id)。</summary>
+    private static int EmitCmpRegImm32(SyntheticPeBuilder pe, int off, Gpr r, int imm) => RawU32(pe, Raw(pe, off, 0x81, 0xF8 | (int)r), unchecked((uint)imm));
+
+    /// <summary>cmp r8,imm8(80 /7 ib):8 位寄存器,与同号 32 位寄存器是同一个 rm,但操作码不是 81 / 83。</summary>
+    private static int EmitCmpReg8Imm8(SyntheticPeBuilder pe, int off, Gpr r, int imm) => Raw(pe, off, 0x80, 0xF8 | (int)r, imm & 0xFF);
+
+    /// <summary>cmp dword ptr [r],imm8(83 /7 ib、内存操作数,rm 就是 r);r = EBP 时写成 [ebp+0](mod=0 的 rm=5 是绝对地址)。</summary>
+    private static int EmitCmpMemBaseImm8(SyntheticPeBuilder pe, int off, Gpr baseReg, int imm) => baseReg == Gpr.Ebp
+        ? Raw(pe, off, 0x83, 0x7D, 0x00, imm & 0xFF)
+        : Raw(pe, off, 0x83, 0x38 | (int)baseReg, imm & 0xFF);
+
+    /// <summary>cmp dword ptr [ebp-4],6(83 /7 ib、内存操作数):旧读法的陷阱——立即数 6 落在旧窗口 2..60 里,又不是任何寄存器的比较。</summary>
+    private static int EmitCmpStateSlot6(SyntheticPeBuilder pe, int off) => Raw(pe, off, 0x83, 0x7D, 0xFC, 0x06);
+
+    /// <summary>add r,4(83 /0 ib)。</summary>
+    private static int EmitAddRegImm4(SyntheticPeBuilder pe, int off, Gpr r) => pe.EmitAddRegImm8(off, (byte)(0xC0 | (int)r), 4);
+
+    /// <summary>jl 回跳(7C rel8)。</summary>
+    private static int EmitJlBack(SyntheticPeBuilder pe, int off, int targetOff) => Raw(pe, off, 0x7C, (targetOff - (off + 2)) & 0xFF);
+
+    /// <summary>在 .data 的 <paramref name="dataOff"/> 处写一张每项 4 字节的表(其后全是 0),返回表基址的 VA。</summary>
+    private static uint WriteTable(SyntheticPeBuilder pe, int dataOff, params int[] ids)
+    {
+        for (int i = 0; i < ids.Length; i++)
+        {
+            pe.WriteU32(pe.Data, dataOff + 4 * i, (uint)ids[i]);
+        }
+        return pe.DataVa(dataOff);
+    }
+
+    /// <summary>
+    /// 循环表起手点的通用骨架:`prefix; call keyHelper; cmp eax,-1; je skip; (每个状态一段 mov edx,[eax+0x30c]; push 状态; call edx); skip: tail; ret`。
+    /// 与 <see cref="EmitHubSite"/> 的区别:`skip:` 之后、`ret` 之前还有一段 <paramref name="tail"/>(循环尾)。返回 ret 之后的偏移。
+    /// </summary>
+    private static int EmitLoopSite(SyntheticPeBuilder pe, uint keyHelperVa, int off, Func<int, int> prefix, int[] states, Func<int, int> tail)
+    {
+        int q = prefix(off);
+        q = pe.EmitCallRel32(q, keyHelperVa);
+        q = Raw(pe, q, 0x83, 0xF8, 0xFF); // cmp eax, -1
+        int je = q;
+        q += 2;
+        foreach (int state in states)
+        {
+            q = pe.EmitSetState(q, state);
+        }
+        pe.EmitJeRel8(je, q);
+        q = tail(q);
+        return pe.EmitRet(q);
+    }
+
+    /// <summary>
+    /// 下标步进循环表的起手点:`xor idx,idx; [beforeHead]; head: mov dst,[idx+T]; push dst; [beforeCall]; call keyHelper; …; skip: [tail]; ret`。
+    /// <paramref name="beforeHead"/> / <paramref name="beforeCall"/> 可为 null(什么也不放);<paramref name="tail"/> 收到(当前偏移, 循环头偏移),写循环尾(比较 / 步进 / 回跳)。
+    /// </summary>
+    private static int EmitIndexedLoopSite(SyntheticPeBuilder pe, uint keyHelperVa, int off, uint tableVa, Gpr idx, Gpr dst, int[] states,
+        Func<int, int> beforeHead, Func<int, int> beforeCall, Func<int, int, int> tail)
+    {
+        int head = 0;
+        return EmitLoopSite(pe, keyHelperVa, off, q =>
+        {
+            q = EmitXorSelf(pe, q, idx);
+            if (beforeHead != null)
+            {
+                q = beforeHead(q);
+            }
+            head = q;
+            q = EmitLoadIndexed(pe, q, dst, idx, tableVa);
+            q = EmitPushReg(pe, q, dst);
+            return beforeCall != null ? beforeCall(q) : q;
+        }, states, q => tail != null ? tail(q, head) : q);
+    }
+
+    /// <summary>在骨架的类 1 过程区(+0x400)放一个起手点并跑原生分析,返回类 1 登记的 技能号 → 入口点(什么也没登记返回空表)。</summary>
+    private static Dictionary<int, List<SkillCensus.EntryPoint>> AnalyzeClass1Site(Action<SyntheticPeBuilder, uint, int> emit)
+    {
+        (SyntheticPeBuilder pe, uint[] vtables, uint keyHelperVa) = BuildClassSkeleton();
+        emit(pe, keyHelperVa, ClassProcOff(1) + 0x400);
+        SkillCensus.NativeAnalysis analysis = AnalyzeSkeleton(pe);
+        return analysis.ClassEntries.TryGetValue(vtables[1], out Dictionary<int, List<SkillCensus.EntryPoint>> map)
+            ? map
+            : new Dictionary<int, List<SkillCensus.EntryPoint>>();
+    }
+
+    /// <summary>登记的技能号恰是 <paramref name="expectedSkills"/>,每个技能的入口都是"循环表、每个状态一条(状态号升序)"。</summary>
+    private static void AssertLoopTableEntries(Dictionary<int, List<SkillCensus.EntryPoint>> map, IEnumerable<int> expectedSkills, params int[] states)
+    {
+        int[] ids = expectedSkills.OrderBy(x => x).ToArray();
+        Assert.Equal(ids, map.Keys.OrderBy(x => x).ToArray());
+        SkillCensus.EntryPoint[] entries = states.OrderBy(s => s).Select(s => new SkillCensus.EntryPoint(s, SkillCensus.EntryKind.LoopTable)).ToArray();
+        foreach (int id in ids)
+        {
+            Assert.Equal(entries, map[id]);
+        }
+    }
+
+    [Theory]
+    [InlineData(100, true)]   // 旧窗口(180)里就够得着
+    [InlineData(228, true)]   // 旧窗口够不着、新窗口够得着(真数据里的一处)
+    [InlineData(259, true)]   // 同上(真数据里的另一处)
+    [InlineData(260, true)]   // 新窗口的边界(含)
+    [InlineData(261, false)]  // 出新窗口:取不到技能号 → 没有入口
+    [InlineData(300, false)]  // 放宽到 300 不应该多读出别的行
+    public void Analyze_SkillRegisterLoadBeforeTheCall_IsSeenUpToExactlyTwoHundredSixtyBytes(int loadToCallDistance, bool expectedSeen)
+    {
+        // `mov edi,905; nop×(距离−6); push edi; call keyHelper; …`:装载起点距调用点 loadToCallDistance 字节(5 + (距离−6) + 1 = 距离)。
+        // 回看窗口是"往回最多 260 字节找一条对齐的解码起点":装载在窗口里 → 追踪得到 edi = 905、技能号 905 登记 (0x2a, 按键助手);出窗口 → 追踪看不到装载,取不到技能号,什么也不登记。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            EmitHubSite(pe, keyHelperVa, off, q =>
+            {
+                q = RawU32(pe, Raw(pe, q, 0xBF), 905);                           // mov edi, 905
+                q = EmitNops(pe, q, loadToCallDistance - 6);
+                return EmitPushReg(pe, q, Gpr.Edi);
+            }, q => pe.EmitSetState(q, 0x2A));
+        });
+
+        if (expectedSeen)
+        {
+            Assert.Equal(new[] { 905 }, map.Keys.ToArray());
+            Assert.Equal(new[] { new SkillCensus.EntryPoint(0x2A, SkillCensus.EntryKind.KeyHub) }, map[905]);
+        }
+        else
+        {
+            Assert.Empty(map);
+        }
+    }
 }

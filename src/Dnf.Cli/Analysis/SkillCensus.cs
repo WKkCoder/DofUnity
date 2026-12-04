@@ -38,6 +38,12 @@ internal static class SkillCensus
     private const uint PeSlotDelegateInit = 0xa20;
     private const uint JobStateHandlerArrayMinOffset = 0x7000;
 
+    // 起手调用点往回找"能对齐解码到调用点的起点"的最大回看字节数(从最远的试起,取第一个对齐的)。
+    // 取 260:真数据里有一个站点,技能号分两处装进寄存器,分别距调用点 259 与 228 字节,旧值 180 够不着,
+    // 该站点的技能追不出技能号、被算成"没有入口";260 是能覆盖 259 的最小值。
+    // 窗口越大,每个站点往回解码得越远、受影响的站点越多,别无故放大。
+    private const int AlignedPreStartMaxBack = 260;
+
     internal enum EntryKind
     {
         Squirrel,
@@ -1852,7 +1858,7 @@ internal static class SkillCensus
 
     private static int FindAlignedPreStart(byte[] bytes, int textStart, int textEnd, int callOff, uint callVa, uint textStartVa)
     {
-        for (int back = 180; back >= 8; back--)
+        for (int back = AlignedPreStartMaxBack; back >= 8; back--)
         {
             int cand = callOff - back;
             if (cand < textStart)
