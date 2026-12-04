@@ -704,4 +704,43 @@ public sealed class GunnerAmmoTests
         Assert.Equal(AvatarFixture.MagicBuffSkill, passive.Id);
         Assert.Null(slot.PassiveResolveSkill(987654));                                // 目录里没有的技能号:读不到就是 null,不抛
     }
+
+
+    // ------------------------------------------------------------------ 变异扫描补:取数只走普通模式的表、被动没有技能查找函数时不崩
+
+    [Fact]
+    public void TheHoldingReadsEveryNumberFromTheNormalLevelTablesAndNeverFromTheDuelTables()
+    {
+        // 技能与被动都另带一张决斗场([pvp] 段)的表,数全不同:弹药、列 A、列 B、压入列表与被动加成一律读普通模式的表
+        int[][] duelRows = { new[] { 96, 91, 92, 93, 94, 95 }, new[] { 86, 81, 82, 83, 84, 85 }, new[] { 76, 71, 72, 73, 74, 75 } };
+        int[][] duelPassive = { new[] { 97, 98 }, new[] { 87, 88 } };
+        SkillDef def = GunnerBuffKit.Def(SkillId, 3, new[] { Cooldown, Cooldown }, new[] { Mp, Mp }, new[] { 100, 300 }, new[] { ShootMs, 0, 0, 0 }, Rows, duelLevelRows: duelRows);
+        SkillDef passive = GunnerBuffKit.Def(PassiveId, 2, null, null, null, null, PassiveRows, passive: true, duelLevelRows: duelPassive);
+        Assert.Equal((86, 8), (def.GetLevel(2, 0, true), def.GetLevel(2, 0, false)));                // 两张表确实都在、数不同
+        Assert.Equal((88, 8), (passive.GetLevel(2, 1, true), passive.GetLevel(2, 1, false)));
+
+        GunnerHolding s05 = GunnerHolding.Create(Recipe("S05").Holding, SkillId, 2, def, 2, passive);
+        Assert.Equal((12, 42, 62, 4), (s05.Ammo, s05.ColumnA, s05.ColumnB, s05.PassiveBonus));          // 与不带决斗表时同一组数:8 + 4、列 3、列 5、被动第 0 列
+        Assert.Equal(new[] { 22, 32, 52 }, s05.List.ToArray());
+        GunnerHolding s10 = GunnerHolding.Create(Recipe("S10").Holding, SkillId, 2, def, 2, passive);
+        Assert.Equal((16, 22, 32, 8), (s10.Ammo, s10.ColumnA, s10.ColumnB, s10.PassiveBonus));          // 被动取第 1 列:8 + 8
+    }
+
+    [Fact]
+    public void ALearnedPassiveWhoseSlotHasNoSkillLookupGivesNoBonusAndDoesNotCrash()
+    {
+        // 被动学会了(技能等级来源说 2 级),但槽上没有挂技能查找函数:读不到被动的数据,加成 0,装载照常(不能因为"学会了"就去调一个不存在的函数)
+        var slot = new HeroSkillSlot(SkillKeys.A, SkillId, 2, Def())
+        {
+            Throw = Recipe("S04"),
+            ThrowPoses = new[] { AvatarFixture.ChainAAni, AvatarFixture.ChainBAni },
+        };
+        Assert.Null(slot.PassiveResolveSkill);
+        var skills = new HeroSkills(new[] { slot }, null, JobCombatProfile.GunnerJob) { SkillLevelOf = id => 2 };
+        using var arena = new GunnerBuffKit.Arena(skills);
+        CastAndLoad(arena, 200);
+        GunnerHolding h = arena.Session.Buffs.Holding;
+        Assert.NotNull(h);
+        Assert.Equal((8, 0), (h.Ammo, h.PassiveBonus));
+    }
 }

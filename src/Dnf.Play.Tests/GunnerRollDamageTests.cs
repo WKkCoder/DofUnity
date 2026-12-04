@@ -39,7 +39,7 @@ public sealed class GunnerRollDamageTests
         return new HeroStrikeInfo(0, 0, false, source: new HitInput(0f, true, AttackKind.Magic, 0f, 0, critical));
     }
 
-    private static Arena FormulaArena(int monsterCount = 1)
+    private static Arena FormulaArena(int monsterCount = 1, int defenderLevel = 60, bool noDefensePanel = false, int monsterLevel = 1)
     {
         var panel = new HeroPanel(10, 50, 100, new EquipmentStats(30, 20));
         var spawns = new List<(int X, int Y)>();
@@ -48,7 +48,8 @@ public sealed class GunnerRollDamageTests
             spawns.Add((340, 100));
         }
         var strikes = new[] { Physical(), Physical(), Physical() };
-        return new Arena(spawns, strikes, hp: 1000, heroPanel: panel, damageConstants: Constants(), defense: new DefenderPanel { Level = 60 });
+        return new Arena(spawns, strikes, hp: 1000, heroPanel: panel, damageConstants: Constants(), defense: noDefensePanel ? null : new DefenderPanel { Level = defenderLevel },
+            monsterLevel: monsterLevel);
     }
 
     private static GunnerShotContext Shot(bool jump = false, int gunKind = GunKinds.Unknown, int skillId = 0, bool usesHolding = false, bool typeMatches = false)
@@ -387,5 +388,81 @@ public sealed class GunnerRollDamageTests
         SkillDef def = GunnerBuffKit.Def(SkillA, 1, new[] { 100 }, new[] { 1 }, new[] { 100 }, new[] { 0 }, new[] { new[] { 6, 100, 30 } });
         s.Buffs.LoadHolding(GunnerHolding.Create(spec, SkillA, 1, def, 0, null));
         Assert.Equal(expected, Roll(s, Physical(), Shot(usesHolding: true)));
+    }
+
+
+    // ------------------------------------------------------------------ 变异扫描补:额外命中、类别集同步、没有防御面板
+
+    [Fact]
+    public void TheExtraHitBonusOfALowLevelDefenderFollowsItsLastAttackerAndMatchesTheOldOverload()
+    {
+        // 额外命中(× 1.1):防御方等级低于 50,且上一个打它的不是主角。其余测试都用 60 级的防御方,这条规则在那里看不到
+        using Arena arena = FormulaArena(defenderLevel: 10);
+        RoomCombatSession s = arena.Session;
+        MonsterActor m = s.Monsters[0];
+        int hero = RoomCombatSession.HeroAttackerId;
+        var viaContext = new Dictionary<int, int>();
+        foreach (int last in new[] { 0, hero, hero + 1 })
+        {
+            m.LastAttackerId = last;
+            viaContext[last] = Roll(s, Physical(), Shot());
+            Assert.Equal(s.RollFormulaDamage(Physical(), m, 1u, out _), viaContext[last]);             // 没有增益:与旧签名逐位相同(这条规则旧签名里本来就有)
+        }
+        Assert.Equal(45, viaContext[hero]);                                                          // 上一个就是主角:没有加成,手算 45
+        Assert.True(viaContext[0] > 45);                                                             // 还没人打过:算额外命中
+        Assert.Equal(viaContext[0], viaContext[hero + 1]);                                           // 上一个是别人:同样算
+    }
+
+    [Fact]
+    public void TheDefenseCategoriesAreBroughtUpToDateBeforeTheRollLikeTheOldOverload()
+    {
+        using Arena arena = FormulaArena();
+        RoomCombatSession s = arena.Session;
+        MonsterActor m = s.Monsters[0];
+        m.AddActCategory(ConditionalDamageRateFlags.HumanArmorCategoryId);
+        m.Defense.CategoryIds = Array.Empty<int>();                                                  // 面板上的类别集落后于怪物当前的类别集
+        Roll(s, Physical(), Shot());
+        Assert.Equal(new[] { ConditionalDamageRateFlags.HumanArmorCategoryId }, m.Defense.CategoryIds);
+
+        // 一级:列 0(弹药)= 6,列 1(物理百分点)= 100,列 2(条件率)= 30,条件率落给"人类护甲类别"的防御方:有类别 90 × 1.3 = 117,没有 90
+        var spec = new GunnerHoldingSpec("X1", 0, 0, 1, AdditionalPercentKind.Physical, 2, ConditionalRateTarget.Human, false, 951, 0);
+        SkillDef def = GunnerBuffKit.Def(SkillA, 1, new[] { 100 }, new[] { 1 }, new[] { 100 }, new[] { 0 }, new[] { new[] { 6, 100, 30 } });
+        s.Buffs.LoadHolding(GunnerHolding.Create(spec, SkillA, 1, def, 0, null));
+        m.Defense.CategoryIds = Array.Empty<int>();
+        Assert.Equal(117, Roll(s, Physical(), Shot(usesHolding: true)));                             // 落后的面板被先补上,所以条件率落得下
+        m.RemoveActCategory(ConditionalDamageRateFlags.HumanArmorCategoryId);
+        m.Defense.CategoryIds = new[] { ConditionalDamageRateFlags.HumanArmorCategoryId };           // 反过来:面板上多出来的类别也要被抹掉
+        Assert.Equal(90, Roll(s, Physical(), Shot(usesHolding: true)));
+    }
+
+    [Fact]
+    public void AMonsterWithoutADefensePanelIsRolledAsZeroDefenseAtItsOwnLevelAndWithItsOwnArmorCategories()
+    {
+        int hero = RoomCombatSession.HeroAttackerId;
+        using (Arena low = FormulaArena(noDefensePanel: true))                                       // 怪物 1 级
+        {
+            RoomCombatSession s = low.Session;
+            MonsterActor m = s.Monsters[0];
+            Assert.Null(m.Defense);
+            m.LastAttackerId = 0;
+            int first = Roll(s, Physical(), Shot());
+            Assert.Equal(s.RollFormulaDamage(Physical(), m, 1u, out _), first);                      // 与旧签名逐位相同
+            Assert.True(first > 45);                                                                 // 1 级的怪物:第一次挨打算额外命中
+            m.LastAttackerId = hero;
+            Assert.Equal(45, Roll(s, Physical(), Shot()));                                           // 零防御:手算 45
+
+            // 防御方的类别集取怪物当前的:人类护甲类别在,列 B 的人类率就落得下(同上一条的手算:117 与 90)
+            var spec = new GunnerHoldingSpec("X1", 0, 0, 1, AdditionalPercentKind.Physical, 2, ConditionalRateTarget.Human, false, 951, 0);
+            SkillDef def = GunnerBuffKit.Def(SkillA, 1, new[] { 100 }, new[] { 1 }, new[] { 100 }, new[] { 0 }, new[] { new[] { 6, 100, 30 } });
+            s.Buffs.LoadHolding(GunnerHolding.Create(spec, SkillA, 1, def, 0, null));
+            Assert.Equal(90, Roll(s, Physical(), Shot(usesHolding: true)));
+            m.AddActCategory(ConditionalDamageRateFlags.HumanArmorCategoryId);
+            Assert.Equal(117, Roll(s, Physical(), Shot(usesHolding: true)));
+        }
+        using (Arena high = FormulaArena(noDefensePanel: true, monsterLevel: 60))                    // 怪物 60 级:没有额外命中
+        {
+            high.Session.Monsters[0].LastAttackerId = 0;
+            Assert.Equal(45, Roll(high.Session, Physical(), Shot()));
+        }
     }
 }

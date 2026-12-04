@@ -20,9 +20,10 @@ internal static class GunnerBuffKit
 
     /// <summary>
     /// 合成技能定义:[type]、[maximum level]、成对的 [cool time] / [consume MP] / [casting time](第 1 级与最高级两个端点,按等级线性插值)、
-    /// [static data] 与 [level info](第一个数是列数,每行一级)。传 null 的项不写。
+    /// [static data] 与 [level info](第一个数是列数,每行一级)。传 null 的项不写;<paramref name="duelLevelRows"/> 给了就另写一段决斗场的表
+    /// ([pvp] … [/pvp] 里的 [level info]),用来确认取数的代码只读普通模式的表。
     /// </summary>
-    public static SkillDef Def(int id, int maxLevel, int[] coolTime, int[] consumeMp, int[] castTime, int[] statics, int[][] levelRows, bool passive = false)
+    public static SkillDef Def(int id, int maxLevel, int[] coolTime, int[] consumeMp, int[] castTime, int[] statics, int[][] levelRows, bool passive = false, int[][] duelLevelRows = null)
     {
         var lines = new List<ScriptLine>
         {
@@ -53,6 +54,17 @@ internal static class GunnerBuffKit
                 flat.AddRange(row);
             }
             lines.Add(Line("[level info]", flat.ToArray()));
+        }
+        if (duelLevelRows != null && duelLevelRows.Length > 0)
+        {
+            var duel = new List<int> { duelLevelRows[0].Length };
+            foreach (int[] row in duelLevelRows)
+            {
+                duel.AddRange(row);
+            }
+            lines.Add(new ScriptLine("[pvp]", Array.Empty<ScriptValue>()));
+            lines.Add(Line("[level info]", duel.ToArray()));
+            lines.Add(new ScriptLine("[/pvp]", Array.Empty<ScriptValue>()));
         }
         return new SkillDef(id, "skill/test/m4_" + id + ".skl", lines.ToArray());
     }

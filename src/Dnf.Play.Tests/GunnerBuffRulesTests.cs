@@ -516,4 +516,26 @@ public sealed class GunnerBuffRulesTests
         Assert.True(GunnerBuffRules.ConditionHolds(BuffCondition.SkillWhitelist, new[] { SkillB, SkillA }, Shot(skillId: SkillA)));
         Assert.False(GunnerBuffRules.ConditionHolds(BuffCondition.SkillWhitelist, new[] { SkillB, SkillA }, Shot(skillId: 0)));
     }
+
+
+    // ------------------------------------------------------------------ 变异扫描补:小枚举的数值与零值
+
+    [Fact]
+    public void TheSmallEnumsKeepTheirNumericValuesAndTheirZeroValueIsTheNeutralChoice()
+    {
+        // 取值方式照搬服务端的 loadValueType("+" → 0、"%" → 1),客户端按"模式 ≠ 0"分流:数值本身就是契约
+        Assert.Equal((0, 1), ((int)BuffValueMode.Sum, (int)BuffValueMode.Percent));
+        // 条件、附加百分比一侧、条件率落点(位标志:1、2、4 各占一位)与类别词:数值是登记与将来存档共用的编码,不悄悄变
+        Assert.Equal((0, 1, 2, 3), ((int)BuffCondition.None, (int)BuffCondition.JumpShotOnly, (int)BuffCondition.RevolverOnly, (int)BuffCondition.SkillWhitelist));
+        Assert.Equal((0, 1), ((int)AdditionalPercentKind.Physical, (int)AdditionalPercentKind.Magical));
+        Assert.Equal((0, 1, 2, 4), ((int)ConditionalRateTarget.None, (int)ConditionalRateTarget.Human, (int)ConditionalRateTarget.Fort, (int)ConditionalRateTarget.Monster));
+        Assert.Equal(0, (int)UnwiredCategory.None);
+        int[] categories = Enum.GetValues<UnwiredCategory>().Select(c => (int)c).ToArray();
+        Assert.Equal(categories.Length, categories.Distinct().Count());                              // 类别词没有两个相同的数值
+
+        // 零值都是"没有 / 物理 / 加和"这类中性的选择:结构、记录与没写的参数都靠它(既有登记没写模式就是加和)
+        Assert.Equal((BuffValueMode.Sum, BuffCondition.None, AdditionalPercentKind.Physical, ConditionalRateTarget.None, UnwiredCategory.None),
+            (default(BuffValueMode), default(BuffCondition), default(AdditionalPercentKind), default(ConditionalRateTarget), default(UnwiredCategory)));
+        Assert.Equal(UnwiredCategory.None, default(UnwiredColumn).Category);
+    }
 }

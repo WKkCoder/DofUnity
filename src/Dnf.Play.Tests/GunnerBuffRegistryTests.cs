@@ -376,4 +376,28 @@ public sealed class GunnerBuffRegistryTests
             Assert.Throws<ArgumentOutOfRangeException>(() => new UnwiredColumn(isStatic, -2, UnwiredCategory.FloatPower));
         }
     }
+
+
+    // ------------------------------------------------------------------ 变异扫描补:主属性项的取数来源边界
+
+    [Fact]
+    public void ThePrimaryEntryNeedsAnAmountSourceAndColumnZeroAndStaticSlotZeroBothCountAsOne()
+    {
+        // 主属性有取数来源(静态位下标或列号,下标 0 与列 0 也算)才排进属性项表;两个来源都是 −1(只有持续时间)的,表里没有主属性那一项,额外属性照排
+        var extra = new BuffStatEntry(BuffStatIds.PhysicalCriticalDamage, 2, -1);
+        var column0 = new BuffRecipe(901, BuffStat.MagicalAttack, 1, -1, 0);
+        var static0 = new BuffRecipe(901, BuffStat.MagicalAttack, 1, 0, -1);
+        var both = new BuffRecipe(901, BuffStat.MagicalAttack, 1, 3, 4);
+        var neither = new BuffRecipe(901, BuffStat.MagicalAttack, 1, -1, -1);
+        int stat = (int)BuffStat.MagicalAttack;
+
+        Assert.Equal((stat, -1, 0), column0.AllStatEntries().Select(e => (e.StatType, e.AmountStaticIndex, e.AmountColumn)).Single());
+        Assert.Equal((stat, 0, -1), static0.AllStatEntries().Select(e => (e.StatType, e.AmountStaticIndex, e.AmountColumn)).Single());
+        Assert.Equal((stat, 3, 4), both.AllStatEntries().Select(e => (e.StatType, e.AmountStaticIndex, e.AmountColumn)).Single());
+        Assert.Empty(neither.AllStatEntries());
+
+        // 主属性在前、额外属性在后;主属性没有来源时只剩额外属性
+        Assert.Equal(new[] { stat, BuffStatIds.PhysicalCriticalDamage }, column0.WithExtraStats(extra).AllStatEntries().Select(e => e.StatType).ToArray());
+        Assert.Equal(new[] { BuffStatIds.PhysicalCriticalDamage }, neither.WithExtraStats(extra).AllStatEntries().Select(e => e.StatType).ToArray());
+    }
 }
