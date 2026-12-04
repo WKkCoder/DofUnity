@@ -1582,6 +1582,9 @@ internal static class SkillCensus
             map = new Dictionary<int, List<EntryPoint>>();
             analysis.ClassEntries[owner.VtableVa] = map;
         }
+        // 聚合口径:同一张循环表里的全部技能共用这个调用点追到的状态集合(并集),每个技能各登记一遍。
+        // 所以同一族的 3 个技能,在 0x20 / 0x0d / 0x2a 三个状态下各被计 3 次;这与逐技能一对一取状态的口径(N-3 的逐技能读法)不同,
+        // 两种口径的差别记在 N-4 §2.4(B)。这里只写明口径,不改行为。
         foreach (int sid in skillIds)
         {
             if (sid <= 0 || sid >= 1000)

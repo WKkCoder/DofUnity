@@ -2366,4 +2366,24 @@ public sealed class SkillCensusTests
             Assert.Empty(map);
         }
     }
+
+    [Fact]
+    public void Analyze_LoopTable_AllSkillsOfOneTableShareTheCallSiteStateUnion()
+    {
+        // 聚合口径(只加注释、不改行为;这里钉住现状):同一个循环表里的每个技能都得到这个调用点追到的全部状态——状态并集。
+        // 起手点的 je 之后依次置状态 0x20 与 0x2a;表 [901,902,903] → 三个技能各 2 条入口(0x20 与 0x2a),共 6 条;逐技能一对一的口径(N-3)不是这里的口径。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, 901, 902, 903);
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x20, 0x2A }, null, null, (q, head) =>
+            {
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, new[] { 901, 902, 903 }, 0x20, 0x2A);
+        Assert.Equal(6, map.Values.Sum(entries => entries.Count));
+    }
 }
