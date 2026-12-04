@@ -6,7 +6,7 @@ using Dnf.Script;
 namespace Dnf.Play.Tests;
 
 /// <summary>
-/// 地面开枪链留给自动瞄准(M3b)的三个换件口(<see cref="IGroundShotAim"/>:选姿势、发射角修正、开火后回调)的缺省实现与子弹一侧的发射角修正:
+/// 地面开枪链留给自动瞄准的换件口(<see cref="IGroundShotAim"/>:选并存——姿势加两个整数修正、开火后回调;M3b-2b 起发射角修正在选姿势时存、不再有放行时现算的口子)的缺省实现与子弹一侧的发射角修正:
 /// 缺省什么都不改(姿势走 <see cref="TownHero.DefaultGroundStance"/> 的规则、修正 0、回调空);<see cref="HeroProjectile"/> 的修正为 0 时速度与模板一字不差,
 /// 非 0 时按"模板俯仰角 + 修正"重算水平与竖直速度(速度大小不变),NaN 与无穷当作 0。
 /// 子弹配方是合成的:第 0 把枪的上射速度 1000、俯仰 0;下射速度 500、俯仰 −30(见 <see cref="GroundShotSessionTests"/> 的说明)。
@@ -125,9 +125,14 @@ public class GroundShotAimTests
         Assert.Equal(facingLeft, hero.FacingLeft);
 
         Assert.Equal(expected, TownHero.DefaultGroundStance(facingLeft, dirX, dirY));
-        Assert.Equal(expected, DefaultGroundShotAim.Instance.ChooseStance(hero, dirX, dirY));
+        // M3b-2b:接口改成"选并存"——一次返回姿势 + 两个整数修正,缺省的两个修正都是 0;终结弹标志不影响缺省结果
+        foreach (bool finisher in new[] { false, true })
+        {
+            GroundStanceChoice choice = DefaultGroundShotAim.Instance.ChooseStance(hero, dirX, dirY, finisher);
+            Assert.Equal((expected, 0, 0), (choice.Stance, choice.YawCorrection, choice.PitchCorrection));
+        }
         var release = new GroundShotRelease(GroundShotStep.Burst, expected, 2, 0);
-        Assert.Equal(0.0, DefaultGroundShotAim.Instance.PitchCorrectionDegrees(hero, release));
+        Assert.Equal((0, 0), (release.YawCorrection, release.PitchCorrection));       // 不给修正的放行信息:两个整数都是 0
         HeroProjectileTemplate up = Template(w, GunShots.UpPtl(0));
         var shot = new HeroProjectile(up, 0, 100, 100, 50, false);
         DefaultGroundShotAim.Instance.AfterFire(hero, release, shot);
@@ -143,5 +148,14 @@ public class GroundShotAimTests
         var release = new GroundShotRelease(step, GroundStance.Down, 3, 4);
 
         Assert.Equal((step, GroundStance.Down, 3, 4, isFinisher), (release.Step, release.Stance, release.Number, release.Gun, release.IsFinisher));
+    }
+
+    [Fact]
+    public void AReleaseCarriesTheTwoStoredCorrectionsAsGiven()
+    {
+        // M3b-2b:放行信息带着选姿势时存下的两个整数(偏航、俯仰),原样,正负都收,不夹
+        var release = new GroundShotRelease(GroundShotStep.Finisher, GroundStance.Up, 6, 2, -7, 9);
+
+        Assert.Equal((-7, 9), (release.YawCorrection, release.PitchCorrection));
     }
 }

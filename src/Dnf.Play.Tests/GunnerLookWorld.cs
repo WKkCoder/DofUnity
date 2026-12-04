@@ -161,6 +161,17 @@ internal sealed class GunnerLookWorld : IDisposable
     }
 
     /// <summary>
+    /// 同 <see cref="CreateSession"/>,怪物的种类与位置由 <paramref name="spawns"/> 逐个给(M3b-2b:自动瞄准的目标表要两种 [width] 不同的怪物;种类见 <see cref="GunnerShapedFixture.WideMonsterCode"/>)。
+    /// </summary>
+    public RoomCombatSession CreateSessionSpawning(HeroProgress progress, params RoomMonsterSpawn[] spawns)
+    {
+        RoomCombatSession s = HostedRoomCombat.CreateJobSession(
+            Assets, EmptyMap(), new List<RoomGate>(), 300, 100, false, 1, false, progress, map => spawns, Job);
+        Assert.NotNull(s);
+        return s;
+    }
+
+    /// <summary>
     /// 同 <see cref="CreateSession"/>,房里在每个 <paramref name="crateXs"/>(进深 100)各摆一个可破坏的木桶(<see cref="GunShots.CrateObjectId"/>,打 1 下就碎;要用带子弹数据的世界)。
     /// </summary>
     public RoomCombatSession CreateSessionWithCrates(HeroProgress progress, int[] crateXs, params int[] monsterXs)

@@ -101,9 +101,13 @@ internal static class GunnerCheck
         {
             return GunnerFeel.Run(loc, opts);       // M3b-1:联网枪手开枪的"手感层"(圆形散布、枪口火光、火枪烟尘、枪械固定标签声)的本机数据核对,在 GunnerFeel.cs
         }
+        if (sub == "aim")
+        {
+            return GunnerAimCheck.Run(loc, opts);   // M3b-2b:自动瞄准接进射击链(映射健康、地面选并存、跳射放行时现算)的本机数据核对,在 GunnerAimCheck.cs
+        }
         if (sub != "profile" && sub != "combat" && sub != "look")
         {
-            throw new UserError("gunner-check 需要一个子命令: profile|combat|look|shoot|ground|feel");
+            throw new UserError("gunner-check 需要一个子命令: profile|combat|look|shoot|ground|feel|aim");
         }
         if (opts.JobFilter >= 0 && !JobCombatProfile.IsGunner(opts.JobFilter))
         {

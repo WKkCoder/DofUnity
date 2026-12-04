@@ -10,6 +10,8 @@ using Dnf.Data;
 // 取消规则(N-2 Q7,公开登记在 E-517 之外的部分按【推】):链中方向键不走不转;跳跃键只清"攻击键使能"(不起跳、状态不变,挥击步照常走完,步 1 的"按住续射"失效、
 // 只剩缓冲的按下能续,链到 tEnd 回站立);续射条件 = 时间 ≥ tB 且(键读到或缓冲 > 0);tEnd 无条件回站立;受击、倒地、死亡由外面改 Motion,链自动失效。
 // 主角不认识枪:节奏由玩法层算好的 GroundShotPlan 给,按住攻击键与上/下姿势都由委托问;没有方案(委托没挂、返回 null、两段挥击或 etc 0 到 4 读不到)就是原来的近战普攻,一个字节不变。
+// M3b-2b(自动瞄准接线):选姿势的委托多返回两个整数修正(偏航、俯仰),连同姿势在进入连发步或终结弹步的那一刻"选并存"(原版的两处选姿势调用点,E-539 (4)(5));
+// 挥击步与换弹步不选、不动存值;链全新进入时存值清零;放行时把存值原样记进放行快照,开火读快照、不再重算。没挂委托(没有自动瞄准)时姿势用缺省规则、两个修正恒 0。
 namespace Dnf.Render
 {
     public sealed partial class TownHero
@@ -35,6 +37,8 @@ namespace Dnf.Render
         private bool _gRunning;
         private GroundShotStep _gStep = GroundShotStep.None;
         private GroundStance _gStance;
+        private int _gYaw;                      // M3b-2b:最近一次选择存下的偏航修正(整数度;链全新进入时清零,挥击步与换弹步不动它)
+        private int _gPitch;                    // M3b-2b:同上,俯仰修正
         private double _gClock;                 // 进入当前步以来的墙钟毫秒
         private int _gCounter;                  // 计数器:每进入一步加一(全新进入先清零,挥击 1 是 1)
         private int _gBuffer;                   // 缓冲:链里攻击键按下的次数(续射时清零)
@@ -43,6 +47,8 @@ namespace Dnf.Render
         private long _gReleases;
         private GroundShotStep _gReleaseStep = GroundShotStep.None;
         private GroundStance _gReleaseStance;
+        private int _gReleaseYaw;               // M3b-2b:放行时记下的存值(开火读它;之后再选姿势也改不了已经放行的这一发)
+        private int _gReleasePitch;
         private int _gReleaseNumber;
         private double _gReleaseRate = GroundShotAnimationRate;
         private EtcMotion _gSwing1;
@@ -61,7 +67,8 @@ namespace Dnf.Render
         public Func<bool> GroundShotAttackHeld { get; set; }
 
         /// <summary>
-        /// 进入连发步或终结弹步时问玩法层用上姿势还是下姿势(没挂时用 <see cref="DefaultGroundStance"/>)。这是自动瞄准(M3b)的换件口。
+        /// 进入连发步或终结弹步时问玩法层:用上姿势还是下姿势、偏航与俯仰两个整数修正各是几(没挂时姿势用 <see cref="DefaultGroundStance"/>、修正都是 0)。
+        /// 这是自动瞄准(M3b-2b)的换件口;只在这两种步的进入处问,每次进入问一次,答案原样存下(见 <see cref="GroundShotAimYaw"/>)。
         /// </summary>
         public GroundShotStanceProvider GroundShotStanceSource { get; set; }
 
@@ -91,6 +98,20 @@ namespace Dnf.Render
 
         /// <summary>最近一次放行用的姿势(上/下)。</summary>
         public GroundStance GroundShotReleaseStance => _gReleaseStance;
+
+        /// <summary>
+        /// 最近一次放行带着的偏航修正(整数度):放行那一刻把"最近一次选择存下的值"原样记下的快照,开火只读它(之后又选了姿势也不改已经放行的这一发);没有自动瞄准是 0。
+        /// </summary>
+        public int GroundShotReleaseYaw => _gReleaseYaw;
+
+        /// <summary>最近一次放行带着的俯仰修正(整数度),含义同 <see cref="GroundShotReleaseYaw"/>。</summary>
+        public int GroundShotReleasePitch => _gReleasePitch;
+
+        /// <summary>最近一次选择存下的偏航修正(整数度;选了还没放行也读得到;链全新进入时清零,挥击步与换弹步不动它)。</summary>
+        public int GroundShotAimYaw => _gYaw;
+
+        /// <summary>最近一次选择存下的俯仰修正(整数度),含义同 <see cref="GroundShotAimYaw"/>。</summary>
+        public int GroundShotAimPitch => _gPitch;
 
         /// <summary>最近一次放行时的计数器。</summary>
         public int GroundShotReleaseNumber => _gReleaseNumber;
@@ -252,6 +273,8 @@ namespace Dnf.Render
             _gRunning = true;
             _gCounter = 0;
             _gBuffer = 0;
+            _gYaw = 0;                          // M3b-2b:链全新进入,上一轮的存值作废【推】(原版的重置例程把两个存值清零,时机以项目的起手为准;每次进射击步都会重选覆盖,所以只影响"选之前读到的值")
+            _gPitch = 0;
             if (dirX != 0)
             {
                 FacingLeft = dirX < 0;
@@ -411,7 +434,7 @@ namespace Dnf.Render
 
         /// <summary>
         /// 进入链的一步(对应原版再进入状态 8):清时钟与放行标志、"攻击键使能"置回、计数器加一;挥击步记一次新的挥击(SwingNumber,打击判定按它分一击);
-        /// 射击步在这一刻选姿势。
+        /// 射击步(连发、终结弹)在这一刻"选并存":选姿势与两个整数修正(<see cref="SelectGroundStance"/>);挥击步与换弹步不选、不动存值。
         /// </summary>
         private void EnterGroundStep(GroundShotStep step, int dirX, int dirY)
         {
@@ -442,7 +465,7 @@ namespace Dnf.Render
                     break;
                 case GroundShotStep.Burst:
                     AttackStage = 0;
-                    _gStance = ChooseGroundStance(dirX, dirY);
+                    SelectGroundStance(dirX, dirY, false);      // 原版选姿势的第一处调用点:挥击 1 末帧进连发、连发 tB 续发再进连发(都不是终结弹)
                     break;
                 case GroundShotStep.Swing2:
                     AttackStage = 1;
@@ -450,7 +473,7 @@ namespace Dnf.Render
                     break;
                 case GroundShotStep.Finisher:
                     AttackStage = 1;
-                    _gStance = ChooseGroundStance(dirX, dirY);
+                    SelectGroundStance(dirX, dirY, true);       // 原版选姿势的第二处调用点:挥击 2 末帧进终结弹
                     break;
                 default:
                     AttackStage = 1;
@@ -458,18 +481,29 @@ namespace Dnf.Render
             }
         }
 
-        private GroundStance ChooseGroundStance(int dirX, int dirY)
+        /// <summary>
+        /// 选并存:问玩法层(<see cref="GroundShotStanceSource"/>)姿势与两个整数修正,三个值原样存下;没挂委托就用缺省姿势规则与两个 0。
+        /// <paramref name="finisher"/> 只在进入终结弹步时为真。存值一直留到下一次选择(或链全新进入时清零);放行时才被复制进放行快照。
+        /// </summary>
+        private void SelectGroundStance(int dirX, int dirY, bool finisher)
         {
-            return GroundShotStanceSource != null ? GroundShotStanceSource(this, dirX, dirY) : DefaultGroundStance(FacingLeft, dirX, dirY);
+            GroundStanceChoice choice = GroundShotStanceSource != null
+                ? GroundShotStanceSource(this, dirX, dirY, finisher)
+                : new GroundStanceChoice(DefaultGroundStance(FacingLeft, dirX, dirY), 0, 0);
+            _gStance = choice.Stance;
+            _gYaw = choice.YawCorrection;
+            _gPitch = choice.PitchCorrection;
         }
 
-        /// <summary>放行(tA 到点):记一次放行给外面生成子弹(哪一步、什么姿势、计数器是几)。射击动画从这一刻起离开首帧。</summary>
+        /// <summary>放行(tA 到点):记一次放行给外面生成子弹(哪一步、什么姿势、计数器是几、选姿势时存下的两个修正)。射击动画从这一刻起离开首帧。</summary>
         private void ReleaseGroundShot()
         {
             _gReleased = true;
             _gReleases++;
             _gReleaseStep = _gStep;
             _gReleaseStance = _gStance;
+            _gReleaseYaw = _gYaw;               // M3b-2b:快照 = 此刻的存值;开火只读这里,不再回头问自动瞄准
+            _gReleasePitch = _gPitch;
             _gReleaseNumber = _gCounter;
             _gReleaseRate = GroundShotAnimationRate;
         }

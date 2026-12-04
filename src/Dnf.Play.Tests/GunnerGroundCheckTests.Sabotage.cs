@@ -203,9 +203,8 @@ public partial class GunnerGroundCheckTests
     {
         public Action<TownHero, GroundShotRelease, HeroProjectile> OnFire = (hero, release, shot) => { };
 
-        public GroundStance ChooseStance(TownHero hero, int dirX, int dirY) => TownHero.DefaultGroundStance(hero.FacingLeft, dirX, dirY);
-
-        public double PitchCorrectionDegrees(TownHero hero, GroundShotRelease release) => 0.0;
+        public GroundStanceChoice ChooseStance(TownHero hero, int dirX, int dirY, bool finisher)
+            => new GroundStanceChoice(TownHero.DefaultGroundStance(hero.FacingLeft, dirX, dirY), 0, 0);
 
         public void AfterFire(TownHero hero, GroundShotRelease release, HeroProjectile shot) => OnFire(hero, release, shot);
     }

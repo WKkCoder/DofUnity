@@ -119,8 +119,34 @@ namespace Dnf.Render
     public delegate GroundShotPlan GroundShotPlanProvider(TownHero hero);
 
     /// <summary>
-    /// 玩法层给主角的"这一发用上姿势还是下姿势"的询问(进入连发步或终结弹步的那一刻,<paramref name="dirX"/>、<paramref name="dirY"/> 是这一步的方向键符号,负为左/上、正为右/下)。
-    /// 没挂时主角用自己的缺省规则(按着朝向方向键 → 上,只按 ↓ → 下,否则上;E-517 第 (4) 条去掉自动瞄准的那一半);自动瞄准(M3b)换这个委托即可。
+    /// 进入连发步或终结弹步那一刻的"选择"(M3b-2b;原版自动瞄准选姿势的三个输出,E-539 (4)(5)):姿势(决定用哪份发射器脚本、出生点表与射击动作),
+    /// 外加两个整数度数修正——偏航(正 = 目标更深)与俯仰(正 = 向上),由玩法层的自动瞄准算好交来。主角不认识这两个数的含义:选择那一刻原样存下,放行时原样记进放行快照,
+    /// 开火读快照、不再重算(E-539 (5):选的时候存、开火时读存值)。没有自动瞄准的缺省是"缺省姿势规则 + 两个修正都是 0"。
     /// </summary>
-    public delegate GroundStance GroundShotStanceProvider(TownHero hero, int dirX, int dirY);
+    public readonly struct GroundStanceChoice
+    {
+        public GroundStanceChoice(GroundStance stance, int yawCorrection = 0, int pitchCorrection = 0)
+        {
+            Stance = stance;
+            YawCorrection = yawCorrection;
+            PitchCorrection = pitchCorrection;
+        }
+
+        /// <summary>选中的姿势。</summary>
+        public GroundStance Stance { get; }
+
+        /// <summary>偏航修正(整数度;正 = 目标更深;不随朝向翻号)。</summary>
+        public int YawCorrection { get; }
+
+        /// <summary>俯仰修正(整数度;正 = 向上;不随朝向翻号)。</summary>
+        public int PitchCorrection { get; }
+    }
+
+    /// <summary>
+    /// 玩法层给主角的"这一发用上姿势还是下姿势、两个修正是几"的询问(进入连发步或终结弹步的那一刻问一次,不在挥击步与换弹步问;
+    /// <paramref name="dirX"/>、<paramref name="dirY"/> 是这一步的方向键符号,负为左/上、正为右/下;<paramref name="finisher"/> 只在进入终结弹步时为真,
+    /// 进入连发步(从挥击 1 进,或到 tB 续发)为假——对应原版选姿势的两处调用点,E-539 (4))。
+    /// 没挂时主角用自己的缺省规则(按着朝向方向键 → 上,只按 ↓ → 下,否则上;E-517 第 (4) 条去掉自动瞄准的那一半)与两个 0 修正;自动瞄准(M3b-2b)换这个委托即可。
+    /// </summary>
+    public delegate GroundStanceChoice GroundShotStanceProvider(TownHero hero, int dirX, int dirY, bool finisher);
 }
