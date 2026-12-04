@@ -608,6 +608,8 @@ public class GunnerAimCheckTests : IDisposable
 
         Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfWidth: t.HalfWidth + 1), def));
         Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfDepth: t.HalfDepth + 1), def));
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfWidth: t.HalfWidth - 1), def));      // 偏小也是问题
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfDepth: t.HalfDepth - 1), def));
         Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfWidth: t.HalfDepth, halfDepth: t.HalfWidth), def));      // 读反
         Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfWidth: -t.HalfWidth), def));
         Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(With(halfDepth: -t.HalfDepth), def));
@@ -633,6 +635,22 @@ public class GunnerAimCheckTests : IDisposable
 
         Assert.Equal((0, 0), (t.HalfWidth, t.HalfDepth));
         Assert.Empty(GunnerAimCheck.MappingProblems(t, narrow));                // 不为负且就是定义的一半:不算问题(个数只打印)
+    }
+
+    [Fact]
+    public void ADefinitionWithANegativeWidthGivesANegativeHalfSizeWhichTheMappingJudgementReportsEvenThoughItEqualsTheDefinition()
+    {
+        RoomCombatSession s = _worlds.Build(2, 0, "300,100,0");
+        MonsterDef negWidth = new MonsterDef(9, "monster/test/width.mob", new[] { new ScriptLine("[width]", new[] { I(-4), I(6) }) });
+        MonsterDef negDepth = new MonsterDef(9, "monster/test/width.mob", new[] { new ScriptLine("[width]", new[] { I(4), I(-6) }) });
+
+        GunnerAimTarget a = RoomCombatSession.ToAimTarget(s.Monsters[0], negWidth, GunnerAimCheck.HeroTeam);
+        GunnerAimTarget b = RoomCombatSession.ToAimTarget(s.Monsters[0], negDepth, GunnerAimCheck.HeroTeam);
+
+        Assert.Equal((-2, 3), (a.HalfWidth, a.HalfDepth));                    // 映射不夹取:负数照样除以二
+        Assert.Equal((2, -3), (b.HalfWidth, b.HalfDepth));
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(a, negWidth));      // 与定义的一半相等,但为负:仍是问题
+        Assert.Equal(new[] { "size" }, GunnerAimCheck.MappingProblems(b, negDepth));
     }
 
     // ------------------------------------------------------------------ 目标表
