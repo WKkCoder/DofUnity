@@ -31,7 +31,7 @@ public class AirShotSequenceTests : IDisposable
 
     /// <summary><c>MotionMs</c> 与 <c>AnimMs</c> 是主角的动作时钟(<see cref="TownHero.MotionMs"/>)与乘了播放倍率的动画时钟(<see cref="TownHero.AttackAnimationMs"/>);<c>AniFrames</c>、<c>AniDelay</c> 是此刻动画对象的帧数与第 0 帧的延时(区分是哪个 .ani)。</summary>
     private readonly record struct Snap(int Step, AirShotStage Stage, long Releases, int Count, int Hand, HeroMotion Motion, bool Active, double Z, double X, double Vz, double Kick, string File, int Frame,
-        long MotionMs = 0, long AnimMs = 0, int AniFrames = 0, int AniDelay = 0);
+        long MotionMs = 0, long AnimMs = 0, int AniFrames = 0, int AniDelay = 0, double Y = 0.0, bool Left = false);
 
     /// <summary>自由行走的主角 + 手工的方案;每一步记一份快照。跳得很高(腾空 2.5 秒),整套序列放得完;水平速度系数 2.0,手算好用。</summary>
     private sealed class Rig
@@ -60,14 +60,14 @@ public class AirShotSequenceTests : IDisposable
             Hero.AirShotAttackHeld = () => Held;
         }
 
-        public Snap Step(int dirX, bool attack, bool jump, double deltaMs = 10)
+        public Snap Step(int dirX, bool attack, bool jump, double deltaMs = 10, int dirY = 0)
         {
             _step++;
-            Hero.Update(deltaMs, dirX, 0, attack, jump);
+            Hero.Update(deltaMs, dirX, dirY, attack, jump);
             AniFile ani = Hero.CurrentAni;
             var snap = new Snap(_step, Hero.AirShotStage, Hero.AirShotReleases, Hero.AirShotCount, Hero.AirShotReleaseHand, Hero.Motion, Hero.AirShotActive, Hero.Z, Hero.X,
                 Hero.AirVerticalSpeed, Hero.AirShotKickSpeed, Hero.AttackMotionFile, Hero.CurrentFrame,
-                Hero.MotionMs, Hero.AttackAnimationMs, ani == null ? 0 : ani.Frames.Length, ani == null || ani.Frames.Length == 0 ? 0 : ani.Frames[0].DelayMs);
+                Hero.MotionMs, Hero.AttackAnimationMs, ani == null ? 0 : ani.Frames.Length, ani == null || ani.Frames.Length == 0 ? 0 : ani.Frames[0].DelayMs, Hero.Y, Hero.FacingLeft);
             Log.Add(snap);
             return snap;
         }
@@ -785,6 +785,117 @@ public class AirShotSequenceTests : IDisposable
         }
         Assert.True(checkedSteps > 50, "核对了 " + checkedSteps + " 步");
         Assert.Equal(impulse > 0.0, risingSteps > 0);
+    }
+
+    // ------------------------------------------------------------------ 序列期间的键使能(M3a D2:原版状态 7 只使能攻击键)
+
+    /// <summary>从第 12 步(起手那一步)起按住指定的方向键、攻击键一直按着,跑 <paramref name="steps"/> 步;第 0 步起跳。</summary>
+    private static void RunHoldingDirection(Rig rig, int steps, int dirX, int dirY)
+    {
+        for (int i = 0; i < steps; i++)
+        {
+            bool on = i >= AttackStep;
+            rig.Held = on;
+            rig.Step(on ? dirX : 0, i == AttackStep, i == 0, dirY: on ? dirY : 0);
+        }
+    }
+
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(1, 0)]
+    [InlineData(0, 1)]
+    [InlineData(0, -1)]
+    [InlineData(-1, 1)]
+    [InlineData(1, -1)]
+    public void DirectionKeysNeitherMoveNorTurnTheHeroWhileTheSequenceRuns(int dirX, int dirY)
+    {
+        // 一发、冲量 0(没有反冲):第 12 步起手、第 25 步放行、第 31 步到 tB 进收枪、第 51 步收枪播完回跳跃(节奏同上面的反冲测试)。
+        // 第 12 到 51 步一直按着方向键:位置与朝向一点不动(起手那一步也不走:起手在同一步的位移之前);第 52 步序列已结束,方向键又管用:按引擎常量走一步、转向
+        var rig = new Rig(_w, Plan(1, 40, 60, 1.0, 1.0, 0.0));
+
+        RunHoldingDirection(rig, 53, dirX, dirY);
+
+        Assert.Equal(1L, rig.Hero.AirShotReleases);
+        Assert.True(rig.Log[50].Active);
+        Assert.Equal((false, HeroMotion.Jump), (rig.Log[51].Active, rig.Log[51].Motion));
+        Assert.All(rig.Log.Take(52), s => Assert.Equal((500.0, 100.0, false), (s.X, s.Y, s.Left)));
+        bool diagonal = dirX != 0 && dirY != 0;
+        double stepX = dirX * (diagonal ? TownHero.EngineWalkDiagonalX : TownHero.EngineWalkX) * rig.Hero.SpeedFactorX * 0.01;
+        double stepY = dirY * (diagonal ? TownHero.EngineAirDiagonalY : TownHero.EngineAirY) * rig.Hero.SpeedFactorY * 0.01;
+        Assert.Equal(500.0 + stepX, rig.Log[52].X, 9);
+        Assert.Equal(100.0 + stepY, rig.Log[52].Y, 9);
+        Assert.Equal(dirX < 0, rig.Log[52].Left);
+    }
+
+    [Theory]
+    [InlineData(false, 1, 0.0)]         // 面朝右,整段按着 →:放行那一刻按着朝向方向键,反冲 0(G-2b 已有的规则,保持)
+    [InlineData(false, -1, -120.0)]     // 面朝右,整段按着 ←:按反向(规格里没有对应物,与没按一样):反冲 −60 × 2.0
+    [InlineData(true, -1, 0.0)]
+    [InlineData(true, 1, 120.0)]
+    public void TheKickStillReadsTheDirectionKeysAtTheReleaseInstantWhileTheyAreHeldThroughTheWholeSequence(bool facingLeft, int dirX, double expectedKick)
+    {
+        // 位置只来自反冲(每步 kick × 0.01),方向键不再叠加位移;朝向也不被方向键改
+        var rig = new Rig(_w, Plan(1, 40, 60, 1.0, 1.0, 60.0), facingLeft);
+
+        RunHoldingDirection(rig, 52, dirX, 0);
+
+        Assert.Equal(1L, rig.Hero.AirShotReleases);
+        Assert.Equal(expectedKick, rig.Log[25].Kick, 9);
+        Assert.Equal(500.0, rig.Log[25].X, 9);                           // 放行那一步 x 没动:反冲从下一步起作用
+        for (int k = 26; k <= 50; k++)
+        {
+            Assert.Equal(500.0 + expectedKick * 0.01 * (k - 25), rig.Log[k].X, 9);
+        }
+        Assert.Equal(500.0 + expectedKick * 0.01 * 26, rig.Log[51].X, 9);   // 第 51 步开头还推一步,这一步序列结束
+        Assert.All(rig.Log, s => Assert.Equal(facingLeft, s.Left));
+    }
+
+    [Theory]
+    [InlineData(true)]      // 方案委托挂着但这一击没有方案(返回 null)
+    [InlineData(false)]     // 方案委托没挂
+    public void AnOrdinaryAirAttackStillMovesWithTheDirectionKeysAndTurnsAfterTheSwing(bool sourceAttached)
+    {
+        // 普通空中攻击(不是序列)一字不变:第 12 到 20 步是挥击(一帧 100 毫秒,第 21 步播完回跳跃),方向键 ← 照常走位(每步 −143 × 2.0 × 0.01 = −2.86)、挥击中不转身;
+        // 第 22 步起 Jump 状态才转向左
+        var rig = new Rig(_w, null);
+        if (!sourceAttached)
+        {
+            rig.Hero.AirShotPlanSource = null;
+        }
+
+        RunHoldingDirection(rig, 24, -1, 0);
+
+        Assert.Equal(sourceAttached ? 1 : 0, rig.PlanAsked);
+        Assert.DoesNotContain(rig.Log, s => s.Active || s.Stage != AirShotStage.None);
+        for (int k = 12; k <= 20; k++)
+        {
+            Assert.Equal((HeroMotion.JumpAttack, false), (rig.Log[k].Motion, rig.Log[k].Left));
+        }
+        for (int k = 12; k <= 22; k++)
+        {
+            Assert.Equal(500.0 - 2.86 * (k - 11), rig.Log[k].X, 9);
+        }
+        Assert.Equal((HeroMotion.Jump, false), (rig.Log[21].Motion, rig.Log[21].Left));
+        Assert.Equal((HeroMotion.Jump, true), (rig.Log[22].Motion, rig.Log[22].Left));
+    }
+
+    [Fact]
+    public void TheJumpKeyIsMeaninglessWhileTheSequenceRuns()
+    {
+        // 同样的输入,只多在序列期间反复按跳跃键:每一步的快照(位置、速度、阶段、放行、动画)逐项相同
+        var plain = new Rig(_w, Plan());
+        var pressed = new Rig(_w, Plan());
+        for (int i = 0; i < 80; i++)
+        {
+            bool on = i >= AttackStep;
+            plain.Held = on;
+            pressed.Held = on;
+            plain.Step(0, i == AttackStep, i == 0);
+            pressed.Step(0, i == AttackStep, i == 0 || (i >= 14 && i % 3 == 0));
+        }
+
+        Assert.Equal(new[] { 25, 35, 45 }, ReleaseSteps(pressed));
+        Assert.Equal(plain.Log, pressed.Log);
     }
 }
 

@@ -3052,6 +3052,7 @@ namespace Dnf.Render
         /// 腾空的一步。三个相位(证据 E-073):蹲姿(不动)→ 离地(竖直方向按起跳初速度与重力走,最高点之后进入下降段;
         /// 水平速度与地面行走相同、深度速度减半,方向可以随时改,按住的水平方向决定朝向,挥击中不能转身)→ 落地(速度归零,播落地段,播完回到站立)。
         /// 空中攻击的动画播完回到跳跃动作;落地时还在挥就被打断。落地与最高点的时刻按步内精确时间折算,与帧长无关。
+        /// 开枪序列(<see cref="AirShotActive"/>)期间只使能攻击键:方向键不走位、不转身,只在放行那一刻被读去决定反冲(E-517 第 (6) 条,M3a D2)。
         /// </summary>
         private void AdvanceAir(double deltaMs, int dirX, int dirY, bool attackPressed)
         {
@@ -3077,6 +3078,12 @@ namespace Dnf.Render
             if (attackPressed && Motion == HeroMotion.Jump && !_airAttackUsed && _jumpAttack != null)
             {
                 BeginAirAttack();
+            }
+            int shotDirX = dirX;   // 开枪序列期间方向键不走位、不转身(原版状态 7 只使能攻击键);方向键只在放行那一刻被 AirShotAdvance 读去决定反冲(M3a D2)
+            if (AirShotActive)
+            {
+                dirX = 0;
+                dirY = 0;
             }
             _airMs += deltaMs;
             if (_descending)
@@ -3134,7 +3141,7 @@ namespace Dnf.Render
                 FinishLandingIfDone();
                 return;
             }
-            AirShotAdvance(deltaMs, dirX, attackPressed);
+            AirShotAdvance(deltaMs, shotDirX, attackPressed);
             if (Motion == HeroMotion.JumpAttack && !AirShotActive && _motionMs >= JumpAttackDurationMs)
             {
                 Motion = HeroMotion.Jump;
