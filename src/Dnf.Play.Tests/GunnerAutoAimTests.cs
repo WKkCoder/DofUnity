@@ -918,6 +918,117 @@ public class GunnerAutoAimTests
         Assert.Equal((GunnerAimPose.Down, 0, 0, -1), Shape(PickGround(null, dirY: 1)));
     }
 
+    // ------------------------------------------------------------------ 随机场景:朝左与朝右互为镜像(固定种子)
+
+    [Fact]
+    public void Find_FacingLeftIsTheExactMirrorOfFacingRight_OnRandomScenes()
+    {
+        // 把整个场景沿一条竖直轴镜像(x → axis − x,出膛点与全部目标一起),同时把朝向翻过来:结果必须一模一样。
+        // 朝向只影响 F 的算式(朝左 = 容差/2 + A + mx − tx);距离键 |dx|、深度、高度、两个修正量都不随朝向翻号
+        var rng = new Random(20261204);
+        const int scenes = 4000;
+        int foundScenes = 0;
+        for (int scene = 0; scene < scenes; scene++)
+        {
+            int mx = rng.Next(-200, 1500);
+            int my = rng.Next(100, 500);
+            int mz = rng.Next(0, 200);
+            int basePitch = rng.Next(-40, 41);
+            int axis = rng.Next(-1000, 3000);
+            int bestIn = rng.Next(4) == 0 ? rng.Next(0, 700) : GunnerAutoAim.NoBest;
+            int count = rng.Next(0, 7);
+            var right = new GunnerAimTarget[count];
+            var left = new GunnerAimTarget[count];
+            for (int i = 0; i < count; i++)
+            {
+                int x = mx + rng.Next(-120, 700);
+                int y = my + rng.Next(-70, 71);
+                int z = mz + rng.Next(-260, 100);
+                int height = rng.Next(0, 260);
+                int halfWidth = rng.Next(5, 90);
+                int halfDepth = rng.Next(5, 50);
+                bool hostile = rng.Next(8) != 0;
+                bool dead = rng.Next(8) == 0;
+                right[i] = new GunnerAimTarget(100 + i, x, y, z, height, halfWidth, halfDepth, hostile, dead);
+                left[i] = new GunnerAimTarget(100 + i, axis - x, y, z, height, halfWidth, halfDepth, hostile, dead);
+            }
+
+            var onRight = Shape(GunnerAutoAim.FindTarget(right, true, mx, my, mz, basePitch, bestIn));
+            var onLeft = Shape(GunnerAutoAim.FindTarget(left, false, axis - mx, my, mz, basePitch, bestIn));
+
+            Assert.True(onRight == onLeft, $"场景 {scene}:朝右 {onRight},镜像后朝左 {onLeft}");
+            if (onRight.Found)
+            {
+                foundScenes++;
+            }
+        }
+
+        // 场景不能是空转:要有相当多的场景真的找到了目标(否则"镜像一致"只是在比两个"没找到");固定种子下实测约 30%,这里要求不低于 20%
+        Assert.True(foundScenes > scenes / 5, $"找到目标的场景数 {foundScenes} / {scenes}");
+    }
+
+    [Fact]
+    public void Pick_FacingLeftIsTheExactMirrorOfFacingRight_OnRandomScenes()
+    {
+        // 同上,选姿势版:主角、目标一起沿竖直轴镜像,朝向翻过来,朝向方向键也相应翻号(前进键仍是前进键);其余输入不变。
+        // 查询点 x 随朝向取负、upDist 用 |主角 X − 目标 X|(镜像不变),所以 姿势 / 偏航 / 俯仰 / 目标编号 必须一模一样
+        var rng = new Random(20261205);
+        const int scenes = 4000;
+        int withTarget = 0;
+        int chosenDown = 0;
+        int chosenUp = 0;
+        for (int scene = 0; scene < scenes; scene++)
+        {
+            int heroX = rng.Next(-200, 1500);
+            int heroY = rng.Next(100, 500);
+            int heroZ = rng.Next(0, 80);
+            int axis = rng.Next(-1000, 3000);
+            bool female = rng.Next(2) == 0;
+            bool finisher = rng.Next(3) == 0;
+            int forwardKey = rng.Next(-1, 2);
+            int dirY = rng.Next(-1, 2);
+            int? upPitch = rng.Next(8) == 0 ? null : rng.Next(-10, 11);
+            int? downPitch = rng.Next(8) == 0 ? null : rng.Next(-40, -4);
+            int count = rng.Next(0, 6);
+            var right = new GunnerAimTarget[count];
+            var left = new GunnerAimTarget[count];
+            for (int i = 0; i < count; i++)
+            {
+                int x = heroX + rng.Next(-150, 650);
+                int y = heroY + rng.Next(-60, 61);
+                int z = rng.Next(0, 160);
+                int height = rng.Next(30, 250);
+                int halfWidth = rng.Next(10, 80);
+                int halfDepth = rng.Next(5, 40);
+                bool hostile = rng.Next(8) != 0;
+                bool dead = rng.Next(8) == 0;
+                right[i] = new GunnerAimTarget(200 + i, x, y, z, height, halfWidth, halfDepth, hostile, dead);
+                left[i] = new GunnerAimTarget(200 + i, axis - x, y, z, height, halfWidth, halfDepth, hostile, dead);
+            }
+
+            // 朝右时前进键 = dirX +1;镜像后朝左,前进键 = dirX −1
+            var onRight = Shape(GunnerAutoAim.Pick(right, heroX, heroY, heroZ, false, female, forwardKey, dirY, finisher, upPitch, downPitch));
+            var onLeft = Shape(GunnerAutoAim.Pick(left, axis - heroX, heroY, heroZ, true, female, -forwardKey, dirY, finisher, upPitch, downPitch));
+
+            Assert.True(onRight == onLeft, $"场景 {scene}:朝右 {onRight},镜像后朝左 {onLeft}");
+            if (onRight.TargetId >= 0)
+            {
+                withTarget++;
+                if (onRight.Pose == GunnerAimPose.Down)
+                {
+                    chosenDown++;
+                }
+                else if (onRight.Pose == GunnerAimPose.Up)
+                {
+                    chosenUp++;
+                }
+            }
+        }
+
+        // 场景不能空转:要有选中目标的场景,而且上、下姿势各有一批(固定种子下实测:选中约 46%,其中下 11%、上 32%)
+        Assert.True(withTarget > scenes / 4 && chosenDown > scenes / 20 && chosenUp > scenes / 8, $"选中目标 {withTarget},其中下 {chosenDown}、上 {chosenUp}(共 {scenes} 个场景)");
+    }
+
     // ------------------------------------------------------------------ 载体结构只是把字段原样带出来(防参数顺序写反)
 
     [Fact]
