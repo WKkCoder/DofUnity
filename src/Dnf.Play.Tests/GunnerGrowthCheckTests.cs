@@ -1,4 +1,5 @@
 using Dnf.Cli.Analysis;
+using Dnf.Data;
 using Dnf.Game;
 using Dnf.Game.Tests;
 using Dnf.Script;
@@ -22,11 +23,12 @@ public sealed partial class GunnerGrowthCheckTests
         return "角色脚本成长:[initial value] " + initial + ",成长类型块 " + blocks + " 个(鬼剑士 3 个,相同 " + same + ")";
     }
 
-    /// <summary>一个组合的输出行(生命与魔法上限的"不同"个数相同,所以共用 <paramref name="diff"/>)。</summary>
-    private static string Pick(int growtype, int awakening, int diff, int paHigher, int paLower, int maHigher, int maLower, int fromOwn = 8, string kept = "是")
+    /// <summary>一个组合的输出行(生命与魔法上限的"不同"个数缺省相同,共用 <paramref name="diff"/>;两者不同时用 <paramref name="hpDiff"/>、<paramref name="mpDiff"/> 分别给,-1 = 用 diff)。</summary>
+    private static string Pick(int growtype, int awakening, int diff, int paHigher, int paLower, int maHigher, int maLower, int fromOwn = 8, string kept = "是",
+        int hpDiff = -1, int mpDiff = -1)
     {
-        return "成长类型 " + growtype + " 觉醒 " + awakening + ":取自自己职业 " + fromOwn + "/8,生命上限不同 " + diff + "/8,魔法上限不同 " + diff + "/8,面板物攻高于鬼剑士 "
-            + paHigher + "/8、低于 " + paLower + "/8,面板魔攻高于鬼剑士 " + maHigher + "/8、低于 " + maLower + "/8,字段不变 " + kept;
+        return "成长类型 " + growtype + " 觉醒 " + awakening + ":取自自己职业 " + fromOwn + "/8,生命上限不同 " + (hpDiff < 0 ? diff : hpDiff) + "/8,魔法上限不同 " + (mpDiff < 0 ? diff : mpDiff)
+            + "/8,面板物攻高于鬼剑士 " + paHigher + "/8、低于 " + paLower + "/8,面板魔攻高于鬼剑士 " + maHigher + "/8、低于 " + maLower + "/8,字段不变 " + kept;
     }
 
     // 默认合成世界:枪手 17 / 19 / 23 / 37 / 29 / 31,女枪手 41 / 43 / 47 / 61 / 53 / 59,鬼剑士 11 / 2 / 3 / 13 / 5 / 7:
@@ -81,6 +83,36 @@ public sealed partial class GunnerGrowthCheckTests
                 Pick(1, 2, 5, 5, 0, 5, 0),
                 Pick(4, 0, 5, 0, 5, 0, 5),
                 Pick(4, 2, 5, 0, 5, 0, 5),
+                Retreat,
+            },
+            report.Lines);
+    }
+
+    // 生命上限与魔法上限的"不同"判据各看各的:枪手的生命(或魔法)那一项借鬼剑士的单位量(整块逐点相同),另一项仍是自己的(17 / 19 / 23 / 37 / 29 / 31)。
+    // 组合 (0,0) 上被借的那一项与鬼剑士(0,0)曲线逐级相同(不同 0/8),恰好只有它的判据失败,另一项仍是 8/8、判据通过;
+    // 别的组合换了块(成长类型 1 起的块、觉醒块、没有块),被借的那一项自 16 级起也不同了:16、49、50、51、60 共 5/8(1、14、15 级仍相同)。
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_life_and_mana_limits_are_judged_apart(bool lifeBorrowed)
+    {
+        GrowthPlan plan = lifeBorrowed ? GunnerPlan with { HpLike = SlayerPlan } : GunnerPlan with { MpLike = SlayerPlan };
+
+        GunnerGrowthCheck.Report report = GunnerGrowthCheck.Evaluate(MakeData(gunnerPlan: plan), Gunner);
+
+        string borrowed = lifeBorrowed ? "生命" : "魔法";
+        Assert.Equal(new[] { "成长类型 0 觉醒 0:" + borrowed + "上限在所有取样等级点上都与鬼剑士曲线相同" }, report.Items.Where(i => !i.Ok).Select(i => i.What).ToArray());
+        int own = 8;                                         // 没借的那一项:所有点都不同
+        Assert.Equal(
+            new[]
+            {
+                Header(),
+                Pick(0, 0, 0, 8, 0, 8, 0, hpDiff: lifeBorrowed ? 0 : own, mpDiff: lifeBorrowed ? own : 0),
+                Pick(1, 0, 0, 8, 0, 8, 0, hpDiff: lifeBorrowed ? 5 : own, mpDiff: lifeBorrowed ? own : 5),
+                Pick(1, 1, 0, 8, 0, 8, 0, hpDiff: lifeBorrowed ? 5 : own, mpDiff: lifeBorrowed ? own : 5),
+                Pick(1, 2, 0, 8, 0, 8, 0, hpDiff: lifeBorrowed ? 5 : own, mpDiff: lifeBorrowed ? own : 5),
+                Pick(4, 0, 0, 8, 0, 8, 0, hpDiff: lifeBorrowed ? 5 : own, mpDiff: lifeBorrowed ? own : 5),
+                Pick(4, 2, 0, 8, 0, 8, 0, hpDiff: lifeBorrowed ? 5 : own, mpDiff: lifeBorrowed ? own : 5),
                 Retreat,
             },
             report.Lines);
@@ -189,6 +221,38 @@ public sealed partial class GunnerGrowthCheckTests
         Assert.False(masked.TryRead("CHARACTER\\Gunner/./Test.CHR", out byte[] spelled));      // 读的人换了写法(大小写、反斜杠、点段)也一样读不到
         Assert.Null(spelled);
         Assert.True(inner.TryRead("character/gunner/test.chr", out _));        // 原来源没动
+    }
+
+    // 读的路径也按 PVF 规则规范化:内层来源自己会把读来的路径规范化时(换了写法的读本来读得到),屏蔽也要拦住——
+    // 不能指望内层只认规范写法(MemoryScriptSource 就是这样,所以上一个测试里换写法的读靠内层本身就读不到,证明不了这一点)。
+    [Fact]
+    public void The_masked_source_hides_the_script_from_an_inner_source_that_normalizes_what_it_reads()
+    {
+        var masked = new MaskedScriptSource(new NormalizingSource("character/gunner/test.chr", "character/other/test.chr"), "character/gunner/test.chr");
+
+        Assert.False(masked.TryRead("CHARACTER\\Gunner/./Test.CHR", out byte[] spelled));
+        Assert.Null(spelled);
+        Assert.False(masked.TryRead("character/other/../gunner/test.chr", out byte[] folded));
+        Assert.Null(folded);
+        Assert.True(masked.TryRead("Character\\Other\\TEST.chr", out byte[] shown));        // 没藏的脚本换了写法照样读得到(规范化由内层负责)
+        Assert.NotNull(shown);
+    }
+
+    /// <summary>读的时候先把路径规范化再查的内层来源(测试用)。</summary>
+    private sealed class NormalizingSource : IScriptSource
+    {
+        private readonly HashSet<string> _paths;
+
+        public NormalizingSource(params string[] paths)
+        {
+            _paths = new HashSet<string>(paths.Select(PvfPath.Normalize));
+        }
+
+        public bool TryRead(string path, out byte[] data)
+        {
+            data = _paths.Contains(PvfPath.Normalize(path)) ? new byte[] { 1 } : null;
+            return data != null;
+        }
     }
 
     [Fact]

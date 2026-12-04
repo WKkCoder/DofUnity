@@ -116,6 +116,28 @@ public sealed class OnlineGunnerGrowthTests
         AssertStats(s, progress.BaseStats);
     }
 
+    // 鬼剑士路径的夹取与改动前相同(同一份夹取表达式现在由鬼剑士的进度与枪手的成长块两处共用):档案里的成长类型不小于 0、觉醒夹在 0 到 2。
+    // 直接给档案里的整数(服务端字节拆出来永远在范围内,走不到这几个值);成长类型越界时取块的规则会把它当 0(既有规则),所以这里看 Growtype/Awakening 本身。
+    [Theory]
+    [InlineData(-3, 0, 0, 0)]
+    [InlineData(-1, -1, 0, 0)]
+    [InlineData(1, -4, 1, 0)]
+    [InlineData(2, 5, 2, 2)]
+    public void A_swordman_clamps_the_profile_growtype_and_awakening_as_before(int growType, int awakening, int expectedGrowtype, int expectedAwakening)
+    {
+        var profile = new OnlineHeroProfile(0, 9301, 9302, Slayer, 0, growType, awakening, 60, "GrowthHero", "GrowthClass", 0, null, default, null);
+
+        HeroProgress progress = HeroProgress.CreateOnline(MakeData(), null, profile);
+
+        Assert.NotNull(progress);
+        Assert.False(progress.GrowthFromJob);
+        Assert.False(progress.IsJobFallback);
+        Assert.Equal(expectedGrowtype, progress.Growtype);
+        Assert.Equal(expectedAwakening, progress.Awakening);
+        Assert.Equal(expectedGrowtype, progress.GrowthGrowtype);
+        Assert.Equal(expectedAwakening, progress.GrowthAwakening);
+    }
+
     [Theory]
     [InlineData(Gunner)]
     [InlineData(Female)]

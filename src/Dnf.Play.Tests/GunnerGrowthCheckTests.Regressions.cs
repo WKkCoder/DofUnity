@@ -434,6 +434,22 @@ public sealed partial class GunnerGrowthCheckTests
         Assert.False(GunnerGrowthCheck.SameSkillSide(b, a));
     }
 
+    // 技能目录的个数不同(其余都相同:同一个枪手、同一份档案,只是鬼剑士的技能目录多了一项没人白送的技能)。
+    [Fact]
+    public void A_different_skill_catalog_size_makes_the_skill_sides_differ()
+    {
+        HeroProgress three = Twin(Gunner);
+        HeroProgress four = Hero(Gunner, 0x00, 60, MakeData(extraSlayerSkills: 1));
+
+        Assert.Equal(3, three.Skills.Catalog.Count);
+        Assert.Equal(4, four.Skills.Catalog.Count);
+        Assert.Equal(LearnedFlat(three), LearnedFlat(four));         // 其余几项都相同
+        Assert.Equal(three.SkillPoints, four.SkillPoints);
+        Assert.Equal(three.AwakeningPoints, four.AwakeningPoints);
+        Assert.False(GunnerGrowthCheck.SameSkillSide(three, four));
+        Assert.False(GunnerGrowthCheck.SameSkillSide(four, three));
+    }
+
     // 技能点不同、觉醒点不同、主技能簿已学的技能不同(其余字段都相同):各自都能被抓到。
     [Fact]
     public void Different_skill_points_awakening_points_and_learned_skills_make_the_skill_sides_differ()

@@ -30,9 +30,11 @@ public enum ChrState
 /// <summary>
 /// 一个职业的成长单位量(初始 / 成长类型 1 / 成长类型 2 / 成长类型 3 / 觉醒 1 / 觉醒 2;见 <see cref="GunnerGrowthWorld"/>)。
 /// 物理攻击与魔法攻击两项的倍数可以单独改(缺省 3 与 5,即"项序号 + 1"),用来造"物攻与魔攻相对鬼剑士的高低不一致"的数据。
+/// 生命上限、魔法上限两项还可以单独"借"另一份计划的单位量(<paramref name="HpLike"/>、<paramref name="MpLike"/>,缺省不借):
+/// 用来造"生命(或魔法)曲线与鬼剑士的逐点相同、另一项仍是自己的"的数据,证明核对对两项各看各的。
 /// </summary>
 internal sealed record GrowthPlan(int Initial, int Growtype1, int Growtype2, int Growtype3, int Awakening1, int Awakening2,
-    int PhysicalAttackScale = 3, int MagicalAttackScale = 5);
+    int PhysicalAttackScale = 3, int MagicalAttackScale = 5, GrowthPlan HpLike = null, GrowthPlan MpLike = null);
 
 /// <summary>
 /// 神枪手线 M2 的合成世界(联网枪手成长来源的测试与 <c>gunner-check</c> 成长来源一节的测试共用;与原版数据无关):每个职业一份角色脚本,
@@ -64,13 +66,15 @@ internal static class GunnerGrowthWorld
     /// <summary>既不是鬼剑士也不是枪手系的职业号(共用同一份"其它职业"角色脚本)。</summary>
     public static readonly int[] OtherJobs = { 1, 3, 4, 6, 7, 8, 9, 10 };
 
-    private static void Block(TokenWriter w, string header, int unit, GrowthPlan plan)
+    /// <summary>写一个块:第 f 项 = 单位量 × 倍数;单位量由 <paramref name="unit"/> 从计划里取(生命、魔法两项若借了别的计划,就取那一份的)。</summary>
+    private static void Block(TokenWriter w, string header, Func<GrowthPlan, int> unit, GrowthPlan plan)
     {
         w.Tag(header);
         for (int f = 0; f < StatTags.Length; f++)
         {
+            GrowthPlan source = f == 0 && plan.HpLike != null ? plan.HpLike : f == 1 && plan.MpLike != null ? plan.MpLike : plan;
             int scale = f == 2 ? plan.PhysicalAttackScale : f == 4 ? plan.MagicalAttackScale : f + 1;
-            w.Tag(StatTags[f]).Int(unit * scale);
+            w.Tag(StatTags[f]).Int(unit(source) * scale);
         }
     }
 
@@ -89,17 +93,17 @@ internal static class GunnerGrowthWorld
             w.Tag("[job]").Str(jobTag);
             if (initial)
             {
-                Block(w, "[initial value]", plan.Initial, plan);
+                Block(w, "[initial value]", p => p.Initial, plan);
                 Gift(w, gifts, 0);
             }
             if (blocks)
             {
-                Block(w, "[growtype 1]", plan.Growtype1, plan);
-                Block(w, "[growtype 2]", plan.Growtype2, plan);
+                Block(w, "[growtype 1]", p => p.Growtype1, plan);
+                Block(w, "[growtype 2]", p => p.Growtype2, plan);
                 Gift(w, gifts, 1);
-                Block(w, "[awakening 1]", plan.Awakening1, plan);
-                Block(w, "[awakening 2]", plan.Awakening2, plan);
-                Block(w, "[growtype 3]", plan.Growtype3, plan);
+                Block(w, "[awakening 1]", p => p.Awakening1, plan);
+                Block(w, "[awakening 2]", p => p.Awakening2, plan);
+                Block(w, "[growtype 3]", p => p.Growtype3, plan);
                 Gift(w, gifts, 2);
             }
         });
@@ -139,8 +143,12 @@ internal static class GunnerGrowthWorld
         fx.Tokens(path, w => w.Tag("[type]").Str("[active]").Tag("[maximum level]").Int(10));
     }
 
-    /// <summary>合成游戏数据;<paramref name="gunnerPlan"/>、<paramref name="femalePlan"/> 缺省为 <see cref="GunnerPlan"/>、<see cref="FemalePlan"/>。</summary>
-    public static GameData MakeData(ChrState gunner = ChrState.Full, ChrState female = ChrState.Full, GrowthPlan gunnerPlan = null, GrowthPlan femalePlan = null)
+    /// <summary>
+    /// 合成游戏数据;<paramref name="gunnerPlan"/>、<paramref name="femalePlan"/> 缺省为 <see cref="GunnerPlan"/>、<see cref="FemalePlan"/>;
+    /// <paramref name="extraSlayerSkills"/> 给鬼剑士的技能目录多加几项(904 起,没人白送,只让目录个数不同;缺省 0)。
+    /// </summary>
+    public static GameData MakeData(ChrState gunner = ChrState.Full, ChrState female = ChrState.Full, GrowthPlan gunnerPlan = null, GrowthPlan femalePlan = null,
+        int extraSlayerSkills = 0)
     {
         var thresholds = new int[99];
         for (int i = 0; i < thresholds.Length; i++)
@@ -169,10 +177,15 @@ internal static class GunnerGrowthWorld
                     w.Int(level).Int(3);
                 }
             });
+        var slayerSkills = new List<(int Id, string Path)> { (901, "slayer/s901.skl"), (902, "slayer/s902.skl"), (903, "slayer/s903.skl") };
+        for (int i = 0; i < extraSlayerSkills; i++)
+        {
+            slayerSkills.Add((904 + i, "slayer/s" + (904 + i) + ".skl"));
+        }
         fx.List("skill/skilllist.lst", (Slayer, "slayer.lst"), (Gunner, "gunner.lst"))
-            .List("skill/slayer.lst", (901, "slayer/s901.skl"), (902, "slayer/s902.skl"), (903, "slayer/s903.skl"))
+            .List("skill/slayer.lst", slayerSkills.ToArray())
             .List("skill/gunner.lst", (931, "gunner/s931.skl"), (932, "gunner/s932.skl"));
-        foreach (int id in new[] { 901, 902, 903 })
+        foreach ((int id, string _) in slayerSkills)
         {
             Skill(fx, "skill/slayer/s" + id + ".skl");
         }
