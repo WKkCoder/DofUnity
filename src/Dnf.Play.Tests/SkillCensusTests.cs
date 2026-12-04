@@ -27,15 +27,18 @@ public sealed class SkillCensusTests
         public byte[] Data = new byte[0x2000];
         public byte[] Prot = new byte[0x1000];
 
+        /// <summary>实际写进映像的基址;缺省 = <see cref="ImageBase"/>。高基址用例(各节 VA ≥ 0x80000000)在写入任何绝对 VA 之前设好它。</summary>
+        public uint Base = ImageBase;
+
         public SyntheticPeBuilder()
         {
             Array.Fill(Text, (byte)0xCC);
         }
 
-        public uint TextVa(int off) => ImageBase + TextRva + (uint)off;
-        public uint RdataVa(int off) => ImageBase + RdataRva + (uint)off;
-        public uint DataVa(int off) => ImageBase + DataRva + (uint)off;
-        public uint ProtVa(int off) => ImageBase + ProtRva + (uint)off;
+        public uint TextVa(int off) => Base + TextRva + (uint)off;
+        public uint RdataVa(int off) => Base + RdataRva + (uint)off;
+        public uint DataVa(int off) => Base + DataRva + (uint)off;
+        public uint ProtVa(int off) => Base + ProtRva + (uint)off;
 
         public void WriteU32(byte[] sec, int off, uint val)
         {
@@ -183,7 +186,7 @@ public sealed class SkillCensusTests
             pe[peOff + 1] = (byte)'E';
             BitConverter.GetBytes((ushort)sectionCount).CopyTo(pe, peOff + 6);
             BitConverter.GetBytes((ushort)optSize).CopyTo(pe, peOff + 20);
-            BitConverter.GetBytes(ImageBase).CopyTo(pe, peOff + 24 + 28);
+            BitConverter.GetBytes(Base).CopyTo(pe, peOff + 24 + 28);
 
             void WriteSec(int idx, string name, uint vSize, uint vAddr, uint rSize, uint rPtr)
             {
@@ -1066,9 +1069,9 @@ public sealed class SkillCensusTests
     /// 共享 +0x918 按键读取槽与 +0x30c 切状态槽,+0x1f0/+0x29c 各不相同)、100 处 `mov edx,[eax+0x918]; call keyHelper`
     /// (凑够按键助手的发现门限)、其余 .text 全是 0xCC。只放骨架,不放任何技能起手点。
     /// </summary>
-    private static (SyntheticPeBuilder Pe, uint[] Vtables, uint KeyHelperVa) BuildClassSkeleton()
+    private static (SyntheticPeBuilder Pe, uint[] Vtables, uint KeyHelperVa) BuildClassSkeleton(uint imageBase = SyntheticPeBuilder.ImageBase)
     {
-        var pe = new SyntheticPeBuilder();
+        var pe = new SyntheticPeBuilder { Base = imageBase };
         uint keyGetterVa = pe.TextVa(0x100);
         pe.EmitRet(0x100);
         uint setStateVa = pe.TextVa(0x120);
@@ -1851,5 +1854,815 @@ public sealed class SkillCensusTests
                 "0x2a   |        100 |       99 |         10 | 类专属",
             },
             sw.ToString().TrimEnd('\r', '\n').Split(new[] { "\r\n", "\n" }, StringSplitOptions.None));
+    }
+
+    // ------------------------------------------------------------------ M0c:索引式循环表的项数与回看窗口
+    // 神枪手线 M0c 修 `skill-census` 的两处读码缺陷(N-4 §2.4(A)(C)),下面的用例钉住新读法:
+    //  (A) 下标步进的循环表(`mov reg,[idx+表基址]` 取表项、`add idx,4` 步进、`cmp idx,字节偏移` 收尾)。旧读法取"调用点之后第一条带立即数的 cmp、立即数落在 2..60 就当项数",
+    //      碰上调用点之后、循环尾之前的无关 `cmp [内存], 6` 就读多,把紧邻的另一张表的前几项算成这张表的技能;新读法认被索引寄存器自己的 `cmp idx, imm`(项数 = imm ÷ 4),
+    //      认不出被索引寄存器或没有对应的比较就原样退回旧读法。
+    //  (B) 技能号寄存器装载(`mov edi, 技能号`)相距调用点 228 / 259 字节,旧回看窗口 180 够不着,那个技能被算成"没有入口";新窗口 260。
+    // 全部是合成映像与合成编号(901–970);机器码是按指令形状自己拼的最小样本(xor / mov / push / call / add / cmp / jl),期望值手算;不读任何真数据。
+
+    /// <summary>32 位通用寄存器(ModRM 里的编号)。</summary>
+    public enum Gpr { Eax, Ecx, Edx, Ebx, Esp, Ebp, Esi, Edi }
+
+    /// <summary>把若干字节原样写进 .text,返回写完后的偏移。</summary>
+    private static int Raw(SyntheticPeBuilder pe, int off, params int[] bytes)
+    {
+        foreach (int b in bytes)
+        {
+            pe.Text[off++] = (byte)b;
+        }
+        return off;
+    }
+
+    private static int RawU32(SyntheticPeBuilder pe, int off, uint value)
+    {
+        BitConverter.GetBytes(value).CopyTo(pe.Text, off);
+        return off + 4;
+    }
+
+    private static int EmitNops(SyntheticPeBuilder pe, int off, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            pe.Text[off++] = 0x90;
+        }
+        return off;
+    }
+
+    /// <summary>xor r,r(33 /r、mod=3)。</summary>
+    private static int EmitXorSelf(SyntheticPeBuilder pe, int off, Gpr r) => Raw(pe, off, 0x33, 0xC0 | ((int)r << 3) | (int)r);
+
+    /// <summary>mov dst,[idx+表基址](8B /r、mod=2、无 SIB、disp32)。idx 不能是 ESP(那个 rm 是 SIB 的编码)。</summary>
+    private static int EmitLoadIndexed(SyntheticPeBuilder pe, int off, Gpr dst, Gpr idx, uint tableVa)
+    {
+        off = Raw(pe, off, 0x8B, 0x80 | ((int)dst << 3) | (int)idx);
+        return RawU32(pe, off, tableVa);
+    }
+
+    private static int EmitPushReg(SyntheticPeBuilder pe, int off, Gpr r) => Raw(pe, off, 0x50 + (int)r);
+
+    /// <summary>cmp r,imm8(83 /7 ib,imm8 符号扩展)。</summary>
+    private static int EmitCmpRegImm8(SyntheticPeBuilder pe, int off, Gpr r, int imm) => Raw(pe, off, 0x83, 0xF8 | (int)r, imm & 0xFF);
+
+    /// <summary>cmp r,imm32(81 /7 id)。</summary>
+    private static int EmitCmpRegImm32(SyntheticPeBuilder pe, int off, Gpr r, int imm) => RawU32(pe, Raw(pe, off, 0x81, 0xF8 | (int)r), unchecked((uint)imm));
+
+    /// <summary>cmp r8,imm8(80 /7 ib,或它的别名 82 /7 ib):8 位寄存器,与同号 32 位寄存器是同一个 rm,但操作码不是 81 / 83。</summary>
+    private static int EmitCmpReg8Imm8(SyntheticPeBuilder pe, int off, Gpr r, int imm, int opcode = 0x80) => Raw(pe, off, opcode, 0xF8 | (int)r, imm & 0xFF);
+
+    /// <summary>cmp dword ptr [r],imm8(83 /7 ib、内存操作数,rm 就是 r);r = EBP 时写成 [ebp+0](mod=0 的 rm=5 是绝对地址)。</summary>
+    private static int EmitCmpMemBaseImm8(SyntheticPeBuilder pe, int off, Gpr baseReg, int imm) => baseReg == Gpr.Ebp
+        ? Raw(pe, off, 0x83, 0x7D, 0x00, imm & 0xFF)
+        : Raw(pe, off, 0x83, 0x38 | (int)baseReg, imm & 0xFF);
+
+    /// <summary>cmp dword ptr [ebp-4],6(83 /7 ib、内存操作数):旧读法的陷阱——立即数 6 落在旧窗口 2..60 里,又不是任何寄存器的比较。</summary>
+    private static int EmitCmpStateSlot6(SyntheticPeBuilder pe, int off) => Raw(pe, off, 0x83, 0x7D, 0xFC, 0x06);
+
+    /// <summary>add r,4(83 /0 ib)。</summary>
+    private static int EmitAddRegImm4(SyntheticPeBuilder pe, int off, Gpr r) => pe.EmitAddRegImm8(off, (byte)(0xC0 | (int)r), 4);
+
+    /// <summary>jl 回跳(7C rel8)。</summary>
+    private static int EmitJlBack(SyntheticPeBuilder pe, int off, int targetOff) => Raw(pe, off, 0x7C, (targetOff - (off + 2)) & 0xFF);
+
+    /// <summary>在 .data 的 <paramref name="dataOff"/> 处写一张每项 4 字节的表(其后全是 0),返回表基址的 VA。</summary>
+    private static uint WriteTable(SyntheticPeBuilder pe, int dataOff, params int[] ids)
+    {
+        for (int i = 0; i < ids.Length; i++)
+        {
+            pe.WriteU32(pe.Data, dataOff + 4 * i, (uint)ids[i]);
+        }
+        return pe.DataVa(dataOff);
+    }
+
+    /// <summary>
+    /// 循环表起手点的通用骨架:`prefix; call keyHelper; cmp eax,-1; je skip; (每个状态一段 mov edx,[eax+0x30c]; push 状态; call edx); skip: tail; ret`。
+    /// 与 <see cref="EmitHubSite"/> 的区别:`skip:` 之后、`ret` 之前还有一段 <paramref name="tail"/>(循环尾)。返回 ret 之后的偏移。
+    /// </summary>
+    private static int EmitLoopSite(SyntheticPeBuilder pe, uint keyHelperVa, int off, Func<int, int> prefix, int[] states, Func<int, int> tail)
+    {
+        int q = prefix(off);
+        q = pe.EmitCallRel32(q, keyHelperVa);
+        q = Raw(pe, q, 0x83, 0xF8, 0xFF); // cmp eax, -1
+        int je = q;
+        q += 2;
+        foreach (int state in states)
+        {
+            q = pe.EmitSetState(q, state);
+        }
+        pe.EmitJeRel8(je, q);
+        q = tail(q);
+        return pe.EmitRet(q);
+    }
+
+    /// <summary>
+    /// 下标步进循环表的起手点:`xor idx,idx; [beforeHead]; head: mov dst,[idx+T]; push dst; [beforeCall]; call keyHelper; …; skip: [tail]; ret`。
+    /// <paramref name="beforeHead"/> / <paramref name="beforeCall"/> 可为 null(什么也不放);<paramref name="tail"/> 收到(当前偏移, 循环头偏移),写循环尾(比较 / 步进 / 回跳)。
+    /// </summary>
+    private static int EmitIndexedLoopSite(SyntheticPeBuilder pe, uint keyHelperVa, int off, uint tableVa, Gpr idx, Gpr dst, int[] states,
+        Func<int, int> beforeHead, Func<int, int> beforeCall, Func<int, int, int> tail)
+    {
+        int head = 0;
+        return EmitLoopSite(pe, keyHelperVa, off, q =>
+        {
+            q = EmitXorSelf(pe, q, idx);
+            if (beforeHead != null)
+            {
+                q = beforeHead(q);
+            }
+            head = q;
+            q = EmitLoadIndexed(pe, q, dst, idx, tableVa);
+            q = EmitPushReg(pe, q, dst);
+            return beforeCall != null ? beforeCall(q) : q;
+        }, states, q => tail != null ? tail(q, head) : q);
+    }
+
+    /// <summary>在骨架的类 1 过程区(+0x400)放一个起手点并跑原生分析,返回整份分析结果与类 1 的虚表地址。</summary>
+    private static (SkillCensus.NativeAnalysis Analysis, uint Vtable) AnalyzeClass1SiteRaw(Action<SyntheticPeBuilder, uint, int> emit, uint imageBase = SyntheticPeBuilder.ImageBase)
+    {
+        (SyntheticPeBuilder pe, uint[] vtables, uint keyHelperVa) = BuildClassSkeleton(imageBase);
+        emit(pe, keyHelperVa, ClassProcOff(1) + 0x400);
+        return (AnalyzeSkeleton(pe), vtables[1]);
+    }
+
+    /// <summary>同上,只返回类 1 登记的 技能号 → 入口点(什么也没登记返回空表)。</summary>
+    private static Dictionary<int, List<SkillCensus.EntryPoint>> AnalyzeClass1Site(Action<SyntheticPeBuilder, uint, int> emit, uint imageBase = SyntheticPeBuilder.ImageBase)
+    {
+        (SkillCensus.NativeAnalysis analysis, uint vtable) = AnalyzeClass1SiteRaw(emit, imageBase);
+        return analysis.ClassEntries.TryGetValue(vtable, out Dictionary<int, List<SkillCensus.EntryPoint>> map)
+            ? map
+            : new Dictionary<int, List<SkillCensus.EntryPoint>>();
+    }
+
+    /// <summary>登记的技能号恰是 <paramref name="expectedSkills"/>,每个技能的入口都是"循环表、每个状态一条(状态号升序)"。</summary>
+    private static void AssertLoopTableEntries(Dictionary<int, List<SkillCensus.EntryPoint>> map, IEnumerable<int> expectedSkills, params int[] states)
+    {
+        int[] ids = expectedSkills.OrderBy(x => x).ToArray();
+        Assert.Equal(ids, map.Keys.OrderBy(x => x).ToArray());
+        SkillCensus.EntryPoint[] entries = states.OrderBy(s => s).Select(s => new SkillCensus.EntryPoint(s, SkillCensus.EntryKind.LoopTable)).ToArray();
+        foreach (int id in ids)
+        {
+            Assert.Equal(entries, map[id]);
+        }
+    }
+
+    [Fact]
+    public void Analyze_IndexedLoopTable_ItemCountFollowsTheIndexRegisterCmp_NotTheFirstUnrelatedCmpAfterTheCall()
+    {
+        // 表 T = [901,902,903],紧接着(+12 字节)是邻表 N = [911..916, 0]。
+        // 循环:xor edi,edi; head: mov ecx,[edi+T]; push ecx; call keyHelper; cmp eax,-1; je skip; <置状态 0x2a>; skip: cmp [ebp-4],6; add edi,4; cmp edi,0xc; jl head; ret。
+        // 旧读法取"调用之后第一条带立即数的 cmp、立即数 2..60"= `cmp [ebp-4],6`,项数 6:把邻表的前 3 项(911/912/913)也算成这张表的技能,各得状态 0x2a(假入口);
+        // 新读法认被索引寄存器 EDI 自己的 `cmp edi,0xc`:项数 = 0xc ÷ 4 = 3 → 只登记 901/902/903,邻表一项也不登记。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, 901, 902, 903);
+            WriteTable(pe, 0x100 + 12, 911, 912, 913, 914, 915, 916);
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+            {
+                q = EmitCmpStateSlot6(pe, q);
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, new[] { 901, 902, 903 }, 0x2A);
+        Assert.DoesNotContain(map.Keys, id => id >= 911);
+    }
+
+    [Theory]
+    [InlineData(false, 0x04, 1)]   // cmp edi,4:恰 1 项(83 /7 ib)
+    [InlineData(true, 0x04, 1)]    // 同上(81 /7 id)
+    [InlineData(false, 0x0C, 3)]
+    [InlineData(true, 0x0C, 3)]
+    [InlineData(false, 0x05, 1)]   // imm 不是 4 的倍数:项数向下取整(5 ÷ 4 = 1)
+    [InlineData(false, 0x0F, 3)]   // 15 ÷ 4 = 3(不向上取整成 4)
+    [InlineData(true, 0x13, 4)]    // 19 ÷ 4 = 4
+    [InlineData(false, 0x7C, 31)]  // imm8 能表示的最大的 4 的倍数
+    [InlineData(true, 0x80, 32)]   // imm8 装不下(0x80 符号扩展成 -128),只能用 81 /7 id
+    [InlineData(true, 0xFC, 63)]   // 上限的前一格
+    [InlineData(true, 0x100, 64)]  // 恰 64 项
+    [InlineData(true, 0x104, 64)]  // 65 项 → 仍只读 64
+    [InlineData(true, 0x400, 64)]  // 256 项 → 仍只读 64(去掉 2..60 限制之后,上限靠 64 项封顶)
+    public void Analyze_IndexedLoopTable_ItemCountIsImmDividedByFour_ForBothCmpEncodings_AndCappedAtSixtyFour(bool imm32Encoding, int imm, int expectedItems)
+    {
+        // 表 T = [901..970](70 项,足够把读多的情况全暴露出来)。循环尾:cmp [ebp-4],6(旧读法的陷阱:项数 6);add edi,4;cmp edi,<imm>;jl head。
+        // 手算:项数 = imm ÷ 4(整数除),最多 64 项;期望的技能号 = 901 起的前 项数 个。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+            {
+                q = EmitCmpStateSlot6(pe, q);
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                q = imm32Encoding ? EmitCmpRegImm32(pe, q, Gpr.Edi, imm) : EmitCmpRegImm8(pe, q, Gpr.Edi, imm);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, expectedItems), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(false, 3)]
+    [InlineData(false, -4)]
+    [InlineData(true, 0)]
+    [InlineData(true, 3)]
+    [InlineData(true, -1)]
+    [InlineData(true, int.MinValue)]
+    public void Analyze_IndexedLoopTable_CmpOnTheIndexRegisterBelowFour_IsNotALoopBound_SoTheLegacyFirstCmpReadingApplies(bool imm32Encoding, int imm)
+    {
+        // imm < 4 的 `cmp idx, imm` 给不出"至少 1 项、每项 4 字节"的循环尾(0、1..3、负数):不算对应的比较,跳过;
+        // 这张表后面再没有别的 `cmp idx, imm`,于是退回旧读法 = 调用之后第一条带立即数的 cmp(2..60)= 它前面的 `cmp [ebp-4],6` → 6 项 [901..906]。
+        // 既不是"项数 0、什么也不读",也不会把负立即数当成超大的项数。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+            {
+                q = EmitCmpStateSlot6(pe, q);
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                q = imm32Encoding ? EmitCmpRegImm32(pe, q, Gpr.Edi, imm) : EmitCmpRegImm8(pe, q, Gpr.Edi, imm);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, 6), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(0, 6)]    // 循环尾只有无关的 cmp [ebp-4],6 → 旧读法:6 项
+    [InlineData(1, 4)]    // 循环尾没有任何比较 → 回退扫描 .rdata:表 [901..904] 后是 0,读 4 项
+    [InlineData(2, 12)]   // 循环尾只有另一个寄存器的 cmp esi,0xc(不是被索引寄存器)→ 旧读法取它的立即数 12 当项数 → 12 项
+    [InlineData(3, 32)]   // 循环尾没有任何比较、表有 70 项 → 回退扫描 .rdata,最多读 32 项
+    public void Analyze_IndexedLoopTable_IndexRegisterFoundButNoCmpOnIt_FallsBackToTheLegacyReading(int variant, int expectedItems)
+    {
+        // 被索引寄存器是 EDI(认得出),但调用之后没有 `cmp edi, imm`:原样退回旧读法(不丢站点)。四种循环尾各自对应旧读法的一条路径。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = variant == 1
+                ? WriteTable(pe, 0x100, 901, 902, 903, 904)
+                : WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+            {
+                switch (variant)
+                {
+                    case 0:
+                        q = EmitCmpStateSlot6(pe, q);
+                        break;
+                    case 2:
+                        q = EmitCmpRegImm8(pe, q, Gpr.Esi, 0x0C);
+                        break;
+                }
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, expectedItems), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(Gpr.Eax, Gpr.Ecx)]
+    [InlineData(Gpr.Ecx, Gpr.Edx)]
+    [InlineData(Gpr.Edx, Gpr.Ecx)]
+    [InlineData(Gpr.Ebx, Gpr.Ecx)]
+    [InlineData(Gpr.Ebp, Gpr.Ecx)]
+    [InlineData(Gpr.Esi, Gpr.Ecx)]
+    [InlineData(Gpr.Edi, Gpr.Ecx)]
+    public void Analyze_IndexedLoopTable_IndexRegisterComesFromTheLoad_NotBoundToEdi_AndOnlyItsOwnCmpCounts(Gpr idx, Gpr dst)
+    {
+        // 被索引寄存器是哪个由装载 `mov dst,[idx+T]` 的 rm 决定。每个样本里,被索引寄存器之外的"形似循环尾"的东西都排在真正的循环尾之前:
+        //   调用点之前的 cmp idx,8(方向不对);调用之后:cmp [ebp-4],6(内存)、cmp [idx],8(内存操作数、rm 恰是 idx)、cmp r8(idx),8(80 /7 与它的别名 82 /7,同一个 rm、操作码不对)、
+        //   cmp 别的寄存器,0x10、add idx,4(83 /0,同一个 rm、同一种 ModRM 形状但不是比较);然后才是 cmp idx,0xc → 项数 3。
+        // 任何一条被误认成循环尾,项数就是 2(8÷4)、1(6÷4 或 4÷4)或 4(0x10÷4),都不是 3。idx = EAX 时还有按键助手自己的 `cmp eax,-1`(立即数 < 4,跳过)。
+        Gpr other = idx == Gpr.Esi ? Gpr.Edi : Gpr.Esi;
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, idx, dst, new[] { 0x2A },
+                q => EmitCmpRegImm8(pe, q, idx, 8), null, (q, head) =>
+                {
+                    q = EmitCmpStateSlot6(pe, q);
+                    q = EmitCmpMemBaseImm8(pe, q, idx, 8);
+                    q = EmitCmpReg8Imm8(pe, q, idx, 8);
+                    q = EmitCmpReg8Imm8(pe, q, idx, 8, 0x82);
+                    q = EmitCmpRegImm8(pe, q, other, 0x10);
+                    q = EmitAddRegImm4(pe, q, idx);
+                    q = EmitCmpRegImm8(pe, q, idx, 0x0C);
+                    return EmitJlBack(pe, q, head);
+                });
+        });
+
+        AssertLoopTableEntries(map, new[] { 901, 902, 903 }, 0x2A);
+    }
+
+    [Theory]
+    [InlineData(7, true)]    // 装载紧挨着 push、再紧挨着调用
+    [InlineData(40, true)]   // 装载起点距调用点恰好 40 字节:在窗口里(含边界)
+    [InlineData(41, false)]  // 41 字节:出窗口 → 认不出被索引寄存器 → 退回旧读法(cmp [ebp-4],6 → 6 项)
+    public void Analyze_IndexedLoopTable_IndexLoadMustStartWithinFortyBytesBeforeTheCall(int loadToCallDistance, bool indexRegisterFound)
+    {
+        // 距离 = 装载(6 字节)+ push(1 字节)+ NOP 垫片 = loadToCallDistance → 垫片 = 距离 − 7。找得到:cmp edi,0xc → 3 项;找不到:旧读法 → 6 项。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null, q => EmitNops(pe, q, loadToCallDistance - 7), (q, head) =>
+            {
+                q = EmitCmpStateSlot6(pe, q);
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, indexRegisterFound ? 3 : 6), 0x2A);
+    }
+
+    [Fact]
+    public void Analyze_IndexedLoopTable_CmpBeforeTheCallIsNotTheLoopBound()
+    {
+        // 调用点之前(旧读法的扫描起点 = 调用点往前 16 字节,也扫得到)有一条 `cmp edi,8`;调用之后只有真正的循环尾 `cmp edi,0xc`。
+        // 项数必须是 3(0xc ÷ 4),不是 2(8 ÷ 4):只认"调用点之后"的比较。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A },
+                q => EmitCmpRegImm8(pe, q, Gpr.Edi, 8), null, (q, head) =>
+                {
+                    q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                    q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                    return EmitJlBack(pe, q, head);
+                });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, 3), 0x2A);
+    }
+
+    [Fact]
+    public void Analyze_IndexedLoopTable_WhenSeveralLoadsOfTheTableExist_TheOneClosestToTheCallNamesTheIndexRegister()
+    {
+        // 调用前 40 字节里有两条 `mov ecx,[reg+T]`:较早的用 ESI,紧挨着调用的用 EDI。取离调用点最近的一条 → 被索引寄存器是 EDI。
+        // 调用之后先有 `cmp esi,8`(较早那条的寄存器),再有 `cmp edi,0xc`:项数 3(取错了会是 2)。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A },
+                q => EmitLoadIndexed(pe, q, Gpr.Ecx, Gpr.Esi, table), null, (q, head) =>
+                {
+                    q = EmitCmpRegImm8(pe, q, Gpr.Esi, 8);
+                    q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                    q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                    return EmitJlBack(pe, q, head);
+                });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, 3), 0x2A);
+    }
+
+    [Fact]
+    public void Analyze_IndexedLoopTable_OnlyALoadWhoseDisplacementIsTheTableBaseNamesTheIndexRegister()
+    {
+        // 表装载之后、调用之前还有一条 `mov edx,[esi+0x1234]`(读结构体字段:mod=2,位移不是表基址,也不是静态数据地址 → 不改表基址)。
+        // 它离调用点更近,但位移不是表基址,不能当"表项装载":被索引寄存器仍是 EDI。调用之后先有 `cmp esi,8`,再有 `cmp edi,0xc`:项数 3(取错了会是 2)。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null,
+                q => RawU32(pe, Raw(pe, q, 0x8B, 0x96), 0x1234), (q, head) =>
+                {
+                    q = EmitCmpRegImm8(pe, q, Gpr.Esi, 8);
+                    q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                    q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                    return EmitJlBack(pe, q, head);
+                });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, 3), 0x2A);
+    }
+
+    [Theory]
+    [InlineData("absolute", 6)]    // mov ecx,[T](mod=0、rm=5 的绝对地址):没有被索引寄存器。`cmp ebp,0xc` 是诱饵(rm=EBP,装载的 rm 也是 5)。旧读法:cmp [ebp-4],6 → 6 项
+    [InlineData("scaled", 3)]      // mov ecx,[esi*4+T](SIB 缩放、下标每次加 1):旧读法的本意,cmp esi,3 → 3 项
+    [InlineData("sib-disp32", 6)]  // mov ecx,[esi+edi*4+T](mod=2 但带 SIB,rm=4 不是寄存器):不能当被索引寄存器。`cmp esp,0xc` 是诱饵。旧读法:cmp [ebp-4],6 → 6 项
+    public void Analyze_LoopTableWithoutAnIndexRegisterLoad_KeepsTheLegacyFirstCmpReading(string shape, int expectedItems)
+    {
+        // 每个样本都在调用点之前放一条 `cmp edx,8`(旧读法的扫描起点在调用点往前 16 字节,扫得到,但只认调用点之后的比较),
+        // 并在循环尾最后放一条 `cmp eax,8`(没有被索引寄存器时,不能把 EAX 当成默认的被索引寄存器去认它);都不能影响期望的项数。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitLoopSite(pe, keyHelperVa, off, q =>
+            {
+                q = EmitCmpRegImm8(pe, q, Gpr.Edx, 8);
+                switch (shape)
+                {
+                    case "absolute":
+                        q = RawU32(pe, Raw(pe, q, 0x8B, 0x0D), table);       // mov ecx, [T]
+                        break;
+                    case "scaled":
+                        q = RawU32(pe, Raw(pe, q, 0x8B, 0x0C, 0xB5), table); // mov ecx, [esi*4+T]
+                        break;
+                    default:
+                        q = RawU32(pe, Raw(pe, q, 0x8B, 0x8C, 0xBE), table); // mov ecx, [esi+edi*4+T]
+                        break;
+                }
+                return EmitPushReg(pe, q, Gpr.Ecx);
+            }, new[] { 0x2A }, q =>
+            {
+                switch (shape)
+                {
+                    case "absolute":
+                        q = EmitCmpStateSlot6(pe, q);
+                        q = EmitCmpRegImm8(pe, q, Gpr.Ebp, 0x0C);
+                        break;
+                    case "scaled":
+                        q = EmitCmpRegImm8(pe, q, Gpr.Esi, 3);
+                        break;
+                    default:
+                        q = EmitCmpStateSlot6(pe, q);
+                        q = EmitCmpRegImm8(pe, q, Gpr.Esp, 0x0C);
+                        break;
+                }
+                return EmitCmpRegImm8(pe, q, Gpr.Eax, 8);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, expectedItems), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(1, 3)]    // 第一条 cmp 的立即数 1 < 2:旧读法不收,继续往后 → 后面的 cmp esi,3 → 3 项
+    [InlineData(2, 2)]    // 恰 2:收 → 2 项
+    [InlineData(60, 60)]  // 恰 60:收 → 60 项
+    [InlineData(61, 3)]   // 61 > 60:不收 → 3 项
+    public void Analyze_LoopTableWithoutAnIndexRegisterLoad_LegacyReadingTakesTheFirstCmpWithAnImmediateFromTwoToSixty(int firstCmpImm, int expectedItems)
+    {
+        // 旧读法在这里是回退路径(没有被索引寄存器时的读法),它的窗口"立即数 2..60"原样保留:样本 = SIB 缩放装载 mov ecx,[esi*4+T];循环尾 cmp edi,<imm>;cmp esi,3。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitLoopSite(pe, keyHelperVa, off, q =>
+            {
+                q = RawU32(pe, Raw(pe, q, 0x8B, 0x0C, 0xB5), table); // mov ecx, [esi*4+T]
+                return EmitPushReg(pe, q, Gpr.Ecx);
+            }, new[] { 0x2A }, q =>
+            {
+                q = EmitCmpRegImm8(pe, q, Gpr.Edi, firstCmpImm);
+                return EmitCmpRegImm8(pe, q, Gpr.Esi, 3);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, expectedItems), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(0x03)]   // add edx,[esi+T]
+    [InlineData(0x2B)]   // sub edx,[esi+T]
+    [InlineData(0x3B)]   // cmp edx,[esi+T]
+    [InlineData(0x89)]   // mov [esi+T],edx(存储,不是取表项)
+    [InlineData(0x8D)]   // lea edx,[esi+T]
+    public void Analyze_IndexedLoopTable_OnlyAMovLoadNamesTheIndexRegister_NotOtherInstructionsWithTheSameDisplacement(int opcode)
+    {
+        // 取表项的装载 `mov ecx,[edi+T]` 之后、调用之前,另有一条位移同样是表基址的 mod=2 指令(rm = ESI),它离调用点更近。
+        // 只有 8B /r 的取表项装载才点名被索引寄存器:被索引寄存器仍是 EDI。调用之后先有 cmp esi,8,再有 cmp edi,0xc:项数 3(认成 ESI 会是 2)。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null,
+                q => RawU32(pe, Raw(pe, q, opcode, 0x96), table), (q, head) =>
+                {
+                    q = EmitCmpRegImm8(pe, q, Gpr.Esi, 8);
+                    q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                    q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                    return EmitJlBack(pe, q, head);
+                });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, 3), 0x2A);
+    }
+
+    [Fact]
+    public void Analyze_IndexedLoopTable_ValuesAreTakenAsSkillIdsOnlyFromOneToNineNineNine_AndZerosDoNotEndTheTable()
+    {
+        // 表(6 项)= [1, 0, 999, 1000, 0xFFFFFFFF, 902];cmp edi,0x18 → 6 项。1 与 999 是合法技能号的两端,0 / 1000 / 超大值不是:
+        // 只登记 {1, 999, 902};表中间的 0 不终止读取(.rdata 回退扫描才遇 0 就停)。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, 1, 0, 999, 1000, -1, 902);
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+            {
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x18);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, new[] { 1, 999, 902 }, 0x2A);
+    }
+
+    [Fact]
+    public void Analyze_IndexedLoopTable_ATableOfOnlyInvalidValuesRegistersNothing_NotEvenAnEmptyClassMap()
+    {
+        // 表(4 项)= [0, 1000, 0xFFFFFFFF, 5000]:一个像技能号的值都没有 → 读出的技能号清单为空 → 这个起手点什么也不登记(类 1 连空表都不建)。
+        (SkillCensus.NativeAnalysis analysis, uint vtable) = AnalyzeClass1SiteRaw((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, 0, 1000, -1, 5000);
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+            {
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x10);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        Assert.False(analysis.ClassEntries.ContainsKey(vtable));
+    }
+
+    [Fact]
+    public void Analyze_PointerLoopTable_StillEndsAtTheAddressCmp_AndTheIndexRegisterRuleDoesNotTouchIt()
+    {
+        // 指针式循环表(mov esi,T 起头、esi 逐项加 4、`cmp esi, T+12` 收尾)不走新规则:表尾 = T+12 → 3 项。
+        // 样本里故意放了 `mov ecx,[edi+T]`(mod=2、位移 = T)和调用之后的 `cmp edi,8`:如果指针式也走"被索引寄存器"规则,会读成 8 ÷ 4 = 2 项。
+        // `mov esi,T` 排在装载之后(指针式 / 下标式以解码路径上最后出现的那条为准),所以这个站点是指针式。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            int head = 0;
+            EmitLoopSite(pe, keyHelperVa, off, q =>
+            {
+                q = EmitLoadIndexed(pe, q, Gpr.Ecx, Gpr.Edi, table);          // mov ecx,[edi+T]
+                head = q;
+                q = RawU32(pe, Raw(pe, q, 0xBE), table);                       // mov esi, T
+                return EmitPushReg(pe, q, Gpr.Ecx);
+            }, new[] { 0x2A }, q =>
+            {
+                q = EmitCmpRegImm8(pe, q, Gpr.Edi, 8);
+                q = EmitCmpStateSlot6(pe, q);
+                q = EmitAddRegImm4(pe, q, Gpr.Esi);
+                q = EmitCmpRegImm32(pe, q, Gpr.Esi, unchecked((int)table) + 12);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, 3), 0x2A);
+    }
+
+    [Fact]
+    public void Analyze_PointerLoopTable_PlainShape_EndsAtTheAddressCmp()
+    {
+        // 最朴素的指针式循环:mov esi,T; head: mov eax,[esi]; push eax; call keyHelper; …; cmp [ebp-4],6; add esi,4; cmp esi,T+12; jl head。
+        // 旧读法与新读法对指针式都取"立即数落在 (T, T+0x200] 的第一条 cmp"= `cmp esi,T+12` → 3 项(不是 `cmp [ebp-4],6` 的 6)。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            int head = 0;
+            EmitLoopSite(pe, keyHelperVa, off, q =>
+            {
+                q = RawU32(pe, Raw(pe, q, 0xBE), table);                       // mov esi, T
+                head = q;
+                q = Raw(pe, q, 0x8B, 0x06);                                    // mov eax, [esi]
+                return EmitPushReg(pe, q, Gpr.Eax);
+            }, new[] { 0x2A }, q =>
+            {
+                q = EmitCmpStateSlot6(pe, q);
+                q = EmitAddRegImm4(pe, q, Gpr.Esi);
+                q = EmitCmpRegImm32(pe, q, Gpr.Esi, unchecked((int)table) + 12);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, 3), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(0, 12, 3)]       // 先有 cmp esi,T(立即数 = 表基址:窗口的下界是开的,不算),再有 cmp esi,T+12 → 3 项
+    [InlineData(0x201, 12, 3)]   // 先有 cmp esi,T+0x201(超出 0x200 的窗口,不算),再有 cmp esi,T+12 → 3 项
+    [InlineData(-1, 0x200, 64)]  // 只有 cmp esi,T+0x200(窗口的上沿,含)→ 0x200 ÷ 4 = 128 项 → 封顶 64 项
+    [InlineData(-1, 0x201, 32)]  // 只有 cmp esi,T+0x201(超出窗口)→ 认不出表尾 → 回退扫描 .rdata → 最多 32 项
+    public void Analyze_PointerLoopTable_EndAddressWindowIsOpenAtTheTableBaseAndClosedAtBasePlus0x200(int decoyOffset, int endOffset, int expectedItems)
+    {
+        // 指针式循环表的表尾 = 调用点附近第一条"立即数落在 (T, T+0x200]"的 cmp(窗口规则在新旧读法里都不变)。样本 = 朴素的指针式循环,循环尾:[cmp esi,T+decoy;] add esi,4; cmp esi,T+end; jl head。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            int head = 0;
+            EmitLoopSite(pe, keyHelperVa, off, q =>
+            {
+                q = RawU32(pe, Raw(pe, q, 0xBE), table);                       // mov esi, T
+                head = q;
+                q = Raw(pe, q, 0x8B, 0x06);                                    // mov eax, [esi]
+                return EmitPushReg(pe, q, Gpr.Eax);
+            }, new[] { 0x2A }, q =>
+            {
+                if (decoyOffset >= 0)
+                {
+                    q = EmitCmpRegImm32(pe, q, Gpr.Esi, unchecked((int)table) + decoyOffset);
+                }
+                q = EmitAddRegImm4(pe, q, Gpr.Esi);
+                q = EmitCmpRegImm32(pe, q, Gpr.Esi, unchecked((int)table) + endOffset);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, expectedItems), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(100, true)]   // 旧窗口(180)里就够得着
+    [InlineData(228, true)]   // 旧窗口够不着、新窗口够得着(真数据里的一处)
+    [InlineData(259, true)]   // 同上(真数据里的另一处)
+    [InlineData(260, true)]   // 新窗口的边界(含)
+    [InlineData(261, false)]  // 出新窗口:取不到技能号 → 没有入口
+    [InlineData(300, false)]  // 放宽到 300 不应该多读出别的行
+    public void Analyze_SkillRegisterLoadBeforeTheCall_IsSeenUpToExactlyTwoHundredSixtyBytes(int loadToCallDistance, bool expectedSeen)
+    {
+        // `mov edi,905; nop×(距离−6); push edi; call keyHelper; …`:装载起点距调用点 loadToCallDistance 字节(5 + (距离−6) + 1 = 距离)。
+        // 回看窗口是"往回最多 260 字节找一条对齐的解码起点":装载在窗口里 → 追踪得到 edi = 905、技能号 905 登记 (0x2a, 按键助手);出窗口 → 追踪看不到装载,取不到技能号,什么也不登记。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            EmitHubSite(pe, keyHelperVa, off, q =>
+            {
+                q = RawU32(pe, Raw(pe, q, 0xBF), 905);                           // mov edi, 905
+                q = EmitNops(pe, q, loadToCallDistance - 6);
+                return EmitPushReg(pe, q, Gpr.Edi);
+            }, q => pe.EmitSetState(q, 0x2A));
+        });
+
+        if (expectedSeen)
+        {
+            Assert.Equal(new[] { 905 }, map.Keys.ToArray());
+            Assert.Equal(new[] { new SkillCensus.EntryPoint(0x2A, SkillCensus.EntryKind.KeyHub) }, map[905]);
+        }
+        else
+        {
+            Assert.Empty(map);
+        }
+    }
+
+    [Fact]
+    public void Analyze_LoopTable_AllSkillsOfOneTableShareTheCallSiteStateUnion()
+    {
+        // 聚合口径(只加注释、不改行为;这里钉住现状):同一个循环表里的每个技能都得到这个调用点追到的全部状态——状态并集。
+        // 起手点的 je 之后依次置状态 0x20 与 0x2a;表 [901,902,903] → 三个技能各 2 条入口(0x20 与 0x2a),共 6 条;逐技能一对一的口径(N-3)不是这里的口径。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, 901, 902, 903);
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x20, 0x2A }, null, null, (q, head) =>
+            {
+                q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, new[] { 901, 902, 903 }, 0x20, 0x2A);
+        Assert.Equal(6, map.Values.Sum(entries => entries.Count));
+    }
+
+    // ------------------------------------------------------------------ M0c-fix2:独立变异补出来的缺口
+    // 验收时另做的一批独立变异里有两处,M0c 自己的测试全绿也杀不死,这里各补一组:
+    //  (A) `FindLoopIndexRegister` 里"装载的位移 = 表基址"改成 `>=` 之后全绿——既有的诱饵(位移 0x1234)比表基址**小**,只杀得住 `<=` 与 `!=`;缺位移**大于**表基址的诱饵。
+    //  (B) `FindIndexedLoopEndVa` 沿 .text 按指令长度步进,改成逐字节步进(`pos += 1`)之后全绿——缺"别的指令的立即数 / 位移字节里恰好藏着 cmp 形字节"的错位诱饵。
+    // 同一批里还有"解码失败时 `pos++` 改 `pos += 2`":解码器只在指令被 .text 节尾截断时才失败,所以要靠一个站点落在节尾的用例才杀得住(最后一个用例)。
+    // 全部是合成映像与合成编号(901–970),机器码是按指令形状自己拼的最小样本,期望值手算;不读任何真数据。
+
+    [Theory]
+    [InlineData("table+4", 0x00400000u)]          // 表基址 + 4:刚好大一点(仍在 .data 里)
+    [InlineData("table+0x1000", 0x00400000u)]     // 表基址 + 0x1000:大得多(仍在 .data 里)
+    [InlineData("0xFFFFFFF0", 0x00400000u)]       // 接近 uint 上界:disp32 解码成 -16(负位移);按无符号看比任何映像里的表基址都大
+    [InlineData("table+4", 0x80400000u)]          // 同第一行,但映像基址在 2GB 以上:表基址自己的 disp32 就解码成负数(见下面第 3 点)
+    [InlineData("0xFFFFFFF0", 0x80400000u)]       // 同第三行,高基址
+    public void Analyze_IndexedLoopTable_ACloserLoadWhoseDisplacementIsAboveTheTableBase_DoesNotNameTheIndexRegister(string decoyShape, uint imageBase)
+    {
+        // 表装载 `mov ecx,[edi+T]` 之后、调用之前,另有一条离调用点更近的 `mov edx,[esi+D]`(8B /r、mod=2、无 SIB),位移 D 的无符号值**大于**表基址 T。
+        // 真代码里这种装载很常见:寄存器 + 别的数据地址 / 栈上局部变量的 disp32 写法(后者的 disp32 是负数,按无符号看接近 0xFFFFFFFF)。它不是取表项的装载:被索引寄存器仍是 EDI。
+        // 调用之后先有陷阱 `cmp esi,8`(诱饵的寄存器),再有真正的 `cmp edi,0xc`:项数 3;位移判断一旦把诱饵也算成装载,取到 ESI 的比较,项数会变成 2。
+        //
+        // 1. 为什么再放一条 `mov ebx,[T]`:调用点之前"最后一条位移落在静态数据节(.data / .rdata)的 8B 装载"会被记成表基址(`ExtractCallSite`)。
+        //    D = T + 4 / T + 0x1000 落在 .data 里,诱饵又排在真装载之后,不补这一条的话表基址就被诱饵自己改写成 D,那是"读另一张表"的另一件事,不是本用例要测的
+        //    (实测:去掉这一条,未变异的原代码上 `table+4` 行读成 902、903,`table+0x1000` 行读成空表)。
+        //    `mov ebx,[T]` 是 mod=0 的绝对地址装载(不是 mod=2,进不了被索引寄存器的候选),它排在最后,把表基址钉回 T。D = 0xFFFFFFF0 本来就不在静态数据节,钉不钉都一样,为了各行同形一律放。
+        // 2. 各行杀什么(逐个变异体实测过):
+        //    · 无符号的 `>=`:五行全杀。去掉强转后按有符号 `>=`:前四行杀,`0xFFFFFFF0` + 低基址那行不杀(它按有符号是 -16,比表基址小,本来就不会被当成装载)。
+        //    · 去掉强转后按有符号 `==`:只有下面第 3 点的两个高基址行杀得住;其余行里 int 与 uint 数值相同,按哪种比都一样。
+        //    · 位移比表基址小的诱饵(杀无符号 `<=`)见上面的既有用例 `OnlyALoadWhoseDisplacementIsTheTableBaseNamesTheIndexRegister`,本用例各行不负责。
+        // 3. 高基址两行:基址 0x80400000 时 T = 0x80620100,真装载的 disp32 解码成 int -2141060864,表基址(uint)是 2153906432。位移必须按无符号与表基址比较:
+        //    把强转去掉后 int 与 uint 都提升成 long 再比,两者不相等,真装载也认不出,退回旧读法(第一条 2..60 的 cmp = 陷阱 `cmp esi,8` → 8 项)。
+        //    真实的 32 位映像基址在 2GB 以下,这两行是在合成映像上钉住"按无符号比较"这条规则。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            uint decoyDisp = decoyShape switch
+            {
+                "table+4" => table + 4,
+                "table+0x1000" => table + 0x1000,
+                "0xFFFFFFF0" => 0xFFFFFFF0u,
+                _ => throw new ArgumentException(decoyShape),
+            };
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null,
+                q =>
+                {
+                    q = RawU32(pe, Raw(pe, q, 0x8B, 0x96), decoyDisp);   // mov edx,[esi+D]
+                    return RawU32(pe, Raw(pe, q, 0x8B, 0x1D), table);    // mov ebx,[T]
+                }, (q, head) =>
+                {
+                    q = EmitCmpRegImm8(pe, q, Gpr.Esi, 8);
+                    q = EmitAddRegImm4(pe, q, Gpr.Edi);
+                    q = EmitCmpRegImm8(pe, q, Gpr.Edi, 0x0C);
+                    return EmitJlBack(pe, q, head);
+                });
+        }, imageBase);
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, 3), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(Gpr.Edi, false, 0x14, 0x0C, 3)]   // 诱饵 imm 0x14(5 项)比真比较 0xc(3 项)大:逐字节步进会读成 5 项
+    [InlineData(Gpr.Edi, false, 0x08, 0x14, 5)]   // 诱饵 imm 0x08(2 项)比真比较 0x14(5 项)小:逐字节步进会读成 2 项
+    [InlineData(Gpr.Esi, false, 0x14, 0x0C, 3)]   // 换一个被索引寄存器(诱饵字节里的 F8+寄存器号跟着变)
+    [InlineData(Gpr.Edi, true, 0x14, 0x0C, 3)]    // 诱饵藏在 lea 的位移字节里(不是立即数)
+    [InlineData(Gpr.Edi, true, 0x08, 0x14, 5)]
+    public void Analyze_IndexedLoopTable_CmpImm8BytesHiddenInsideAnotherInstruction_AreNotTheLoopBound(Gpr idx, bool hiddenInDisplacement, int decoyImm, int realImm, int expectedItems)
+    {
+        // 调用点之后、真循环尾 `cmp idx,realImm` 之前,放一条别的指令,它的立即数 / 位移字节恰好是 `83 /7 ib` 形:`83 <F8+idx> <decoyImm> 00`。
+        //   · 立即数:`mov eax,imm32`(B8 83 F8+idx ib 00,imm32 的小端字节就是诱饵);
+        //   · 位移:`lea eax,[ebx+disp32]`(8D 83 83 F8+idx ib 00,disp32 的字节是诱饵)。
+        // 这两条指令真实的长度分别是 5 与 6 字节,按指令长度步进的解码一步跨过去,看不到藏在里面的那条 `cmp idx,decoyImm`;
+        // 逐字节步进的解码会在**不是指令起点**的位置把它读成一条以被索引寄存器为对象的 cmp(imm ≥ 4),先于真比较命中,项数读成 decoyImm ÷ 4。
+        // 两个方向都要钉:诱饵比真比较大(多读)、比真比较小(少读)。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, idx, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+            {
+                q = hiddenInDisplacement
+                    ? Raw(pe, q, 0x8D, 0x83, 0x83, 0xF8 | (int)idx, decoyImm, 0x00)   // lea eax,[ebx+disp32],disp32 = 83 F8+idx ib 00
+                    : Raw(pe, q, 0xB8, 0x83, 0xF8 | (int)idx, decoyImm, 0x00);        // mov eax,imm32,imm32 = 83 F8+idx ib 00
+                q = EmitAddRegImm4(pe, q, idx);
+                q = EmitCmpRegImm8(pe, q, idx, realImm);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, expectedItems), 0x2A);
+    }
+
+    [Theory]
+    [InlineData(Gpr.Edi, 0x14, 0x0C, 3)]     // 诱饵 imm32 = 0x14(5 项)比真比较 0xc(3 项)大
+    [InlineData(Gpr.Edi, 0x08, 0x14, 5)]     // 诱饵 imm32 = 0x08(2 项)比真比较 0x14(5 项)小
+    [InlineData(Gpr.Esi, 0x100, 0x0C, 3)]    // 诱饵 imm32 = 0x100(64 项,imm32 的第二个字节非 0)
+    public void Analyze_IndexedLoopTable_CmpImm32BytesHiddenInsideAnotherInstruction_AreNotTheLoopBound(Gpr idx, int decoyImm, int realImm, int expectedItems)
+    {
+        // 同上,但诱饵是 `81 /7 id`(cmp idx,imm32)形:6 个字节 `81 <F8+idx> <imm32 的 4 字节>`,装不进单个 imm32,
+        // 就藏在 `mov dword ptr [ebx+disp32],imm32`(C7 83 <disp32> <imm32>)的 disp32 全部 + imm32 的前 2 个字节里
+        // (真代码里"往结构体字段里存常数"的写法;这里 disp32 = 81 F8+idx 与 imm 的低 2 字节,存进去的常数是 imm 的高 2 字节与 0)。
+        // 真实长度 10 字节,按指令长度步进的解码一步跨过;逐字节步进的解码在这条指令的第 3 个字节(偏移 +2,disp32 的第一个字节)处读到 `cmp idx,decoyImm`,先于真比较命中。真比较用 83 /7 ib 写。
+        Dictionary<int, List<SkillCensus.EntryPoint>> map = AnalyzeClass1Site((pe, keyHelperVa, off) =>
+        {
+            uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+            EmitIndexedLoopSite(pe, keyHelperVa, off, table, idx, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+            {
+                q = Raw(pe, q, 0xC7, 0x83,                                  // mov dword ptr [ebx+disp32],imm32
+                    0x81, 0xF8 | (int)idx, decoyImm & 0xFF, (decoyImm >> 8) & 0xFF,   // disp32:81 F8+idx 与 imm 的低 2 字节
+                    (decoyImm >> 16) & 0xFF, (decoyImm >> 24) & 0xFF, 0x00, 0x00);    // imm32:imm 的高 2 字节 + 2 个 0
+                q = EmitAddRegImm4(pe, q, idx);
+                q = EmitCmpRegImm8(pe, q, idx, realImm);
+                return EmitJlBack(pe, q, head);
+            });
+        });
+
+        AssertLoopTableEntries(map, Enumerable.Range(901, expectedItems), 0x2A);
+    }
+
+    [Fact]
+    public void Analyze_IndexedLoopTable_LoopBoundAfterAnInstructionTruncatedByTheEndOfText_IsFoundByResyncingOneByteLater()
+    {
+        // 解码器只在"指令被 .text 节尾截断"时才返回失败(其余字节都能解出一条指令,未知操作码也算),所以"解码失败后往后挪几个字节重新同步"只能在节尾验证。
+        // 站点放在 .text 的最后:循环尾 = `B8 | 83 FF 0C`,节到此为止——`B8`(mov eax,imm32)要 5 字节,节里只剩 4 字节,这一条解码失败;
+        // 往后挪 **1** 个字节就是一条完整的 `cmp edi,0xc`(恰是 .text 的最后一条指令):项数 = 0xc ÷ 4 = 3。
+        // 失败后若多挪一个字节(越过这条比较的 83),或者干脆收手不再往后找,新规则都读不到这条比较 → 退回旧读法
+        // (旧读法对解码失败同样往后挪 1 字节,读到这条 `cmp edi,0xc`,把立即数 12 当项数 → 12 项),与期望的 3 项不符。
+        // 站点放在骨架之后(0x121000,离类 10 的过程区 < 0x35000,归类 10)。
+        (SyntheticPeBuilder pe, uint[] vtables, uint keyHelperVa) = BuildClassSkeleton();
+        uint table = WriteTable(pe, 0x100, Enumerable.Range(901, 70).ToArray());
+        int textEnd = 0;
+        EmitIndexedLoopSite(pe, keyHelperVa, 0x121000, table, Gpr.Edi, Gpr.Ecx, new[] { 0x2A }, null, null, (q, head) =>
+        {
+            q = Raw(pe, q, 0xB8, 0x83, 0xFF, 0x0C);
+            textEnd = q;
+            return q;
+        });
+        pe.Text = pe.Text[..textEnd];   // 去掉骨架函数补的 ret 与后面的全部填充:.text 恰好在 `83 FF 0C` 之后结束
+
+        SkillCensus.NativeAnalysis analysis = AnalyzeSkeleton(pe);
+
+        Assert.True(analysis.ClassEntries.TryGetValue(vtables[10], out Dictionary<int, List<SkillCensus.EntryPoint>> map), "站点没有归到类 10");
+        AssertLoopTableEntries(map, Enumerable.Range(901, 3), 0x2A);
     }
 }

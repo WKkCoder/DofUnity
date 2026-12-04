@@ -38,6 +38,15 @@ internal static class SkillCensus
     private const uint PeSlotDelegateInit = 0xa20;
     private const uint JobStateHandlerArrayMinOffset = 0x7000;
 
+    // 起手调用点往回找"能对齐解码到调用点的起点"的最大回看字节数(从最远的试起,取第一个对齐的)。
+    // 取 260:真数据里有一个站点,技能号分两处装进寄存器,分别距调用点 259 与 228 字节,旧值 180 够不着,
+    // 该站点的技能追不出技能号、被算成"没有入口";260 是能覆盖 259 的最小值。
+    // 窗口越大,每个站点往回解码得越远、受影响的站点越多,别无故放大。
+    private const int AlignedPreStartMaxBack = 260;
+
+    // 下标步进循环表:在调用点之前最多这么多字节内,找那条 `mov reg,[idx+表基址]`,认出被索引寄存器 idx。
+    private const int IndexLoadLookbackBytes = 40;
+
     internal enum EntryKind
     {
         Squirrel,
@@ -1493,7 +1502,7 @@ internal static class SkillCensus
         else if (rdataArrBase != 0)
         {
             kind = EntryKind.LoopTable;
-            ReadLoopTableSkillIds(pe, rdataArrBase, rdataIsPtrLoop, callVa, skillIds);
+            ReadLoopTableSkillIds(pe, rdataArrBase, rdataIsPtrLoop, callVa, preInsns, skillIds);
         }
         else if (stackConstants.Count >= 3)
         {
@@ -1573,6 +1582,9 @@ internal static class SkillCensus
             map = new Dictionary<int, List<EntryPoint>>();
             analysis.ClassEntries[owner.VtableVa] = map;
         }
+        // 聚合口径:同一张循环表里的全部技能共用这个调用点追到的状态集合(并集),每个技能各登记一遍。
+        // 所以同一族的 3 个技能,在 0x20 / 0x0d / 0x2a 三个状态下各被计 3 次;这与逐技能一对一取状态的口径(N-3 的逐技能读法)不同,
+        // 两种口径的差别记在 N-4 §2.4(B)。这里只写明口径,不改行为。
         foreach (int sid in skillIds)
         {
             if (sid <= 0 || sid >= 1000)
@@ -1595,9 +1607,10 @@ internal static class SkillCensus
         }
     }
 
-    private static void ReadLoopTableSkillIds(PeImage pe, uint arrBase, bool isPtrLoop, uint callVa, List<int> outSkills)
+    private static void ReadLoopTableSkillIds(PeImage pe, uint arrBase, bool isPtrLoop, uint callVa, List<X86Insn> preInsns, List<int> outSkills)
     {
-        // 在附近 [.text] 找 `cmp reg, endVa`(指针步进) 或 `cmp idx, count`(下标步进)，上限 60 项并验证读出的值像合法技能号
+        // 在附近 [.text] 找表尾:指针步进找 `cmp reg, endVa`;下标步进先认出被索引寄存器,再找它自己的 `cmp idx, 字节偏移`(项数 = 偏移 ÷ 4)。
+        // 项数封顶 64,并验证读出的值像合法技能号。
         byte[] bytes = pe.RawBytes;
         int textStart = (int)pe.TextRawOffset;
         int textEnd = textStart + pe.TextRawSize;
@@ -1608,7 +1621,18 @@ internal static class SkillCensus
         int endOff = Math.Min(textEnd, startOff + 0x1200);
         uint endVa = 0;
         int pos = Math.Max(textStart, startOff);
-        while (pos < endOff)
+        if (!isPtrLoop)
+        {
+            // 下标步进:表项用 `mov reg,[idx+表基址]` 取、idx 每轮加 4、`cmp idx, imm` 收尾,imm 是字节偏移。
+            // 旧读法"调用点之后第一条立即数落在 2..60 的 cmp 当项数"会被循环体里无关的 `cmp [内存], 6` 之类带偏、读进相邻的表;
+            // 这里改认被索引寄存器自己的比较。认不出被索引寄存器、或找不到这样的比较,就走下面的旧读法,不丢站点。
+            int idxReg = FindLoopIndexRegister(preInsns, arrBase, callVa);
+            if (idxReg >= 0)
+            {
+                endVa = FindIndexedLoopEndVa(pe, arrBase, callVa, idxReg, pos, endOff);
+            }
+        }
+        while (endVa == 0 && pos < endOff)
         {
             uint curVa = pe.TextStartVa + (uint)(pos - textStart);
             if (!TryDecodeX86(bytes, pos, textEnd, curVa, out X86Insn ins))
@@ -1653,6 +1677,59 @@ internal static class SkillCensus
                 outSkills.Add((int)v);
             }
         }
+    }
+
+    /// <summary>
+    /// 下标步进循环表的被索引寄存器:调用点之前 <see cref="IndexLoadLookbackBytes"/> 字节内,离调用点最近的一条
+    /// `mov reg,[idx+表基址]`(8B /r、mod=2、无 SIB、位移 = 表基址)里的 idx(ModRM 的 rm)。没有这样的装载返回 -1。
+    /// </summary>
+    private static int FindLoopIndexRegister(List<X86Insn> preInsns, uint arrBase, uint callVa)
+    {
+        int idxReg = -1;
+        foreach (X86Insn ins in preInsns)
+        {
+            if (callVa - ins.Va > IndexLoadLookbackBytes)
+            {
+                continue;
+            }
+            if (ins.Opcode == 0x8B && ins.HasModRm && ins.Mod == 2 && !ins.HasSib && ins.HasDisp && unchecked((uint)ins.Disp) == arrBase)
+            {
+                idxReg = ins.Rm; // 往后覆盖:取离调用点最近的一条
+            }
+        }
+        return idxReg;
+    }
+
+    /// <summary>`cmp r32, imm`:83 /7 ib(imm8 符号扩展)或 81 /7 id,mod=3 且 rm = <paramref name="reg"/>。80 / 82 是 8 位形式,不算。</summary>
+    private static bool IsCmpRegImm(in X86Insn ins, int reg) =>
+        ins.Kind == X86OpKind.Cmp && ins.HasModRm && ins.HasImm && (ins.Opcode == 0x83 || ins.Opcode == 0x81) && ins.Mod == 3 && ins.Rm == reg;
+
+    /// <summary>
+    /// 下标步进循环表的表尾 VA:从 <paramref name="startPos"/> 起顺着 .text 解码,取调用点之后第一条 `cmp idx, imm`(见 <see cref="IsCmpRegImm"/>),
+    /// 返回 表基址 + imm(imm 是字节偏移,每项 4 字节,项数 = imm ÷ 4,封顶与验证由调用方统一做)。
+    /// imm &lt; 4 装不下哪怕 1 项,不算循环尾(含 0 与负数),继续往后找。找不到返回 0。
+    /// </summary>
+    private static uint FindIndexedLoopEndVa(PeImage pe, uint arrBase, uint callVa, int idxReg, int startPos, int endOff)
+    {
+        byte[] bytes = pe.RawBytes;
+        int textStart = (int)pe.TextRawOffset;
+        int textEnd = textStart + pe.TextRawSize;
+        int pos = startPos;
+        while (pos < endOff)
+        {
+            uint curVa = pe.TextStartVa + (uint)(pos - textStart);
+            if (!TryDecodeX86(bytes, pos, textEnd, curVa, out X86Insn ins))
+            {
+                pos++;
+                continue;
+            }
+            if (curVa > callVa && IsCmpRegImm(ins, idxReg) && ins.Imm >= 4)
+            {
+                return arrBase + (uint)ins.Imm;
+            }
+            pos += ins.Length;
+        }
+        return 0;
     }
 
     private static List<int> TraceSetStates(PeImage pe, uint originVa, uint entryPc, uint skipLimit, uint keyHelperVa,
@@ -1852,7 +1929,7 @@ internal static class SkillCensus
 
     private static int FindAlignedPreStart(byte[] bytes, int textStart, int textEnd, int callOff, uint callVa, uint textStartVa)
     {
-        for (int back = 180; back >= 8; back--)
+        for (int back = AlignedPreStartMaxBack; back >= 8; back--)
         {
             int cand = callOff - back;
             if (cand < textStart)
