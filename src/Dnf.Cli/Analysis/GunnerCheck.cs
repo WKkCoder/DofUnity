@@ -26,8 +26,10 @@ namespace Dnf.Cli.Analysis;
 /// <item><c>look</c>(G-1b):联网枪手进副本穿服务端下发的武器与时装。从物品目录里统计每个部位这个职业能穿的件数:城镇那一关(<see cref="OnlineLook"/>)过不去的(没有外观、缺图)、
 /// 城镇过了但副本里某个动作画不全而整件跳过的(按动作种类分,<see cref="DungeonLookRule"/>)、副本里每个动作都画得全的;再从"画得全"的里面按部位各挑几件(首、中、尾)组成几套,
 /// 经联网主角进度(角色列表紧凑记录的外观起点)造职业会话,自动机打 <c>--seconds</c> 秒:没有异常、攻击动画不卡、受击与死亡语音条数对得上,
-/// 并且战斗结果与空手基线逐项相同(命中、击杀、挨打、挡下、主角倒没倒、清空与否与时刻、普攻最高段;G-1b × G-1c 整合:每套都只靠紧凑记录起步,枪不在装备栏里、时装不进面板,
-/// 面板的装备加成只有占位,与空手一样;不一样就是外观链与占位叠加出了毛病——整合之前枪画在手上、占位让位、面板落到 0,每击 1 点)。</item>
+/// 并且战斗结果与基线逐项相同(命中、击杀、挨打、挡下、主角倒没倒、清空与否与时刻、普攻最高段;G-1b × G-1c 整合:每套都只靠紧凑记录起步,枪不在装备栏里、时装不进面板,
+/// 面板的装备加成只有占位;不一样就是外观链与占位叠加出了毛病——整合之前枪画在手上、占位让位、面板落到 0,每击 1 点)。基线按套里有没有武器取:没有武器的与空手基线比;
+/// 有武器的(M3a 起穿着枪的联网枪手地面普攻走开枪链,战斗本就与空手不同,链本身由 <c>ground</c> 核对)与"只穿这把武器、不穿时装"的基线比,时装不改战斗;
+/// 另外穿枪的整局里至少开过一枪,空手基线一枪没开。</item>
 /// </list>
 /// 只输出个数、毫秒数与通过与否;不输出路径、标签名、编号与数值内容(件数与毫秒数来自本机的数据,只在终端看,不要抄进入库的文件)。
 /// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击、枪手技能与真实成长。
@@ -1358,6 +1360,7 @@ internal static class GunnerCheck
         LookFightResult baseline = LookFight(assets, data, mapPath, job, Array.Empty<ItemInfo>(), seconds, opts);
         Console.WriteLine("  空手基线:" + LookFightLine(baseline));
         tally.Check(baseline.Failure == null && baseline.Active, name + " 空手基线没有跑起来:" + baseline.Failure);
+        tally.Check(baseline.ShotsFired == 0, name + " 空手基线开出了子弹(没穿枪该走近战)");
         for (int set = 0; set < LookSetCount; set++)
         {
             List<ItemInfo> picked = PickLookSet(buckets, set);
@@ -1365,6 +1368,19 @@ internal static class GunnerCheck
             bool hasWeapon = picked.Any(i => i.Part == EquipmentParts.Weapon);
             LookFightResult r = LookFight(assets, data, mapPath, job, picked, seconds, opts);
             Console.WriteLine("  第 " + (set + 1) + " 套(武器 " + (hasWeapon ? 1 : 0) + " 把,时装 " + avatars + " 件):" + LookFightLine(r));
+            // M3a 起穿着枪的联网枪手地面普攻走开枪链,战斗本就与空手不同(链本身由 ground 核对);时装仍不进战斗,
+            // 所以带武器的套比"只穿这把武器"的基线、没有武器的套比空手基线
+            LookFightResult reference = baseline;
+            string referenceName = "空手基线";
+            ItemInfo? worn = picked.FirstOrDefault(i => i.Part == EquipmentParts.Weapon);
+            if (worn != null)
+            {
+                reference = LookFight(assets, data, mapPath, job, new[] { worn }, seconds, opts);
+                referenceName = "只穿这把武器的基线";
+                Console.WriteLine("      只穿这把武器:" + LookFightLine(reference));
+                tally.Check(reference.Failure == null && reference.Active, name + " 第 " + (set + 1) + " 套的“只穿这把武器”基线没有跑起来:" + reference.Failure);
+                tally.Check(r.ShotsFired >= 1, name + " 第 " + (set + 1) + " 套穿着枪,一场战斗里却一枪也没开(地面开枪链没起作用)");
+            }
             tally.Check(r.Failure == null, name + " 第 " + (set + 1) + " 套打斗中出错:" + r.Failure);
             tally.Check(r.Active, name + " 第 " + (set + 1) + " 套没有穿上服务端外观(外观链没起作用)");
             tally.Check(r.Report.HasValue && r.Report.Value.Weapon == (hasWeapon ? OnlineWeaponLook.Shown : OnlineWeaponLook.None)
@@ -1372,7 +1388,7 @@ internal static class GunnerCheck
                 name + " 第 " + (set + 1) + " 套的对账不对:" + (r.Report.HasValue ? r.Report.Value.ToString() : "无"));
             tally.Check(r.LongestHoldMs <= StallLimitMs, name + " 第 " + (set + 1) + " 套攻击动画在同一帧上停了 " + Ms(r.LongestHoldMs) + " 毫秒");
             tally.Check(r.Hits >= 1, name + " 第 " + (set + 1) + " 套一次命中也没有");
-            tally.Check(SameFight(r, baseline), name + " 第 " + (set + 1) + " 套的战斗结果与空手基线不同(带装备 / 空手:" + FightDiff(r, baseline) + ";外观链与占位叠加,面板该与空手一样)");
+            tally.Check(SameFight(r, reference), name + " 第 " + (set + 1) + " 套的战斗结果与" + referenceName + "不同(全套 / 基线:" + FightDiff(r, reference) + ";时装不进战斗,该与基线一样)");
             tally.Check(r.Leaks == 0, name + " 第 " + (set + 1) + " 套的声音提示里出现了鬼剑士专属语音");
             int voices = r.HurtCues + r.DieCues;
             tally.Check(r.DieCues <= 1 && voices >= r.ExpectedVoices && voices <= r.ExpectedVoices + 1,
@@ -1538,6 +1554,9 @@ internal static class GunnerCheck
         public bool WeaponStunPositive;
         public bool WeaponDelayRateSet;
         public bool WeaponSoundSet;
+
+        /// <summary>主角这一局开出的子弹数(会话的开枪计数;M3a 起穿着枪的联网枪手地面普攻走开枪链,空手与近战为 0)。</summary>
+        public int ShotsFired;
         public int ExpectedVoices => HeroHits - GuardBlocks;
     }
 
@@ -1582,6 +1601,7 @@ internal static class GunnerCheck
             result.HeroHits = session.HeroHits;
             result.GuardBlocks = session.GuardBlocks;
             result.HeroDead = session.HeroDead;
+            result.ShotsFired = session.HeroShotsFired;
             result.LongestHoldMs = run.LongestHoldMs;
             result.MaxStage = run.MaxStage;
             result.HurtCues = run.Cues.HurtCues;
@@ -1597,7 +1617,7 @@ internal static class GunnerCheck
 
     /// <summary>
     /// 两场战斗的结果逐项相同:命中、击杀、挨打、挡下、主角倒没倒、有没有清空、清空的时刻(毫秒,模拟是固定步长,不该有差)、普攻最高段。
-    /// 套装的每件都不进攻击面板(枪只靠紧凑记录起步、不在装备栏里,时装按 0),面板与空手基线一样,战斗也该一样。
+    /// 时装不进攻击面板(按 0)也不改动作,所以同一把武器上加不加时装,战斗该一样;没穿枪时与空手基线一样。穿着枪时(M3a 起)地面普攻走开枪链,与空手本就不同,所以比的是"只穿这把武器"。
     /// </summary>
     private static bool SameFight(LookFightResult a, LookFightResult b)
     {
