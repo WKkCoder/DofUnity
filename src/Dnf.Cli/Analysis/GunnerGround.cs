@@ -229,7 +229,7 @@ internal static class GunnerGround
             if (st != GroundShotStep.None)
             {
                 report.Started = true;
-                if (Math.Abs(hero.X - startX) > Tolerance || Math.Abs(hero.Y - startY) > Tolerance || hero.FacingLeft != startLeft)
+                if (HeroMoved(hero.X, hero.Y, hero.FacingLeft, startX, startY, startLeft))
                 {
                     report.MovedOrTurned = true;
                 }
@@ -309,10 +309,7 @@ internal static class GunnerGround
                 }
                 if (previous.TryGetValue(bullet, out var p))
                 {
-                    double stepX = (bullet.FacingLeft ? -1.0 : 1.0) * template.HorizontalSpeed * StepMs / 1000.0;
-                    double stepZ = template.VerticalSpeed * StepMs / 1000.0;
-                    if (report.Consistent && (Math.Abs(bullet.X - p.X - stepX) > Tolerance || Math.Abs(bullet.Z - p.Z - stepZ) > Tolerance
-                        || Math.Abs(bullet.Y - p.Y) > Tolerance || Math.Abs(bullet.AgeMs - p.Age - StepMs) > Tolerance))
+                    if (report.Consistent && FlightStepDiffers(template, bullet.FacingLeft, (bullet.X, bullet.Y, bullet.Z, bullet.AgeMs), p))
                     {
                         report.Consistent = false;
                         report.FirstMismatchStep = (int)Math.Round(bullet.AgeMs / StepMs);
@@ -340,8 +337,8 @@ internal static class GunnerGround
         }
         session.SkillsHeld = SkillKeys.None;
         report.Shots = session.HeroShotsFired - firedBefore;
-        report.Vanished = mine.All(b => b.Finished) && !session.HeroShots.Any(b => mine.Contains(b));
-        report.TimedOut = hold ? !nextRound : report.EndStep < 0 || !report.Vanished;
+        report.Vanished = AllGone(mine, session.HeroShots);
+        report.TimedOut = ProbeTimedOut(hold, nextRound, report.EndStep, report.Vanished);
         if (mine.Count > 0)
         {
             HeroProjectile first = mine[0];
@@ -406,8 +403,8 @@ internal static class GunnerGround
                 report.Hit = true;
                 report.Hurt = session.Hits > hitsPrev;
                 report.Damage = session.TotalDamage - damagePrev;
-                report.Popup = session.Popups.Any(p => p.AgeMs <= StepMs * 2 && p.Value > 0);
-                report.Gone = !session.HeroShots.Any(b => b.Hit);
+                report.Popup = FreshPopup(session.Popups);
+                report.Gone = NoHitBulletLeft(session.HeroShots);
             }
             if (!holding && !hero.GroundShotActive && all.All(b => b.Finished))
             {
@@ -421,9 +418,59 @@ internal static class GunnerGround
         session.DrainGunShotLog(report.Log);
         if (report.Hit)
         {
-            report.Once = report.Log.Count(line => line.EndsWith(" hit=1 air=0", StringComparison.Ordinal)) == report.ShotHits;
+            report.Once = HitsLoggedOnce(report.Log, report.ShotHits);
         }
         return report;
+    }
+
+    // ------------------------------------------------------------------ 探测里的小判据(单拎出来,好逐项核对)
+
+    /// <summary>链里主角挪过位置或转过身(方向键在链里无效,不该有):与起手那一步的位置、朝向比。</summary>
+    internal static bool HeroMoved(double x, double y, bool facingLeft, double startX, double startY, bool startLeft)
+    {
+        return Math.Abs(x - startX) > Tolerance || Math.Abs(y - startY) > Tolerance || facingLeft != startLeft;
+    }
+
+    /// <summary>
+    /// 一颗子弹这一步相对上一步的飞行与配方对不上:x 按朝向镜像地走水平速度 × 步长,z 走竖直速度 × 步长,y 不动,年龄正好多一步;
+    /// 四项里有一项超出容差就算对不上。
+    /// </summary>
+    internal static bool FlightStepDiffers(HeroProjectileTemplate template, bool facingLeft, (double X, double Y, double Z, double Age) now, (double X, double Y, double Z, double Age) before)
+    {
+        double stepX = (facingLeft ? -1.0 : 1.0) * template.HorizontalSpeed * StepMs / 1000.0;
+        double stepZ = template.VerticalSpeed * StepMs / 1000.0;
+        return Math.Abs(now.X - before.X - stepX) > Tolerance || Math.Abs(now.Z - before.Z - stepZ) > Tolerance
+            || Math.Abs(now.Y - before.Y) > Tolerance || Math.Abs(now.Age - before.Age - StepMs) > Tolerance;
+    }
+
+    /// <summary>开出来的子弹全消失了:每一颗都打上了消失标记,并且已经不在场上(两头都要看,一头坏了另一头兜不住)。</summary>
+    internal static bool AllGone(IReadOnlyList<HeroProjectile> mine, IReadOnlyList<HeroProjectile> onField)
+    {
+        return mine.All(b => b.Finished) && !onField.Any(b => mine.Contains(b));
+    }
+
+    /// <summary>探测在步数上限之前没等到该等的结束:按住——没等到下一轮的挥击 1;点一下——链没结束,或者子弹没飞完。</summary>
+    internal static bool ProbeTimedOut(bool hold, bool nextRound, int endStep, bool vanished)
+    {
+        return hold ? !nextRound : endStep < 0 || !vanished;
+    }
+
+    /// <summary>场上有刚放出来的伤害数字(年龄不超过两步、数值为正)。</summary>
+    internal static bool FreshPopup(IEnumerable<HitPopup> popups)
+    {
+        return popups.Any(p => p.AgeMs <= StepMs * 2 && p.Value > 0);
+    }
+
+    /// <summary>场上已经没有"打中了东西却还留着"的子弹。</summary>
+    internal static bool NoHitBulletLeft(IEnumerable<HeroProjectile> onField)
+    {
+        return !onField.Any(b => b.Hit);
+    }
+
+    /// <summary>每颗打中过东西的子弹只记了一次命中:日志里"打中"的行数(地面链,<c>air=0</c>)正好等于会话数到的命中数。</summary>
+    internal static bool HitsLoggedOnce(IEnumerable<string> log, int shotHits)
+    {
+        return log.Count(line => line.EndsWith(" hit=1 air=0", StringComparison.Ordinal)) == shotHits;
     }
 
     // ------------------------------------------------------------------ 把观察与节奏方案对一遍
