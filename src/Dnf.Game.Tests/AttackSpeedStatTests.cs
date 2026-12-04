@@ -33,6 +33,8 @@ public class AttackSpeedStatTests
     [InlineData(1000, 1, 1001)]        // float32:1.0010000467 × 1000 = 1001.00006(double 会得 1000)
     [InlineData(997, 3, 999)]          // 997 × 1.003 = 999.991:截断得 999
     [InlineData(999, 7, 1005)]         // 999 × 1.007 = 1005.993:截断得 1005
+    [InlineData(1000, 116, 1116)]      // 装备合计也按 float32 折:116 × 0.001f = 0.11600000(float32),1.0f + 它 = 1.1160000563 → 1116.0(把 116 × 0.001 先按 double 算再折 float32 会得 1.1159999371 → 1115)
+    [InlineData(1000, 195, 1195)]      // 同理:1.0f + 195 × 0.001f = 1.1950000525 → 1195.0(按 double 折会得 1.1949999332 → 1194)
     public void ValueIsTheFloat32ProductTruncatedTowardZero(int baseValue, int equipmentPermille, int expected)
     {
         Assert.Equal(expected, AttackSpeedStat.Compute(baseValue, equipmentPermille, null));
@@ -128,6 +130,7 @@ public class AttackSpeedStatTests
     [InlineData(0.0, 0)]
     [InlineData(-5.0, 0)]
     [InlineData(0.5, 0)]               // 5 ÷ 10 = 0:读不出
+    [InlineData(204.99999, 204)]       // 每一步都是 float32:(float)204.99999 = 204.99998,× 10.0f = 2049.9998(float32)→ 2049 → 204(先按 double 乘 10 再折 float32 会得 2050 → 205)
     public void BaseFromChrScalesByTenTruncatesAndDividesByTen(double chrValue, int expected)
     {
         Assert.Equal(expected, AttackSpeedStat.BaseFromChr(chrValue));
