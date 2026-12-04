@@ -64,7 +64,7 @@ public class GroundShotSequenceTests : IDisposable
         public readonly List<Snap> Log = new List<Snap>();
         private int _step = -1;
 
-        public Rig(GunnerLookWorld w, GroundShotPlan plan, bool facingLeft = false, bool attachPlan = true, string attackChr = null)
+        public Rig(GunnerLookWorld w, GroundShotPlan plan, bool facingLeft = false, bool attachPlan = true, string attackChr = null, bool attachHeld = true)
         {
             Plan = plan;
             Hero = w.Fx.CreateHero(500, 100, facingLeft, HoldFramePolicy.Placeholder);   // 与真会话里枪手的一致:近战普攻的定住帧按占位放行
@@ -79,7 +79,10 @@ public class GroundShotSequenceTests : IDisposable
                     PlanAsked++;
                     return Plan;
                 };
-                Hero.GroundShotAttackHeld = () => Held;
+                if (attachHeld)
+                {
+                    Hero.GroundShotAttackHeld = () => Held;                               // 不挂这一个:宿主读不到攻击键的电平,只有每步的"按下的边沿"
+                }
             }
         }
 
@@ -729,6 +732,62 @@ public class GroundShotSequenceTests : IDisposable
         Snap s = rig.Step(0, 0, false, false);
 
         Assert.Equal((GroundShotStep.Swing1, 1, true, 0), (s.Gs, s.Count, s.Active, s.Buffer));
+        Assert.Equal(1, rig.PlanAsked);
+    }
+
+    // ------------------------------------------------------------------ 只挂方案委托、没挂"按住"委托(M3b-1 D):电平读不到,只认每步的按下边沿
+
+    [Fact]
+    public void WithOnlyThePlanSourceASingleTapFiresOneShotAndAKeyThatLooksHeldNeitherContinuesNorStartsANewRound()
+    {
+        // 宿主没挂"按住"委托:旁路的 Held 一直是真也读不到。第 0 步的边沿起手,第 23 步放行,第 29 步到 tB 没有缓冲也读不到按着 → 不续,
+        // 等到连发尾巴(350 毫秒)第 54 步回站立;之后键"还按着"也不起新一轮(与挂了委托、键松着的"只点一下"同一张时间表)
+        var rig = new Rig(_w, Plan(), attachHeld: false);
+
+        rig.Run(200, Hold());
+
+        Assert.Equal(new[] { 23 }, ReleaseSteps(rig));
+        Assert.Equal((GroundShotStep.Burst, 2), (rig.Log[29].Gs, rig.Log[29].Count));
+        Assert.Equal((GroundShotStep.Burst, 2, 1L), (rig.Log[53].Gs, rig.Log[53].Count, rig.Log[53].Releases));
+        Assert.Equal((GroundShotStep.None, false, HeroMotion.Rest), (rig.Log[54].Gs, rig.Log[54].Active, rig.Log[54].Motion));
+        Assert.All(rig.Log.Skip(54), s => Assert.Equal((GroundShotStep.None, false, HeroMotion.Rest, 1L), (s.Gs, s.Active, s.Motion, s.Releases)));
+        Assert.All(rig.Log, s => Assert.Equal(0, s.Buffer));
+        Assert.Equal(1, rig.PlanAsked);
+    }
+
+    [Fact]
+    public void WithOnlyThePlanSourceAKeyThatLooksHeldWithoutAFreshPressStartsNothingAndNeverAsksForAPlan()
+    {
+        var rig = new Rig(_w, Plan(), attachHeld: false);
+        rig.Held = true;
+
+        for (int i = 0; i < 40; i++)
+        {
+            rig.Step(0, 0, false, false);
+        }
+
+        Assert.All(rig.Log, s => Assert.Equal((GroundShotStep.None, false, HeroMotion.Rest, 0L), (s.Gs, s.Active, s.Motion, s.Releases)));
+        Assert.Equal(0, rig.PlanAsked);
+    }
+
+    [Fact]
+    public void WithOnlyThePlanSourceFreshPressesStillContinueTheBurstThroughTheBufferAndNothingElseDoes()
+    {
+        // 第 0 步起手;第 25 步(第一发放行之后、tB 之前)按一下 → 缓冲里有按下,第 29 步 tB 续发:第二发第 29 步进入、第 33 步放行;
+        // 第 35 步再按一下 → 第 39 步续发:第三发第 39 步进入、第 43 步放行;第 49 步 tB 缓冲是空的,读不到按着:不续,
+        // 第三发的尾巴 350 毫秒后(第 74 步)回站立,键"还按着"也不起新一轮
+        var rig = new Rig(_w, Plan(), attachHeld: false);
+
+        rig.Run(160, new Keys { Press = i => i == 0 || i == 25 || i == 35, Held = _ => true });
+
+        Assert.Equal(new[] { 23, 33, 43 }, ReleaseSteps(rig));
+        Assert.Equal(1, rig.Log[25].Buffer);                                                 // 第 25 步的按下进了缓冲
+        Assert.Equal((GroundShotStep.Burst, 2), (rig.Log[28].Gs, rig.Log[28].Count));        // tB(第 29 步)之前还在第一发
+        Assert.Equal((GroundShotStep.Burst, 3, 0), (rig.Log[29].Gs, rig.Log[29].Count, rig.Log[29].Buffer));
+        Assert.Equal((GroundShotStep.Burst, 4, 0), (rig.Log[39].Gs, rig.Log[39].Count, rig.Log[39].Buffer));
+        Assert.Equal((GroundShotStep.Burst, 4), (rig.Log[73].Gs, rig.Log[73].Count));
+        Assert.Equal((GroundShotStep.None, false, HeroMotion.Rest), (rig.Log[74].Gs, rig.Log[74].Active, rig.Log[74].Motion));
+        Assert.All(rig.Log.Skip(74), s => Assert.Equal((GroundShotStep.None, false, HeroMotion.Rest, 3L), (s.Gs, s.Active, s.Motion, s.Releases)));
         Assert.Equal(1, rig.PlanAsked);
     }
 

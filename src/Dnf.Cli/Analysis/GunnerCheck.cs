@@ -35,6 +35,8 @@ namespace Dnf.Cli.Analysis;
 /// 只输出个数、毫秒数与通过与否;不输出路径、标签名、编号与数值内容(件数与毫秒数来自本机的数据,只在终端看,不要抄进入库的文件)。
 /// 放行的毫秒数是<b>占位</b>:没有原版录像或原生核对过,这里只验证"数据对得上、没有卡住、声音没串",不验证"手感对";也不含子弹、射击与枪手技能;成长来源只在 <c>profile</c> 的那一节里核对(<c>combat</c> 的主角是本地主角,<c>look</c> 与 <c>shoot</c> 走联网进度)。
 /// 任何一项不满足以退出码 1 结束。
+/// 另有三个子命令各在自己的文件里:<c>shoot</c>(<see cref="GunnerShoot"/>,G-2 空中攻击最小子弹)、<c>ground</c>(<see cref="GunnerGround"/>,M3a 地面普攻 5 步链)、
+/// <c>feel</c>(<see cref="GunnerFeel"/>,M3b-1 开枪"手感层":圆形散布、枪口火光、火枪烟尘、枪械固定标签声)。
 /// </summary>
 internal static class GunnerCheck
 {
@@ -95,9 +97,13 @@ internal static class GunnerCheck
         {
             return GunnerGround.Run(loc, opts);     // M3a:联网枪手的地面普攻 5 步链(挥击 1 → 连发 → 挥击 2 → 终结弹 → 换弹)的本机数据核对,在 GunnerGround.cs
         }
+        if (sub == "feel")
+        {
+            return GunnerFeel.Run(loc, opts);       // M3b-1:联网枪手开枪的"手感层"(圆形散布、枪口火光、火枪烟尘、枪械固定标签声)的本机数据核对,在 GunnerFeel.cs
+        }
         if (sub != "profile" && sub != "combat" && sub != "look")
         {
-            throw new UserError("gunner-check 需要一个子命令: profile|combat|look|shoot|ground");
+            throw new UserError("gunner-check 需要一个子命令: profile|combat|look|shoot|ground|feel");
         }
         if (opts.JobFilter >= 0 && !JobCombatProfile.IsGunner(opts.JobFilter))
         {

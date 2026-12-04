@@ -676,6 +676,11 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>读"副本里用到的全部动作"的小角色脚本(只给动作集合的读取测试用,没有登记进 character.lst):各标签的写法见 <see cref="AddLookData"/>。</summary>
     public string SetChrPath { get; private set; }
 
+    /// <summary>变异补测:同一批小角色动画里的两份:一份读得到、有两帧各 100 毫秒(正对照),一份只有一帧、帧时长 0(读得到但没有时长)。</summary>
+    public string TwoFrameAnimationPath { get; private set; }
+
+    public string ZeroLengthAnimationPath { get; private set; }
+
     // ---- 武器(部位 10)。图片按文件名在武器根目录下找:层名 gunb = 种类 gun + 字母 b,文件 gun<B 四位>b.img
 
     /// <summary>两层(gunb、gunc)、都是两帧;[sub type] 1(命中表里是停顿 44、倍率 0.5 的那一项,声音四个都有);脚本写了 [equipment physical attack] 777。</summary>
@@ -899,6 +904,9 @@ internal sealed class GunnerShapedFixture : IDisposable
         scripts.Add((animDir + "g1b_a.ani", BuildAni(bodyImage, false, (3, 100, false, null), (2, 100, false, null), (3, 100, false, null))));
         scripts.Add((animDir + "g1b_c.ani", BuildAni(bodyImage, false, (7, 100, false, null), (0, 100, false, null))));
         scripts.Add((animDir + "g1b_empty.ani", BuildAni(bodyImage, false)));
+        TwoFrameAnimationPath = animDir + "g1b_c.ani";
+        ZeroLengthAnimationPath = animDir + "g1b_zero.ani";
+        scripts.Add((ZeroLengthAnimationPath, BuildAni(bodyImage, false, (3, 0, false, null))));
     }
 
     /// <summary>n 帧的 IMG,每帧 2×2 不透明(帧间只差红色一级,颜色编的)。</summary>
@@ -1022,6 +1030,9 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>M3a(B)追加:门控缺一条的枪,键是武器 [sub type](<see cref="GunShots.GroundGateSubTypes"/>);只有地面链的规格有,否则是 null。</summary>
     public IReadOnlyDictionary<int, LookItem> GroundGateGuns { get; private set; }
 
+    /// <summary>M3b-1 追加:散布与水平角的特殊枪,键是武器 [sub type](<see cref="GunShots.ScatterSpecialSubTypes"/>);只有 <see cref="GunShotSpec.WithShootingFeel"/> 的世界有,否则是 null。</summary>
+    public IReadOnlyDictionary<int, LookItem> ScatterGuns { get; private set; }
+
     /// <summary>变异补测:武器 [sub type] 是 <see cref="GunShots.GroundFallbackSubType"/>:上射与下射 .ptl 都是"后备"那份,被动对象没有 [attack info];只有地面链的规格有,否则是 null。</summary>
     public LookItem ShotGunGroundFallback { get; private set; }
 
@@ -1031,6 +1042,9 @@ internal sealed class GunnerShapedFixture : IDisposable
     public string OneAttackChrPath { get; private set; }
 
     public string SwappedAttackChrPath { get; private set; }
+
+    /// <summary>变异补测:第二段普攻动画只有两帧的小角色脚本(挥击 1 用 attack1,挥击 2 用上面"看护动作集合"夹具里那份两帧的动画);只有地面链的规格有。</summary>
+    public string TwoFrameSecondSwingChrPath { get; private set; }
 
     /// <summary>
     /// 带子弹数据的夹具。构造函数的参数表末尾是 params,没法再追加可选参数,所以经线程内的一次性待用参数把开关交给构造函数(造完立刻清掉,不影响别的线程与别的夹具)。
@@ -1071,6 +1085,14 @@ internal sealed class GunnerShapedFixture : IDisposable
         return TestData.BuildAni(new[] { image }, loop ? new (ushort, byte[])[] { (0, new byte[] { 1 }) } : new (ushort, byte[])[0], specs);
     }
 
+    /// <summary>M3b-1(B):火光与烟尘的合成 .ani:一帧、<paramref name="delayMs"/> 毫秒、不循环、没有框;帧偏移 (-3, -4)。</summary>
+    private static byte[] BuildEffectAni(string image, int delayMs)
+    {
+        var frame = new TestData.AniFrameSpec { ImageIndex = 0, FrameIndex = 0, X = -3, Y = -4 };
+        frame.Props.Add((12, TestData.LE32(delayMs)));
+        return TestData.BuildAni(new[] { image }, new (ushort, byte[])[0], new List<TestData.AniFrameSpec> { frame });
+    }
+
     private void AddShotData(List<(string Name, byte[] Data)> scripts, List<(string Name, byte[] Data)> images, string chrPath, string root, string jobTag)
     {
         GunShotSpec spec = _pendingShots;
@@ -1089,11 +1111,24 @@ internal sealed class GunnerShapedFixture : IDisposable
         scripts.Add((objDir + aniRel, BuildShotAni("Gtest/Shot/Bullet.img", ((ushort)15, new[] { -8, -8, -120, 16, 16, 400 }))));
         images.Add((ShotBulletImage, BuildFramesImg(2, 240, 200, 20)));
 
+        // M3b-1:下一个 Ptl(...) 要带的"范围类型 + 圆锥直径"与水平角(rotation angle 的 x 分量);用一次就清回缺省(不带),别的 .ptl 的字节不变
+        string pendingRange = null;
+        int pendingVariable = 0;
+        int pendingYaw = 0;
+
         // 一个跳射 .ptl:x 轴直线、速度、俯仰角(rotation angle 的 y 分量)、寿命、可选的落地方式,[object] 里写被动对象编号
         void Ptl(string path, int speed, int pitch, int life, string landing, string objectType, params (string Path, int Arg)[] objects)
         {
             Script s = NewScript().Tag("[x axis]").Tag("[move type]").Str("[straight line]").Tag("[move variable 1]").Int(speed, speed)
-                .Tag("[rotation angle]").Int(0, pitch, 0).Tag("[life time]").Int(life);
+                .Tag("[rotation angle]").Int(pendingYaw, pitch, 0);
+            pendingYaw = 0;
+            if (pendingRange != null)
+            {
+                s.Tag("[rotation angle range type]").Str(pendingRange).Tag("[rotation angle variable]").Int(pendingVariable, 0);
+                pendingRange = null;
+                pendingVariable = 0;
+            }
+            s.Tag("[life time]").Int(life);
             if (landing != null)
             {
                 s.Tag("[landing type]").Str(landing);
@@ -1170,6 +1205,11 @@ internal sealed class GunnerShapedFixture : IDisposable
         for (int k = 0; k < 5; k++)
         {
             int id = GunShots.ObjectIdBase + k;
+            if (spec.Feel && GunShots.ScatterJump[k] > 0)
+            {
+                pendingRange = "[circle]";
+                pendingVariable = GunShots.ScatterJump[k];
+            }
             Ptl(GunShots.JumpPtl(k), GunShots.Speed[k], GunShots.PitchDegrees[k], GunShots.PtlLifeMs[k], GunShots.VanishOnGround[k] ? "[vanish]" : null, "[passive object]", ("", id));
             Obj("shot" + k + ".obj", id, aniRel, "attackinfo/shot" + k + ".atk", GunShots.ObjectLimitMs[k]);
             scripts.Add((objDir + "attackinfo/shot" + k + ".atk", NewScript().Tag("[damage bonus]").Int(GunShots.Bonus[k])
@@ -1179,7 +1219,17 @@ internal sealed class GunnerShapedFixture : IDisposable
             if (spec.GroundChain)
             {
                 // M3a:上射与下射的 .ptl(速度、俯仰各不相同,落地方式不写 = 穿透;被动对象与这把枪的跳射是同一个)
+                if (spec.Feel && GunShots.ScatterUp[k] > 0)
+                {
+                    pendingRange = "[circle]";
+                    pendingVariable = GunShots.ScatterUp[k];
+                }
                 Ptl(GunShots.UpPtl(k), GunShots.GroundUpSpeed[k], GunShots.GroundUpPitch[k], GunShots.GroundLifeMs, null, "[passive object]", ("", id));
+                if (spec.Feel && GunShots.ScatterDown[k] > 0)
+                {
+                    pendingRange = "[circle]";
+                    pendingVariable = GunShots.ScatterDown[k];
+                }
                 Ptl(GunShots.DownPtl(k), GunShots.GroundDownSpeed[k], GunShots.GroundDownPitch[k], GunShots.GroundLifeMs, null, "[passive object]", ("", id));
             }
         }
@@ -1284,6 +1334,42 @@ internal sealed class GunnerShapedFixture : IDisposable
             ShotGunQuick = Gun(GunShots.QuickSubType, attackSpeed: GunShots.QuickAttackSpeed);
         }
 
+        // M3b-1追加:散布与水平角的四把特殊枪(只有 WithShootingFeel 的规格才放;行节奏与第 0 把标准枪一样,被动对象用第 0 把的,上射、下射、跳射三份 .ptl 写法相同,速度、俯仰、寿命取第 0 把上射的)
+        if (spec.Feel)
+        {
+            var feel = new Dictionary<int, LookItem>();
+            foreach (int subType in GunShots.ScatterSpecialSubTypes)
+            {
+                foreach (string slot in new[] { "up", "down", "jump" })
+                {
+                    pendingRange = subType == GunShots.YawSubType ? null : subType == GunShots.ScatterRectangleSubType ? "[rectangle]" : "[circle]";
+                    pendingVariable = subType == GunShots.ScatterRectangleSubType ? 9 : subType == GunShots.ScatterTinySubType ? 1 : 0;
+                    pendingYaw = subType == GunShots.YawSubType ? GunShots.YawBaseDegrees : 0;
+                    Ptl(GunShots.ScatterSpecialPtl(subType, slot), GunShots.GroundUpSpeed[0], GunShots.GroundUpPitch[0], GunShots.GroundLifeMs, null, "[passive object]",
+                        ("", GunShots.ObjectIdBase));
+                }
+                Row(subType, GunShots.ScatterSpecialPtl(subType, "jump"), upPtl: GunShots.ScatterSpecialPtl(subType, "up"), downPtl: GunShots.ScatterSpecialPtl(subType, "down"));
+                feel[subType] = Gun(subType);
+            }
+            ScatterGuns = feel;
+        }
+
+        // M3b-1(B)追加:枪口火光(十二个)与火枪烟尘(四个)的合成动画:单帧、不循环、时长编的,图用子弹的图;只有对应开关的规格才放,别的世界的数据一个字节没动
+        if (spec.MuzzleFlash)
+        {
+            foreach (string file in GunShots.FlashFiles)
+            {
+                scripts.Add((GunShots.FlashDirectory + file, BuildEffectAni("Gtest/Shot/Bullet.img", GunShots.FlashMs)));
+            }
+        }
+        if (spec.MuzzleSmoke)
+        {
+            foreach (string file in GunShots.SmokeFiles)
+            {
+                scripts.Add((GunShots.SmokeDirectory + file, BuildEffectAni("Gtest/Shot/Bullet.img", GunShots.SmokeMs)));
+            }
+        }
+
         // M3a(B)追加:门控缺一条的五把枪(只有地面链的规格才放;行与第 0 把标准枪同形,只差那一条:下射或上射 .ptl 读不到、整数块只有九个、上射或下射槽是空串)
         if (spec.GroundChain)
         {
@@ -1307,9 +1393,11 @@ internal sealed class GunnerShapedFixture : IDisposable
             NoAttackChrPath = ChrDir + "g1bnoatk.chr";
             OneAttackChrPath = ChrDir + "g1bone.chr";
             SwappedAttackChrPath = ChrDir + "g1bswap.chr";
+            TwoFrameSecondSwingChrPath = ChrDir + "g1btwoframe.chr";
             scripts.Add((NoAttackChrPath, NewScript().Tag("[rest motion]").Str("animation/g1b_a.ani").Build()));
             scripts.Add((OneAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Build()));
             scripts.Add((SwappedAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack2.ani").Str("animation/attack1.ani").Build()));
+            scripts.Add((TwoFrameSecondSwingChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Str("animation/g1b_c.ani").Build()));
         }
 
         // 可破坏的木桶(与出口那个空壳物件不同,放在 breakableobject 目录下):打 1 下就碎。基础动画一帧带受击框(类型 14)

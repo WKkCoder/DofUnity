@@ -148,4 +148,74 @@ public class AnimatedEffectTests
         Assert.False(loop.Finished);
         Assert.Equal(200, loop.Sprite(assets, projection).Frame.Rgba[0]);
     }
+
+    [Fact]
+    public void TheRateScalesHowFastTheAnimationAdvancesAndTheDefaultRateIsOne()
+    {
+        // M3b-1:枪口火光的速率 = 放行时主角动画的速率;缺省 1.0,别处的特效一字不变。350 毫秒的动画:速率 2.0 走 175 毫秒墙钟就播完,速率 0.5 要 700 毫秒
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        var projection = new TownProjection(0, 200);
+        AnimatedEffect normal = AnimatedEffect.Create(assets, AvatarFixture.HardAttackEffect1, 100, 50, 0, false);
+        AnimatedEffect fast = AnimatedEffect.Create(assets, AvatarFixture.HardAttackEffect1, 100, 50, 0, false);
+        AnimatedEffect slow = AnimatedEffect.Create(assets, AvatarFixture.HardAttackEffect1, 100, 50, 0, false);
+        fast.Rate = 2.0;
+        slow.Rate = 0.5;
+        Assert.Equal((1.0, 2.0, 0.5), (normal.Rate, fast.Rate, slow.Rate));
+
+        foreach (AnimatedEffect e in new[] { normal, fast, slow })
+        {
+            e.Advance(100);
+        }
+        Assert.Equal((100.0, 200.0, 50.0), (normal.AgeMs, fast.AgeMs, slow.AgeMs));
+        Assert.Equal(2, fast.Sprite(assets, projection).AniFrame);          // 年龄 200 毫秒:第 2 帧(皮肤 IMG 第 1 帧);同样的墙钟 100 毫秒原速只到 100(空帧)
+        Assert.Null(normal.Sprite(assets, projection));
+
+        fast.Advance(74);                                                   // 墙钟共 174:年龄 348,差 2 毫秒
+        Assert.False(fast.Finished);
+        fast.Advance(1);                                                    // 175:年龄 350,播完
+        Assert.True(fast.Finished);
+
+        slow.Advance(599);                                                  // 墙钟共 699:年龄 50 + 299.5 = 349.5
+        Assert.False(slow.Finished);
+        slow.Advance(1);                                                    // 700:年龄 350,播完
+        Assert.True(slow.Finished);
+        Assert.False(normal.Finished);                                      // 原速的还差 250 毫秒
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void ARateThatIsNotAPositiveFiniteNumberFallsBackToOneEvenWhenItWasSetBefore(double bad)
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        AnimatedEffect e = AnimatedEffect.Create(assets, AvatarFixture.HardAttackEffect1, 100, 50, 0, false);
+        e.Rate = 3.5;
+        Assert.Equal(3.5, e.Rate);
+
+        e.Rate = bad;
+
+        Assert.Equal(1.0, e.Rate);
+        e.Advance(40);
+        Assert.Equal(40.0, e.AgeMs);
+    }
+
+    [Fact]
+    public void ANegativeAdvanceNeverRewindsAtAnyRateAndAZeroAdvanceAddsNothing()
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        AnimatedEffect e = AnimatedEffect.Create(assets, AvatarFixture.HardAttackEffect1, 100, 50, 0, false);
+        e.Rate = 2.0;
+        e.Advance(30);
+
+        e.Advance(-10);
+        e.Advance(0);
+
+        Assert.Equal(60.0, e.AgeMs);
+    }
 }

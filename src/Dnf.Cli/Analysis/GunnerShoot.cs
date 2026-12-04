@@ -612,15 +612,41 @@ internal static class GunnerShoot
     /// <summary>
     /// 联网主角进度穿上 <paramref name="weapon"/>(角色列表紧凑记录的外观起点,与 gunner-check look 同一个造法)、用职业档案造副本房间会话。
     /// 造不出返回 null;异常交给调用方。
+    /// <para>
+    /// <paramref name="scatter"/> 为假(缺省)时把会话的圆形散布随机源换成 <see cref="NoScatter"/>(恒返回 0):<c>shoot</c> 与 <c>ground</c> 的弹道与命中探测因此不依赖随机散布,
+    /// 子弹的飞行与 .ptl 配方逐步一致,和 M3b-1 之前相同,判据一条没放宽;为真时保持会话自己的随机源(<c>feel</c> 子命令自己再注入固定种子的、会计数的源,专门核对散布)。
+    /// </para>
     /// </summary>
     internal static RoomCombatSession? MakeSession(DnfAssets assets, GameData data, string mapPath, int job, ItemInfo weapon, int seed, Options opts,
-        Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan)
+        Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan, bool scatter = false)
     {
         var entries = new List<OnlineItemSlotEntry> { new OnlineItemSlotEntry((ushort)weapon.Part, (uint)weapon.Code) };
         var hero = new OnlineHeroProfile(0, 9201, 9202, job, 0, 0, 0, Math.Max(1, opts.HeroLevel), "shoot", "shoot", entries.Count, null, default, null, true, entries);
         HeroProgress? progress = HeroProgress.CreateOnline(data, null, hero);
-        return progress == null ? null : DemoCombat.CreateJobSession(assets, mapPath, job, seed, !opts.NoDamage, progress, plan);
+        RoomCombatSession? session = progress == null ? null : DemoCombat.CreateJobSession(assets, mapPath, job, seed, !opts.NoDamage, progress, plan);
+        if (session != null)
+        {
+            ApplyScatterPolicy(session, scatter);
+        }
+        return session;
     }
+
+    /// <summary>
+    /// 核对用会话的散布政策:<paramref name="scatter"/> 为假把会话的圆形散布随机源换成 <see cref="NoScatter"/>(见 <see cref="MakeSession"/>),为真不动。
+    /// </summary>
+    internal static void ApplyScatterPolicy(RoomCombatSession session, bool scatter)
+    {
+        if (!scatter)
+        {
+            session.ScatterRandom = NoScatter;
+        }
+    }
+
+    /// <summary>
+    /// 恒为 0 的散布随机源:方位角 0、偏角 0(<see cref="GunnerScatter.Sample"/> 在随机数恒为 0 时偏移为 0),不抽任何有意义的随机数。
+    /// <c>shoot</c> 与 <c>ground</c> 用它让命中探测只由子弹与怪物的位置决定。
+    /// </summary>
+    internal static int NoScatter(int bound) => 0;
 
     internal static IReadOnlyList<RoomMonsterSpawn> NoMonsters(RoomMap map) => Array.Empty<RoomMonsterSpawn>();
 

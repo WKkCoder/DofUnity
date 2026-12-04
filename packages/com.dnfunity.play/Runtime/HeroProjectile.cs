@@ -20,14 +20,21 @@ namespace Dnf.Play
 
         /// <param name="flight">动画、攻击信息与飞行定义(速度取它的 x 轴直线运动;没有飞行定义时子弹原地不动)。</param>
         /// <param name="pitchDegrees">俯仰角(度):正向上、负向下(占位:轴与正负号没有核对,按 z 向上为正理解)。</param>
-        public HeroProjectileTemplate(ProjectileTemplate flight, int pitchDegrees)
+        /// <param name="yawDegrees">水平角(度,.ptl 的 [rotation angle] 的 x 分量 a0,M3b-1):在"向前"与"深度"组成的平面里转这么多;缺省 0(本机数据的普攻 .ptl 全是 0)。</param>
+        /// <param name="scatterDiameterDegrees">
+        /// 圆形散布的直径(度,.ptl 的 [rotation angle variable] 的第一个数;只有 [rotation angle range type] 是 [circle] 才算,M3b-1):缺省 0 = 没有散布(不抽随机数)。
+        /// </param>
+        public HeroProjectileTemplate(ProjectileTemplate flight, int pitchDegrees, int yawDegrees = 0, int scatterDiameterDegrees = 0)
         {
             _flight = flight ?? throw new ArgumentNullException(nameof(flight));
             PitchDegrees = pitchDegrees;
+            YawDegrees = yawDegrees;
+            ScatterDiameterDegrees = scatterDiameterDegrees > 0 ? scatterDiameterDegrees : 0;
             Speed = flight.Particle != null ? flight.Particle.X.StraightSpeed : 0.0;
-            double radians = pitchDegrees * Math.PI / 180.0;
-            HorizontalSpeed = Speed * Math.Cos(radians);
-            VerticalSpeed = Speed * Math.Sin(radians);
+            HeroProjectile.LaunchVelocity(Speed, pitchDegrees, yawDegrees, out double horizontal, out double depth, out double vertical);
+            HorizontalSpeed = horizontal;
+            DepthSpeed = depth;
+            VerticalSpeed = vertical;
             VanishOnGround = flight.Particle != null && flight.Particle.Landing == ParticleLanding.Vanish;
         }
 
@@ -37,11 +44,25 @@ namespace Dnf.Play
         /// <summary>.ptl 的 [rotation angle] 的 y 分量(度);子弹的飞行方向在"向前"与"向上"组成的平面里抬这么多角度,负数是向下。</summary>
         public int PitchDegrees { get; }
 
+        /// <summary>.ptl 的 [rotation angle] 的 x 分量 a0(度,M3b-1);子弹的飞行方向在 X–Y 平面(向前与深度)里转这么多;缺省 0(本机数据的普攻 .ptl 全是 0)。</summary>
+        public int YawDegrees { get; }
+
+        /// <summary>
+        /// 圆形散布的直径(度,[rotation angle variable] 的第一个数);只有 [rotation angle range type] 是 [circle] 且这个数是正数才非零,其余一律 0 = 没有散布、不抽随机数。
+        /// </summary>
+        public int ScatterDiameterDegrees { get; }
+
+        /// <summary>这份配方的子弹要抽圆形散布(<see cref="ScatterDiameterDegrees"/> 是正数)。</summary>
+        public bool Scatters => ScatterDiameterDegrees > 0;
+
         /// <summary>沿飞行方向的速度(像素/秒,取 .ptl 的 x 轴直线运动;单位与怪物投射物一样是推断)。原地爆发的枪(三个轴都不动,见 <see cref="Load"/>)是 0。</summary>
         public double Speed { get; }
 
-        /// <summary>水平分量:<see cref="Speed"/> × cos(俯仰角);朝左时 x 方向取负。</summary>
+        /// <summary>水平分量:<see cref="Speed"/> × cos(俯仰角) × cos(水平角);朝左时 x 方向取负。水平角为 0 时就是 <see cref="Speed"/> × cos(俯仰角)。</summary>
         public double HorizontalSpeed { get; }
+
+        /// <summary>深度分量(y 方向,M3b-1):<see cref="HeroProjectile.LaunchVelocity"/> 的 vy;水平角为 0 时是 0。朝向不镜像它。</summary>
+        public double DepthSpeed { get; }
 
         /// <summary>竖直分量:<see cref="Speed"/> × sin(俯仰角);正向上,负向下。</summary>
         public double VerticalSpeed { get; }
@@ -103,7 +124,10 @@ namespace Dnf.Play
                 return null;
             }
             HeroStrikeInfo strike = data.GetAttackInfo(obj.AttackInfoPath)?.Data != null ? HeroStrikeInfo.Read(data, obj.AttackInfoPath) : fallbackStrike;
-            return new HeroProjectileTemplate(new ProjectileTemplate(ani, aniPath, strike, flight, obj.TimeLimitMs, obj.DestroyOnAnimationEnd), full.RotationAngle.Y);
+            // M3b-1:水平角取 [rotation angle] 的 x 分量;散布直径只有 [rotation angle range type] 是 [circle] 才取 [rotation angle variable] 的第一个数(矩形与缺省 = 没有圆形散布)
+            int scatterDiameter = full.RotationAngleRangeType == ParticleRotationRangeType.Circle ? full.RotationAngleVar0 : 0;
+            return new HeroProjectileTemplate(new ProjectileTemplate(ani, aniPath, strike, flight, obj.TimeLimitMs, obj.DestroyOnAnimationEnd), full.RotationAngle.Y,
+                full.RotationAngle.X, scatterDiameter);
         }
     }
 
@@ -114,8 +138,15 @@ namespace Dnf.Play
     /// </summary>
     public sealed class HeroProjectile
     {
+        /// <summary>
+        /// 2.5D 纵深压缩(%):世界 y 方向的速度分量 = 速度 × cos(俯仰) × sin(水平角) × 这个数 ÷ 100。来源 E-439:客户端全局值 29(0x01a39e60),
+        /// <c>ParticleSimulation</c> 的 y 缩放、<see cref="PassiveHoming.DepthScale"/> 同值同义。
+        /// </summary>
+        public const int DepthScalePercent = PassiveHoming.DepthScale;
+
         private readonly HeroProjectileTemplate _template;
         private readonly double _horizontalSpeed;
+        private readonly double _depthSpeed;
         private readonly double _verticalSpeed;
         private AnimatedEffect _effect;
 
@@ -125,7 +156,12 @@ namespace Dnf.Play
         /// 不是有限数的(NaN、无穷)按 0。
         /// </param>
         /// <param name="ground">这颗子弹是地面开枪链(M3a)放的;缺省 false 是空中序列(G-2b)与别处放的。只用来记账与日志(日志行的 <c>air</c> 字段)。</param>
-        public HeroProjectile(HeroProjectileTemplate template, int gun, double x, double y, double z, bool facingLeft, double pitchCorrectionDegrees = 0.0, bool ground = false)
+        /// <param name="yawCorrectionDegrees">
+        /// 水平方向的发射角修正(度,加在模板的水平角上;M3b-2 自动瞄准的口子,M3b-1 恒给 0)。0(缺省)时没有深度方向的速度,与加这个参数之前一字不差;不是有限数的按 0。
+        /// </param>
+        /// <param name="scatter">圆形散布抽出来的偏移(<see cref="GunnerScatter.Sample"/>);缺省(<c>default</c>)没有散布,与加这个参数之前一字不差。</param>
+        public HeroProjectile(HeroProjectileTemplate template, int gun, double x, double y, double z, bool facingLeft, double pitchCorrectionDegrees = 0.0, bool ground = false,
+            double yawCorrectionDegrees = 0.0, ScatterOffset scatter = default)
         {
             _template = template ?? throw new ArgumentNullException(nameof(template));
             Gun = gun;
@@ -138,18 +174,44 @@ namespace Dnf.Play
             {
                 pitchCorrectionDegrees = 0.0;
             }
+            if (double.IsNaN(yawCorrectionDegrees) || double.IsInfinity(yawCorrectionDegrees))
+            {
+                yawCorrectionDegrees = 0.0;
+            }
             PitchCorrectionDegrees = pitchCorrectionDegrees;
-            if (pitchCorrectionDegrees == 0.0)
-            {
-                _horizontalSpeed = template.HorizontalSpeed;
-                _verticalSpeed = template.VerticalSpeed;
-            }
-            else
-            {
-                double radians = (template.PitchDegrees + pitchCorrectionDegrees) * Math.PI / 180.0;
-                _horizontalSpeed = template.Speed * Math.Cos(radians);
-                _verticalSpeed = template.Speed * Math.Sin(radians);
-            }
+            YawCorrectionDegrees = yawCorrectionDegrees;
+            Scatter = scatter;
+            ComposeAngles(template.YawDegrees, template.PitchDegrees, yawCorrectionDegrees, pitchCorrectionDegrees, scatter.Yaw, scatter.Pitch, out double yaw, out double pitch);
+            YawDegrees = yaw;
+            LaunchPitchDegrees = pitch;
+            LaunchVelocity(template.Speed, pitch, yaw, out _horizontalSpeed, out _depthSpeed, out _verticalSpeed);
+        }
+
+        /// <summary>
+        /// 发射角的合成(整个项目只有这一处):<c>最终角 = .ptl 的基准角 + 瞄准修正 + 散布偏移</c>,水平角(a0)与俯仰角(a1)各自三项<b>只相加</b>——
+        /// 不夹取、不累积、不做二次瞄准(N-2 Q8:开火块每发都先重新拷贝 .ptl,再加自动瞄准修正,粒子创建时再加圆锥偏移)。单位都是度。
+        /// 瞄准修正只经 <see cref="IGroundShotAim"/>(空中序列经 <see cref="IAirShotAim"/>)进来;M3b-2 的自动瞄准水平修正也走 <paramref name="aimYaw"/>,不用改这里。
+        /// </summary>
+        public static void ComposeAngles(double baseYaw, double basePitch, double aimYaw, double aimPitch, double scatterYaw, double scatterPitch, out double yaw, out double pitch)
+        {
+            yaw = baseYaw + aimYaw + scatterYaw;
+            pitch = basePitch + aimPitch + scatterPitch;
+        }
+
+        /// <summary>
+        /// (水平角, 俯仰角) → 速度向量的换算(整个项目只有这一处;M3b-2 的自动瞄准水平角也用它),约定取 E-439 的粒子旋转:先绕 y/z 滚转(a2,对沿 +x 的直线运动没有作用),
+        /// 再在 X–Z 平面里转俯仰角 a1(正向上),最后在 X–Y 平面里转水平角 a0。对沿 +x 方向、大小为 <paramref name="speed"/> 的速度:
+        /// <c>vx = speed × cos(a1) × cos(a0)</c>(朝右为正,朝左的子弹由调用方取负——镜像只翻 x)、
+        /// <c>vy = speed × cos(a1) × sin(a0) × 29 ÷ 100</c>(深度方向,乘 <see cref="DepthScalePercent"/> 的纵深压缩;y <b>不</b>随朝向镜像)、
+        /// <c>vz = speed × sin(a1)</c>。水平角为 0 时 <c>vx = speed × cos(a1)</c>、<c>vy = 0</c>,与只有俯仰角时逐位相同。
+        /// </summary>
+        public static void LaunchVelocity(double speed, double pitchDegrees, double yawDegrees, out double vx, out double vy, out double vz)
+        {
+            double pitch = pitchDegrees * Math.PI / 180.0;
+            double yaw = yawDegrees * Math.PI / 180.0;
+            vx = speed * Math.Cos(pitch) * Math.Cos(yaw);
+            vy = speed * Math.Cos(pitch) * Math.Sin(yaw) * DepthScalePercent / 100.0;
+            vz = speed * Math.Sin(pitch);
         }
 
         public HeroProjectileTemplate Template => _template;
@@ -157,10 +219,25 @@ namespace Dnf.Play
         /// <summary>发射角修正(度);0 是按模板的俯仰角飞。</summary>
         public double PitchCorrectionDegrees { get; }
 
-        /// <summary>这一颗实际的水平分量(像素/秒,朝左时 x 方向取负):修正为 0 时就是模板的 <see cref="HeroProjectileTemplate.HorizontalSpeed"/>。</summary>
+        /// <summary>水平方向的发射角修正(度);0 是按模板的水平角飞(没有深度方向的速度)。</summary>
+        public double YawCorrectionDegrees { get; }
+
+        /// <summary>圆形散布抽出来的偏移(没有散布是 <c>default</c>)。</summary>
+        public ScatterOffset Scatter { get; }
+
+        /// <summary>合成之后的水平角(度,<see cref="ComposeAngles"/>)。</summary>
+        public double YawDegrees { get; }
+
+        /// <summary>合成之后的俯仰角(度,<see cref="ComposeAngles"/>)。</summary>
+        public double LaunchPitchDegrees { get; }
+
+        /// <summary>这一颗实际的水平分量(像素/秒,朝左时 x 方向取负):没有任何修正与散布时就是模板的 <see cref="HeroProjectileTemplate.HorizontalSpeed"/>。</summary>
         public double HorizontalSpeed => _horizontalSpeed;
 
-        /// <summary>这一颗实际的竖直分量(像素/秒,正向上):修正为 0 时就是模板的 <see cref="HeroProjectileTemplate.VerticalSpeed"/>。</summary>
+        /// <summary>这一颗实际的深度分量(y 方向,像素/秒;不随朝向镜像):没有水平角、水平修正与水平散布时是 0。</summary>
+        public double DepthSpeed => _depthSpeed;
+
+        /// <summary>这一颗实际的竖直分量(像素/秒,正向上):没有任何修正与散布时就是模板的 <see cref="HeroProjectileTemplate.VerticalSpeed"/>。</summary>
         public double VerticalSpeed => _verticalSpeed;
 
         /// <summary>这把枪的种类(武器的 [sub type])。</summary>
@@ -198,6 +275,7 @@ namespace Dnf.Play
             }
             double seconds = deltaMs / 1000.0;
             X += (FacingLeft ? -1.0 : 1.0) * _horizontalSpeed * seconds;
+            Y += _depthSpeed * seconds;      // M3b-1:深度方向不随朝向镜像(E-439:镜像只翻 x);没有水平角与水平散布时这个速度是 0
             Z += _verticalSpeed * seconds;
             AgeMs += deltaMs;
             _effect?.Advance(deltaMs);
