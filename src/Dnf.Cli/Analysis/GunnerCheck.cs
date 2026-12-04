@@ -88,9 +88,13 @@ internal static class GunnerCheck
         {
             return GunnerShoot.Run(loc, opts);      // G-2:联网枪手的跳跃射击(最小子弹)的本机数据核对,在 GunnerShoot.cs
         }
+        if (sub == "ground")
+        {
+            return GunnerGround.Run(loc, opts);     // M3a:联网枪手的地面普攻 5 步链(挥击 1 → 连发 → 挥击 2 → 终结弹 → 换弹)的本机数据核对,在 GunnerGround.cs
+        }
         if (sub != "profile" && sub != "combat" && sub != "look")
         {
-            throw new UserError("gunner-check 需要一个子命令: profile|combat|look");
+            throw new UserError("gunner-check 需要一个子命令: profile|combat|look|shoot|ground");
         }
         if (opts.JobFilter >= 0 && !JobCombatProfile.IsGunner(opts.JobFilter))
         {

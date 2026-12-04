@@ -73,7 +73,7 @@ internal static class GunnerShoot
     /// <summary>打中怪物的尝试:怪物站在主角前方多少像素。</summary>
     private static readonly int[] Distances = { 70, 110, 160, 230 };
 
-    private sealed class Tally
+    internal sealed class Tally
     {
         public int Checks;
         public int Failures;
@@ -559,7 +559,7 @@ internal static class GunnerShoot
     }
 
     /// <summary>这个职业能穿、城镇与副本都画得出来的武器,按 [sub type](枪的种类)各取物品目录里的第一件。</summary>
-    private static Dictionary<int, ItemInfo> DrawableWeapons(DnfAssets assets, List<ItemInfo> gear, JobCombatProfile profile, AvatarOutfit baseOutfit, out int usable, out int drawable)
+    internal static Dictionary<int, ItemInfo> DrawableWeapons(DnfAssets assets, List<ItemInfo> gear, JobCombatProfile profile, AvatarOutfit baseOutfit, out int usable, out int drawable)
     {
         usable = 0;
         drawable = 0;
@@ -587,7 +587,7 @@ internal static class GunnerShoot
         return result;
     }
 
-    private static RoomMonsterSpawn? FirstMonster(DnfAssets assets, string mapPath)
+    internal static RoomMonsterSpawn? FirstMonster(DnfAssets assets, string mapPath)
     {
         try
         {
@@ -613,7 +613,7 @@ internal static class GunnerShoot
     /// 联网主角进度穿上 <paramref name="weapon"/>(角色列表紧凑记录的外观起点,与 gunner-check look 同一个造法)、用职业档案造副本房间会话。
     /// 造不出返回 null;异常交给调用方。
     /// </summary>
-    private static RoomCombatSession? MakeSession(DnfAssets assets, GameData data, string mapPath, int job, ItemInfo weapon, int seed, Options opts,
+    internal static RoomCombatSession? MakeSession(DnfAssets assets, GameData data, string mapPath, int job, ItemInfo weapon, int seed, Options opts,
         Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan)
     {
         var entries = new List<OnlineItemSlotEntry> { new OnlineItemSlotEntry((ushort)weapon.Part, (uint)weapon.Code) };
@@ -622,9 +622,9 @@ internal static class GunnerShoot
         return progress == null ? null : DemoCombat.CreateJobSession(assets, mapPath, job, seed, !opts.NoDamage, progress, plan);
     }
 
-    private static IReadOnlyList<RoomMonsterSpawn> NoMonsters(RoomMap map) => Array.Empty<RoomMonsterSpawn>();
+    internal static IReadOnlyList<RoomMonsterSpawn> NoMonsters(RoomMap map) => Array.Empty<RoomMonsterSpawn>();
 
-    private static Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> MonsterAhead(RoomMonsterSpawn sample, RoomCombatSession probe, int distance)
+    internal static Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> MonsterAhead(RoomMonsterSpawn sample, RoomCombatSession probe, int distance)
     {
         double x = probe.Hero.X + (probe.Hero.FacingLeft ? -distance : distance);
         var placed = new RoomMonsterSpawn(sample.Code, sample.FlagA, sample.FlagB, (int)Math.Round(x), (int)Math.Round(probe.Hero.Y), 0, sample.Grade, sample.FlagC,
@@ -880,7 +880,7 @@ internal static class GunnerShoot
     }
 
     /// <summary>从副本的房间池里挑一张房间地图:前 <see cref="MaxRoomScan"/> 张普通房间(不是首领、不是假首领)里怪最多的(并列取先出现的)。与 gunner-check 其余子命令同一个挑法。</summary>
-    private static string? PickRoom(DnfAssets assets, string dungeon, out int monsterCount)
+    internal static string? PickRoom(DnfAssets assets, string dungeon, out int monsterCount)
     {
         monsterCount = 0;
         DungeonRoomPool pool = DungeonRoomPool.ReadFor(assets, dungeon);
