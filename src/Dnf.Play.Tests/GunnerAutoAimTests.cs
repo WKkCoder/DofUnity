@@ -538,6 +538,386 @@ public class GunnerAutoAimTests
         Assert.Equal(pitch, result.Pitch);
     }
 
+    // ------------------------------------------------------------------ 出膛查询点
+
+    [Theory]
+    // 查询点 = 主角 + "上射出生点行"(男 (47, 0, 119) / 女 (45, 0, 104));上、下姿势共用同一行(不是各自的出生点行);
+    // 终结弹步再加所查姿势的额外量:男上 (38, −7)、男下 (34, −5)、女上 (46, −6)、女下 (46, −5)(只加 x、z)。朝左时 x 整体取负,y、z 不变。
+    // 列:主角 X, Y, Z | 朝左 | 女 | 下姿势 | 终结弹 || 期望 x, y, z
+    // —— 主角 (950, 300, 0):N-6 算例 H1(男,上 / 下同点)、H9(终结弹上 / 下不同点)、H10(朝左)、H11(女)
+    [InlineData(950, 300, 0, false, false, false, false, 997, 300, 119)]
+    [InlineData(950, 300, 0, false, false, true, false, 997, 300, 119)]
+    [InlineData(950, 300, 0, true, false, false, false, 903, 300, 119)]
+    [InlineData(950, 300, 0, true, false, true, false, 903, 300, 119)]
+    [InlineData(950, 300, 0, false, false, false, true, 1035, 300, 112)]
+    [InlineData(950, 300, 0, false, false, true, true, 1031, 300, 114)]
+    [InlineData(950, 300, 0, true, false, false, true, 865, 300, 112)]
+    [InlineData(950, 300, 0, true, false, true, true, 869, 300, 114)]
+    [InlineData(950, 300, 0, false, true, false, false, 995, 300, 104)]
+    [InlineData(950, 300, 0, false, true, true, false, 995, 300, 104)]
+    [InlineData(950, 300, 0, true, true, false, false, 905, 300, 104)]
+    [InlineData(950, 300, 0, true, true, true, false, 905, 300, 104)]
+    [InlineData(950, 300, 0, false, true, false, true, 1041, 300, 98)]
+    [InlineData(950, 300, 0, false, true, true, true, 1041, 300, 99)]
+    [InlineData(950, 300, 0, true, true, false, true, 859, 300, 98)]
+    [InlineData(950, 300, 0, true, true, true, true, 859, 300, 99)]
+    // —— 主角 (−120, 41, 23):坐标各不相同,防 x / y / z 串用
+    [InlineData(-120, 41, 23, false, false, false, false, -73, 41, 142)]
+    [InlineData(-120, 41, 23, false, false, true, false, -73, 41, 142)]
+    [InlineData(-120, 41, 23, true, false, false, false, -167, 41, 142)]
+    [InlineData(-120, 41, 23, true, false, true, false, -167, 41, 142)]
+    [InlineData(-120, 41, 23, false, false, false, true, -35, 41, 135)]
+    [InlineData(-120, 41, 23, false, false, true, true, -39, 41, 137)]
+    [InlineData(-120, 41, 23, true, false, false, true, -205, 41, 135)]
+    [InlineData(-120, 41, 23, true, false, true, true, -201, 41, 137)]
+    [InlineData(-120, 41, 23, false, true, false, false, -75, 41, 127)]
+    [InlineData(-120, 41, 23, false, true, true, false, -75, 41, 127)]
+    [InlineData(-120, 41, 23, true, true, false, false, -165, 41, 127)]
+    [InlineData(-120, 41, 23, true, true, true, false, -165, 41, 127)]
+    [InlineData(-120, 41, 23, false, true, false, true, -29, 41, 121)]
+    [InlineData(-120, 41, 23, false, true, true, true, -29, 41, 122)]
+    [InlineData(-120, 41, 23, true, true, false, true, -211, 41, 121)]
+    [InlineData(-120, 41, 23, true, true, true, true, -211, 41, 122)]
+    public void QueryPoint_IsTheHeroPlusTheUpRowPlusTheStanceFinisherExtras(
+        int heroX, int heroY, int heroZ, bool facingLeft, bool female, bool downStance, bool finisher, int x, int y, int z)
+    {
+        GunnerAutoAim.QueryPoint(heroX, heroY, heroZ, facingLeft, female, downStance, finisher, out int qx, out int qy, out int qz);
+
+        Assert.Equal((x, y, z), (qx, qy, qz));
+    }
+
+    // ------------------------------------------------------------------ 地面选姿势:辅助
+
+    // 主角中心 (950, 300, 0),朝右,男性;基准俯仰上 +2、下 −21;查询点见上面的表(无终结弹时 (997, 300, 119))
+    private const int HeroX = 950;
+    private const int HeroY = 300;
+    private const int HeroZ = 0;
+
+    private static GunnerAimPick PickGround(
+        IReadOnlyList<GunnerAimTarget> targets,
+        bool facingLeft = false,
+        bool female = false,
+        int dirX = 0,
+        int dirY = 0,
+        bool finisher = false,
+        int? upPitch = UpPitch,
+        int? downPitch = DownPitch)
+    {
+        return GunnerAutoAim.Pick(targets, HeroX, HeroY, HeroZ, facingLeft, female, dirX, dirY, finisher, upPitch, downPitch);
+    }
+
+    private static (GunnerAimPose Pose, int Yaw, int Pitch, int TargetId) Shape(GunnerAimPick pick)
+    {
+        return (pick.Pose, pick.Yaw, pick.Pitch, pick.TargetId);
+    }
+
+    // 矮怪(脚在地面,h = 60,只落在下姿势的锥里)与中高度怪(悬空 Z = 60,h = 110,只落在上姿势的锥里),都在 X = 1300
+    private static GunnerAimTarget ShortMob(int id, int x = 1300) => Mob(id, x, 300, 0, 60);
+
+    private static GunnerAimTarget MidMob(int id, int x = 1300) => Mob(id, x, 300, 60);
+
+    // ------------------------------------------------------------------ 地面选姿势:N-6 的 H 系列算例(单次选择)
+
+    [Fact]
+    public void Pick_NoDirectionKey_OnlyAShortMonster_ChoosesDown()
+    {
+        // 算例 H1:无方向键 → 上下都查;矮怪不在上锥里(高度窗口 [−74, 54] 够不到脚底 −119),在下锥里 → 选下;
+        // 下:高度差 = ⅔·60(40)− 119 = −79,atan(−79/303) = −14.6° → −14,pitch = −14 + 21 = 7 → 夹到 +4
+        Assert.Equal((GunnerAimPose.Down, 0, 4, 11), Shape(PickGround(new[] { ShortMob(11) })));
+    }
+
+    [Fact]
+    public void Pick_NoDirectionKey_OnlyAMidHeightMonster_ChoosesUp()
+    {
+        // 算例 H2:中高度怪在上锥里(高度差 60 + 73 − 119 = 14 → 2.6° → 2,pitch = 2 − 2 = 0),下锥的窗口 [−265, −91] 太低 → 选上
+        Assert.Equal((GunnerAimPose.Up, 0, 0, 12), Shape(PickGround(new[] { MidMob(12) })));
+    }
+
+    [Fact]
+    public void Pick_SameTargetWithEqualAbsPitch_KeepsUp()
+    {
+        // 算例 H3:高个怪(h = 150,脚在地面)两个锥都命中,同一个目标;上 pitch = −4、下 pitch = +4,|4| < |−4| 不成立(严格小于)→ 保持上
+        var tall = Mob(13, 1300, 300, 0, 150);
+
+        Assert.Equal((GunnerAimPose.Up, 0, -4, 13), Shape(PickGround(new[] { tall })));
+    }
+
+    [Fact]
+    public void Pick_SameTargetWithSmallerAbsPitchDown_ChoosesDown()
+    {
+        // 算例 H3b:同上,下基准改成 −5:下的高度差 = 0 + ⅔·150(100)− 119 = −19,atan(−19/303) = −3.6° → −3,pitch = −3 − (−5) = +2;
+        // 上 pitch 仍是 −4,|2| < |−4| → 改选下
+        var tall = Mob(13, 1300, 300, 0, 150);
+
+        Assert.Equal((GunnerAimPose.Down, 0, 2, 13), Shape(PickGround(new[] { tall }, downPitch: -5)));
+    }
+
+    [Fact]
+    public void Pick_SameTargetWithLargerAbsPitchDown_KeepsUp()
+    {
+        // 上、下都命中同一个高个怪(Z = 24,h = 140):上 pitch = −2,下 pitch 夹到 +4;|4| < |−2| 不成立 → 保持上,修正取上的
+        var tall = Mob(14, 1300, 300, 24, 140);
+
+        Assert.Equal((GunnerAimPose.Up, 0, -2, 14), Shape(PickGround(new[] { tall })));
+    }
+
+    [Fact]
+    public void Pick_DownFindsANearerTargetThanTheUpOne_ChoosesDown()
+    {
+        // 算例 H4:远处中高度怪(上命中,upDist = |950 − 1450| = 500)+ 近处矮怪(下命中,距离 |1200 − 997| = 203 < 501):不是同一个目标 → 选下;
+        // 矮怪:高度差 −79,|dx| = 203:atan(−79/203) = −21.3° → −21,pitch = −21 + 21 = 0
+        var farMid = MidMob(15, 1450);
+        var nearShort = ShortMob(16, 1200);
+
+        Assert.Equal((GunnerAimPose.Down, 0, 0, 16), Shape(PickGround(new[] { farMid, nearShort })));
+    }
+
+    [Fact]
+    public void Pick_DownTargetBeyondTheUpDistanceGate_KeepsUp()
+    {
+        // 算例 H4b:近处中高度怪(上命中,upDist = |950 − 1150| = 200)+ 远处矮怪(|1450 − 997| = 453 ≥ 201):下查询的距离门把远矮怪跳过 → 选上;
+        // 上:高度差 = 60 + 73 − 119 = 14,|dx| = 153,atan(14/153) = 5.2° → 5,pitch = 5 − 2 = +3
+        var nearMid = MidMob(17, 1150);
+        var farShort = ShortMob(18, 1450);
+
+        Assert.Equal((GunnerAimPose.Up, 0, 3, 17), Shape(PickGround(new[] { nearMid, farShort })));
+    }
+
+    [Fact]
+    public void Pick_ForwardKey_QueriesOnlyUp()
+    {
+        // 算例 H5:按住朝向方向键 → 只查上;只有矮怪(上够不到)→ 上无目标,修正 0,仍选上
+        Assert.Equal((GunnerAimPose.Up, 0, 0, -1), Shape(PickGround(new[] { ShortMob(19) }, dirX: 1)));
+    }
+
+    [Fact]
+    public void Pick_DownKeyWithoutAnyTarget_StillChoosesDownWithZeroCorrections()
+    {
+        // 算例 H6:按住 ↓(没有前进键)→ 只查下;什么怪都没有也返回"下",修正 0
+        Assert.Equal((GunnerAimPose.Down, 0, 0, -1), Shape(PickGround(Array.Empty<GunnerAimTarget>(), dirY: 1)));
+    }
+
+    [Fact]
+    public void Pick_DownKey_QueriesOnlyDown()
+    {
+        // 算例 H6b:按住 ↓,只有中高度怪(上能命中,但下锥窗口太低)→ 只查下 → 无目标;仍选下,修正 0,没有目标编号
+        Assert.Equal((GunnerAimPose.Down, 0, 0, -1), Shape(PickGround(new[] { MidMob(20) }, dirY: 1)));
+    }
+
+    [Fact]
+    public void Pick_NoDownBasePitch_ReturnsUndecided()
+    {
+        // 算例 H8:没有下姿势的基准俯仰(没有下射发射器),上也没目标 → 返回"未定"(−1),修正 0;接线时未定按上处理
+        Assert.Equal((GunnerAimPose.Undecided, 0, 0, -1), Shape(PickGround(new[] { ShortMob(21) }, downPitch: null)));
+    }
+
+    [Fact]
+    public void Pick_FinisherStep_UsesTheFinisherQueryPoints()
+    {
+        // 算例 H9:终结弹步,查询点上 (1035, 300, 112)、下 (1031, 300, 114)(见查询点表);同一只中高度怪,
+        // 上:|dx| = 1300 − 1035 = 265,高度差 = 60 + 73 − 112 = 21,atan(21/265) = 4.5° → 4,pitch = 4 − 2 = +2(非终结弹的 H2 是 0)
+        Assert.Equal((GunnerAimPose.Up, 0, 2, 22), Shape(PickGround(new[] { MidMob(22) }, finisher: true)));
+    }
+
+    [Fact]
+    public void Pick_FacingLeft_MirrorsTheDownChoice()
+    {
+        // 算例 H10:H1 的镜像——朝左,矮怪在 600(= 1900 − 1300),查询点 (903, 300, 119);结论与 H1 相同
+        Assert.Equal((GunnerAimPose.Down, 0, 4, 23), Shape(PickGround(new[] { ShortMob(23, 600) }, facingLeft: true)));
+    }
+
+    [Fact]
+    public void Pick_Female_UsesTheFemaleRow_AndStillChoosesDownForTheShortMonster()
+    {
+        // 算例 H11:女性(查询点 (995, 300, 104))同 H1 → 选下,pitch +4
+        Assert.Equal((GunnerAimPose.Down, 0, 4, 24), Shape(PickGround(new[] { ShortMob(24) }, female: true)));
+    }
+
+    // ------------------------------------------------------------------ 地面选姿势:N-6 的时间线算例(P1–P4,一轮连发里的四次选择)
+
+    [Fact]
+    public void Pick_OneBurstTimeline_P1ToP4()
+    {
+        var shortOne = Mob(31, 1300, 300, 0, 60);         // S:矮怪,脚在地面
+        var shortOneMoved = Mob(31, 1250, 308, 0, 60);    // S 走近到 (1250, 308, 0)
+        var mid = Mob(32, 1450, 300, 60);                 // M:中等高度怪,悬空 z = 60,后来才出现在 (1450, 300, 60)
+
+        // P1(挥击 1 最后一帧,键按着、无方向键):只有 S → 上够不到、下命中:下,pitch +4
+        Assert.Equal((GunnerAimPose.Down, 0, 4, 31), Shape(PickGround(new[] { shortOne })));
+
+        // P2(连发步 tB):S 走近且深了 8,M 出现:上命中 M(upDist = 500),下的距离门 501,S 的 |dx| = 253 → 下赢;
+        // 偏航 = atan(8·100/29/253) = 6.2° → 夹到 +4,俯仰 = atan(−79/253) = −17.3° → −17,pitch = −17 + 21 = 4
+        Assert.Equal((GunnerAimPose.Down, 4, 4, 31), Shape(PickGround(new[] { shortOneMoved, mid })));
+
+        // P3(S 被打死,只剩 M):上命中 M:高度差 = 60 + 73 − 119 = 14,atan(14/453) = 1.8° → 1,pitch = 1 − 2 = −1;下不命中 → 上
+        Assert.Equal((GunnerAimPose.Up, 0, -1, 32), Shape(PickGround(new[] { mid })));
+
+        // P4(终结弹步,查询点上 (1035, 300, 112)):高度差 = 60 + 73 − 112 = 21,|dx| = 415,atan(21/415) = 2.9° → 2,pitch = 2 − 2 = 0
+        Assert.Equal((GunnerAimPose.Up, 0, 0, 32), Shape(PickGround(new[] { mid }, finisher: true)));
+    }
+
+    // ------------------------------------------------------------------ 地面选姿势:规则的差一对照
+
+    [Theory]
+    // 下查询的距离门 = 上目标到主角中心的 |dx| + 1(不是到出膛点的),而下查询里目标的距离键是到出膛点 (997) 的 |dx|。
+    // 上目标 U = (1300, 300, 60, h 110)(只在上锥里),upDist = |950 − 1300| = 350,门 = 351;下目标 D = (X, 300, 0, h 60)(只在下锥里):
+    // X = 1347 → |1347 − 997| = 350 < 351 通过 → 下;X = 1348 → 351 ≥ 351 被跳过 → 保持上。
+    // (若 upDist 误用出膛点:|997 − 1300| = 303,门 304,1347 就被跳过;若漏掉 + 1:门 350,1347 也被跳过;若 + 2:门 352,1348 会通过)
+    [InlineData(1346, GunnerAimPose.Down, 0, 4, 2)]
+    [InlineData(1347, GunnerAimPose.Down, 0, 4, 2)]
+    [InlineData(1348, GunnerAimPose.Up, 0, 0, 1)]
+    [InlineData(1349, GunnerAimPose.Up, 0, 0, 1)]
+    public void Pick_DownGate_IsTheUpTargetsHeroDistancePlusOne(int downX, GunnerAimPose pose, int yaw, int pitch, int targetId)
+    {
+        var up = MidMob(1);
+        var down = ShortMob(2, downX);
+
+        Assert.Equal((pose, yaw, pitch, targetId), Shape(PickGround(new[] { up, down })));
+    }
+
+    [Theory]
+    // 方向键对"查哪几个姿势"的影响。dirX 相对朝向:+1 = 前进键(朝向方向键),−1 = 后退键,0 = 无;dirY:+1 = ↓,−1 = ↑,0 = 无。
+    // 模式 0(有前进键,优先于 ↓):只查上;模式 1(↓、没有前进键):只查下;模式 −1(其它:无键、↑、后退键,↑ 原版不读):上下都查。
+    // 场景:矮怪(只在下锥里,脚在地面)→ 查上一定没有、查下命中(pitch +4);中高度怪(只在上锥里)→ 查上命中(pitch 0)、查下没有
+    // 列:朝左 | 前进键(相对) | dirY | 中高度怪? | 姿势 | pitch | 找到了
+    [InlineData(false, 0, 0, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, 1, 0, false, GunnerAimPose.Up, 0, false)]
+    [InlineData(false, -1, 0, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, 0, 1, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, 0, -1, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, 1, 1, false, GunnerAimPose.Up, 0, false)]
+    [InlineData(false, -1, 1, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, 1, -1, false, GunnerAimPose.Up, 0, false)]
+    [InlineData(false, 0, 0, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(false, 1, 0, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(false, -1, 0, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(false, 0, 1, true, GunnerAimPose.Down, 0, false)]
+    [InlineData(false, 0, -1, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(false, 1, 1, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(false, -1, 1, true, GunnerAimPose.Down, 0, false)]
+    [InlineData(false, 1, -1, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, 0, 0, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(true, 1, 0, false, GunnerAimPose.Up, 0, false)]
+    [InlineData(true, -1, 0, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(true, 0, 1, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(true, 0, -1, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(true, 1, 1, false, GunnerAimPose.Up, 0, false)]
+    [InlineData(true, -1, 1, false, GunnerAimPose.Down, 4, true)]
+    [InlineData(true, 1, -1, false, GunnerAimPose.Up, 0, false)]
+    [InlineData(true, 0, 0, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, 1, 0, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, -1, 0, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, 0, 1, true, GunnerAimPose.Down, 0, false)]
+    [InlineData(true, 0, -1, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, 1, 1, true, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, -1, 1, true, GunnerAimPose.Down, 0, false)]
+    [InlineData(true, 1, -1, true, GunnerAimPose.Up, 0, true)]
+    public void Pick_DirectionKeys_DecideWhichStancesAreQueried(bool facingLeft, int forwardKey, int dirY, bool midMonster, GunnerAimPose pose, int pitch, bool found)
+    {
+        // 朝左时目标镜像到 1900 − X(主角中心 950 为轴);朝向方向键:朝右 = +1、朝左 = −1
+        int x = facingLeft ? 600 : 1300;
+        GunnerAimTarget monster = midMonster ? MidMob(41, x) : ShortMob(41, x);
+        int dirX = facingLeft ? -forwardKey : forwardKey;
+
+        GunnerAimPick result = PickGround(new[] { monster }, facingLeft, false, dirX, dirY);
+
+        Assert.Equal((pose, 0, pitch, found ? 41 : -1), Shape(result));
+    }
+
+    [Theory]
+    // 没有某个姿势的基准俯仰(null = 没有这个发射器)时的各分支。场景在朝右,前进键 = dirX +1,↓ = dirY +1
+    // 模式 0:只查上,有没有下的基准俯仰无所谓;没有上的基准俯仰 → 不查,上无目标
+    // 模式 1:只查下;没有下的基准俯仰 → 不查,仍返回下,修正 0
+    // 模式 −1:没有上的基准俯仰 → 只查下,下没赢也当作上(修正 0);没有下的基准俯仰 → 返回未定,输出保持上查询的结果
+    // 列:中高度怪? | 上基准 | 下基准 | dirX | dirY | 姿势 | pitch | 找到了
+    [InlineData(false, 2, -21, 0, 0, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, 2, -21, 1, 0, GunnerAimPose.Up, 0, false)]
+    [InlineData(false, 2, -21, 0, 1, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, null, -21, 0, 0, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, null, -21, 1, 0, GunnerAimPose.Up, 0, false)]
+    [InlineData(false, null, -21, 0, 1, GunnerAimPose.Down, 4, true)]
+    [InlineData(false, 2, null, 0, 0, GunnerAimPose.Undecided, 0, false)]
+    [InlineData(false, 2, null, 1, 0, GunnerAimPose.Up, 0, false)]
+    [InlineData(false, 2, null, 0, 1, GunnerAimPose.Down, 0, false)]
+    [InlineData(false, null, null, 0, 0, GunnerAimPose.Undecided, 0, false)]
+    [InlineData(false, null, null, 1, 0, GunnerAimPose.Up, 0, false)]
+    [InlineData(false, null, null, 0, 1, GunnerAimPose.Down, 0, false)]
+    [InlineData(true, 2, -21, 0, 0, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, 2, -21, 1, 0, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, 2, -21, 0, 1, GunnerAimPose.Down, 0, false)]
+    [InlineData(true, null, -21, 0, 0, GunnerAimPose.Up, 0, false)]
+    [InlineData(true, null, -21, 1, 0, GunnerAimPose.Up, 0, false)]
+    [InlineData(true, null, -21, 0, 1, GunnerAimPose.Down, 0, false)]
+    [InlineData(true, 2, null, 0, 0, GunnerAimPose.Undecided, 0, true)]
+    [InlineData(true, 2, null, 1, 0, GunnerAimPose.Up, 0, true)]
+    [InlineData(true, 2, null, 0, 1, GunnerAimPose.Down, 0, false)]
+    [InlineData(true, null, null, 0, 0, GunnerAimPose.Undecided, 0, false)]
+    [InlineData(true, null, null, 1, 0, GunnerAimPose.Up, 0, false)]
+    [InlineData(true, null, null, 0, 1, GunnerAimPose.Down, 0, false)]
+    public void Pick_MissingBasePitch_SkipsThatQueryAndKeepsTheModesFallback(bool midMonster, int? upPitch, int? downPitch, int dirX, int dirY, GunnerAimPose pose, int pitch, bool found)
+    {
+        GunnerAimTarget monster = midMonster ? MidMob(42) : ShortMob(42);
+
+        GunnerAimPick result = PickGround(new[] { monster }, false, false, dirX, dirY, false, upPitch, downPitch);
+
+        // "未定 + 找到了"(行 true, 2, null, 0, 0)就是:只试了上、上命中、没有下发射器 → 返回未定,输出保持上查询的结果(接线时按上处理)
+        Assert.Equal((pose, 0, pitch, found ? 42 : -1), Shape(result));
+    }
+
+    [Fact]
+    public void Pick_FinisherUpQuery_UsesTheUpStanceExtras()
+    {
+        // 终结弹的上查询点 x = 950 + 47 + 38 = 1035:目标在 X = 1568 时 F = 1568 + 36 − 1035 + 17 = 586 = Fmax 刚好通过(上 pitch:高度差 60 + 73 − 112 = 21,|dx| = 533 → 2.3° → 2 → 0);
+        // 1569 → F = 587 不通过。若上查询误用下姿势的额外量(x = 1031):1568 的 F = 590 就找不到了
+        var edge = MidMob(51, 1568);
+        var past = MidMob(52, 1569);
+
+        Assert.Equal((GunnerAimPose.Up, 0, 0, 51), Shape(PickGround(new[] { edge }, finisher: true)));
+        Assert.Equal((GunnerAimPose.Up, 0, 0, -1), Shape(PickGround(new[] { past }, finisher: true)));
+    }
+
+    [Fact]
+    public void Pick_FinisherDownQuery_UsesTheDownStanceExtras()
+    {
+        // 终结弹的下查询点 x = 950 + 47 + 34 = 1031(上查询点 1035):目标 X = 978 时下查询 F = 978 + 36 − 1031 + 17 = 0 刚好通过 → 下;
+        // X = 977 → F = −1 不通过。若下查询误用上姿势的额外量(1035):978 的 F = −4 就找不到了;
+        // 若上查询误用下姿势的额外量(1031):978 在上查询里就通过(F = 0),结果会变成上
+        var edge = Mob(53, 978, 300, 60, 60);
+        var past = Mob(54, 977, 300, 60, 60);
+
+        Assert.Equal((GunnerAimPose.Down, 0, 4, 53), Shape(PickGround(new[] { edge }, finisher: true)));
+        Assert.Equal((GunnerAimPose.Up, 0, 0, -1), Shape(PickGround(new[] { past }, finisher: true)));
+    }
+
+    [Fact]
+    public void Pick_FacingLeft_UsesTheMirroredQueryPointAtTheFarEdge()
+    {
+        // 朝左的出膛查询点 x = 950 − 47 = 903:目标 X = 370 时 F = 17 + 36 + 903 − 370 = 586 = Fmax 刚好通过;369 → 587 不通过。
+        // 若朝左不镜像查询点(x = 997),370 的 F = 680 就找不到了
+        Assert.Equal((GunnerAimPose.Up, 0, -1, 55), Shape(PickGround(new[] { Mob(55, 370, 300, 60) }, facingLeft: true)));
+        Assert.Equal((GunnerAimPose.Up, 0, 0, -1), Shape(PickGround(new[] { Mob(56, 369, 300, 60) }, facingLeft: true)));
+    }
+
+    [Fact]
+    public void Pick_Female_DifferentMuzzleRowFlipsTheChoice()
+    {
+        // 同一只怪(X = 1300、脚在地面、h = 110):男性查询点 z = 119 → 高度差 −119 低于上锥下沿 −111 → 只有下命中 → 选下;
+        // 女性查询点 z = 104 → 高度差 −104 进了上锥 → 两个锥都命中同一目标,|pitch| 都是 4 → 保持上
+        var monster = Mob(57, 1300, 300, 0);
+
+        Assert.Equal((GunnerAimPose.Down, 0, 4, 57), Shape(PickGround(new[] { monster })));
+        Assert.Equal((GunnerAimPose.Up, 0, -4, 57), Shape(PickGround(new[] { monster }, female: true)));
+    }
+
+    [Fact]
+    public void Pick_NoTargetsAtAll_ReportsThePoseOfTheMode()
+    {
+        // 没有目标(空列表或没有列表):模式 0 → 上;模式 1 → 下;模式 −1 → 下查询执行过却没赢,当作上;修正都是 0,编号 −1
+        Assert.Equal((GunnerAimPose.Up, 0, 0, -1), Shape(PickGround(Array.Empty<GunnerAimTarget>())));
+        Assert.Equal((GunnerAimPose.Up, 0, 0, -1), Shape(PickGround(null, dirX: 1)));
+        Assert.Equal((GunnerAimPose.Down, 0, 0, -1), Shape(PickGround(null, dirY: 1)));
+    }
+
     // ------------------------------------------------------------------ 载体结构只是把字段原样带出来(防参数顺序写反)
 
     [Fact]
