@@ -676,6 +676,11 @@ internal sealed class GunnerShapedFixture : IDisposable
     /// <summary>读"副本里用到的全部动作"的小角色脚本(只给动作集合的读取测试用,没有登记进 character.lst):各标签的写法见 <see cref="AddLookData"/>。</summary>
     public string SetChrPath { get; private set; }
 
+    /// <summary>变异补测:同一批小角色动画里的两份:一份读得到、有两帧各 100 毫秒(正对照),一份只有一帧、帧时长 0(读得到但没有时长)。</summary>
+    public string TwoFrameAnimationPath { get; private set; }
+
+    public string ZeroLengthAnimationPath { get; private set; }
+
     // ---- 武器(部位 10)。图片按文件名在武器根目录下找:层名 gunb = 种类 gun + 字母 b,文件 gun<B 四位>b.img
 
     /// <summary>两层(gunb、gunc)、都是两帧;[sub type] 1(命中表里是停顿 44、倍率 0.5 的那一项,声音四个都有);脚本写了 [equipment physical attack] 777。</summary>
@@ -899,6 +904,9 @@ internal sealed class GunnerShapedFixture : IDisposable
         scripts.Add((animDir + "g1b_a.ani", BuildAni(bodyImage, false, (3, 100, false, null), (2, 100, false, null), (3, 100, false, null))));
         scripts.Add((animDir + "g1b_c.ani", BuildAni(bodyImage, false, (7, 100, false, null), (0, 100, false, null))));
         scripts.Add((animDir + "g1b_empty.ani", BuildAni(bodyImage, false)));
+        TwoFrameAnimationPath = animDir + "g1b_c.ani";
+        ZeroLengthAnimationPath = animDir + "g1b_zero.ani";
+        scripts.Add((ZeroLengthAnimationPath, BuildAni(bodyImage, false, (3, 0, false, null))));
     }
 
     /// <summary>n 帧的 IMG,每帧 2×2 不透明(帧间只差红色一级,颜色编的)。</summary>

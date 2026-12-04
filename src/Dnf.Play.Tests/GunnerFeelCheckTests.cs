@@ -1155,4 +1155,31 @@ public class GunnerFeelCheckTests
 
         Assert.Contains(failed, f => f.Contains("烟尘不是"));
     }
+
+    [Fact]
+    public void AnAnimationWhoseFramesAddUpToNoTimeIsNotReadableButOneWithTimeIs()
+    {
+        // "读得到、有帧、有时长"三条都要:只有一帧、帧时长 0 的动画读得到但没有时长,不算
+        using var w = new GunnerLookWorld(GunShotSpec.WithShootingFeel, MaleJob);
+
+        Assert.True(GunnerFeel.AnimationReadable(w.Assets, w.Fx.TwoFrameAnimationPath));        // 正对照
+        Assert.False(GunnerFeel.AnimationReadable(w.Assets, w.Fx.ZeroLengthAnimationPath));
+    }
+
+    [Fact]
+    public void TheFlashPositionToleranceIsInclusiveAndAnythingBeyondItIsReported()
+    {
+        // 位置比对的容差是 1e-6 像素,差正好等于容差算对、再大一点就报。让第一个火光的期望 x 恰好是 0(主角 x 取成负的偏移),观察到的 x 取容差本身
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, MaleJob);
+        GunnerFeel.FeelObs r = GoodGround(w, 0, false, out GunnerFeel.FeelExpect e);
+        GunnerFeel.EffectObs f = r.FlashEffects[0];
+        Assert.True(GunnerMuzzleFlash.GroundFlashOffset(e.Female, false, e.Gun, f.ReleaseStep == GroundShotStep.Finisher, f.HeroFacingLeft, out double dx, out _, out _));
+        f.HeroX = -dx;
+
+        f.X = 1e-6;
+        Assert.DoesNotContain(Failed(GunnerFeel.CheckProbe(r, e, true, "枪 0")), m => m.Contains("位置不是"));
+
+        f.X = 2e-6;
+        Assert.Contains(Failed(GunnerFeel.CheckProbe(r, e, true, "枪 0")), m => m.Contains("位置不是"));
+    }
 }
