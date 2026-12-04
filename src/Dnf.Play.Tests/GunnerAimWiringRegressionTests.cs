@@ -391,4 +391,41 @@ public class GunnerAimWiringRegressionTests : IDisposable
             Assert.Equal((a.Shot.Template.YawDegrees + 12.25, GunShots.PitchDegrees[2] - 7.5), (a.Shot.YawDegrees, a.Shot.LaunchPitchDegrees));
         });
     }
+
+    // ------------------------------------------------------------------ (5) 直接问控制器、还没有发射器配方(链没起、方案没摆下)
+
+    [Fact]
+    public void AskedDirectlyBeforeAnyChainTheControllerHasNoBasePitchesSoTheAnswerIsUndecidedWhichMeansUpWithNoCorrections()
+    {
+        // 链没起过:两个基准俯仰都是 null(不是 0);房里有一只地上的怪与一只悬在 60 的怪,基准俯仰若被当成 0,上查询与下查询都能找到它们(修正不为 0)
+        RoomCombatSession s = _worlds.Build(2, 0, "450,100,0;450,100,60");
+        var controller = (GunnerAimController)s.GroundShotAim;
+        Assert.Null(s.GroundUpBasePitch);
+        Assert.Null(s.GroundDownBasePitch);
+
+        GroundStanceChoice none = controller.ChooseStance(s.Hero, 0, 0, false);         // 上下都试、两个发射器都没有 → 未定 → 按上,修正 0
+        GroundStanceChoice forward = controller.ChooseStance(s.Hero, 1, 0, true);       // 朝向方向键:只试上 → 上
+        GroundStanceChoice down = controller.ChooseStance(s.Hero, 0, 1, false);         // 只按 ↓:只试下 → 下(没有下射发射器,修正 0)
+
+        Assert.Equal((GroundStance.Up, 0, 0), (none.Stance, none.YawCorrection, none.PitchCorrection));
+        Assert.Equal((GroundStance.Up, 0, 0), (forward.Stance, forward.YawCorrection, forward.PitchCorrection));
+        Assert.Equal((GroundStance.Down, 0, 0), (down.Stance, down.YawCorrection, down.PitchCorrection));
+    }
+
+    [Fact]
+    public void AskedDirectlyBeforeAnyJumpTheControllerHasNoBasePitchSoThereIsNothingToAim()
+    {
+        RoomCombatSession s = _worlds.Build(2, 0, "390,105,130");
+        var controller = (GunnerAimController)s.AirShotAim;
+        Assert.Null(s.JumpBasePitch);                                                   // 前提:没有跳射发射器,基准俯仰是 null(不是 0)
+        var table = new List<GunnerAimTarget>();
+        s.FillAimTargets(table);
+        var release = new AirShotRelease(1, 1, 0, 338.0, 100.0, 130.0);
+        Assert.True(GunnerAutoAim.FindTarget(table, true, 338, 100, 130, 0, GunnerAutoAim.NoBest).Found);   // 前提:基准俯仰若被当成 0,这只怪就找得到(修正不为 0)
+
+        double pitch = controller.PitchCorrectionDegrees(s.Hero, release);
+        double yaw = controller.YawCorrectionDegrees(s.Hero, release);
+
+        Assert.Equal((0.0, 0.0), (pitch, yaw));
+    }
 }

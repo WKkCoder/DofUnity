@@ -498,6 +498,14 @@ public class GunnerAimCheckTests : IDisposable
         q.Value = -3;
         Assert.Equal((1, 1), GunnerAimCheck.PitchRule(r, -2));
 
+        // 离整数边界很近但不在边界上:atan2(14, 201) 约 3.98 度,只收截断的一侧(3 − 基准),四舍五入的一侧(4 − 基准)不收
+        q.ExpectDz = 14;
+        q.ExpectDistance = 201;
+        q.Value = 0;
+        Assert.Equal((1, 0), GunnerAimCheck.PitchRule(r, 3));
+        q.Value = 1;
+        Assert.Equal((1, 1), GunnerAimCheck.PitchRule(r, 3));
+
         // 恰好整数边界:atan2(100, 100) 是 45 度(浮点上与原版的乘法顺序可能差最低位):基准 42 → 答案 3 合规;1 与 4 不合规
         q.ExpectDz = 100;
         q.ExpectDistance = 100;
@@ -561,6 +569,20 @@ public class GunnerAimCheckTests : IDisposable
         Assert.Equal(new[] { "state" }, GunnerAimCheck.MappingProblems(With(hostile: false), def));
         Assert.Equal(new[] { "state" }, GunnerAimCheck.MappingProblems(With(dead: true), def));
         Assert.Equal(new[] { "size", "height", "place", "state" }, GunnerAimCheck.MappingProblems(With(halfWidth: -1, height: -1, x: 0, hostile: false), def));
+    }
+
+    private static ScriptValue I(int value) => new ScriptValue(ScriptValueKind.Int, value, null);
+
+    [Fact]
+    public void ADefinitionWhoseWidthIsZeroOrOneGivesAZeroHalfSizeWhichTheMappingJudgementAccepts()
+    {
+        RoomCombatSession s = _worlds.Build(2, 0, "300,100,0");
+        MonsterDef narrow = new MonsterDef(9, "monster/test/width.mob", new[] { new ScriptLine("[width]", new[] { I(1), I(0) }) });
+
+        GunnerAimTarget t = RoomCombatSession.ToAimTarget(s.Monsters[0], narrow, GunnerAimCheck.HeroTeam);
+
+        Assert.Equal((0, 0), (t.HalfWidth, t.HalfDepth));
+        Assert.Empty(GunnerAimCheck.MappingProblems(t, narrow));                // 不为负且就是定义的一半:不算问题(个数只打印)
     }
 
     // ------------------------------------------------------------------ 目标表
