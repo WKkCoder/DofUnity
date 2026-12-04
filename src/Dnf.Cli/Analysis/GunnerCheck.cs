@@ -164,14 +164,7 @@ internal static class GunnerCheck
 
     private static void PrintGrowth(GunnerGrowthCheck.Report report, string name, Tally tally)
     {
-        foreach (string line in report.Lines)
-        {
-            Console.WriteLine("  " + line);
-        }
-        foreach ((bool ok, string what) in report.Items)
-        {
-            tally.Check(ok, name + " " + what);
-        }
+        report.Replay(name, tally.Check, Console.WriteLine);
     }
 
     /// <summary>宿主选择函数的真值表(纯逻辑,与数据无关):开关开且职业 2 或 5 才走新路径,其余一律走旧路径。</summary>

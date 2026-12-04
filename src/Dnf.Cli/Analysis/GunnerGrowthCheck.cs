@@ -62,6 +62,19 @@ internal static class GunnerGrowthCheck
         {
             Items.Add((ok, what));
         }
+
+        /// <summary>把结果交给宿主:先逐行打印(<paramref name="print"/>,行首缩进两格),再逐项记账(<paramref name="check"/>,项名前加 <paramref name="name"/> 与一个空格)。</summary>
+        public void Replay(string name, Action<bool, string> check, Action<string> print)
+        {
+            foreach (string line in Lines)
+            {
+                print("  " + line);
+            }
+            foreach ((bool ok, string what) in Items)
+            {
+                check(ok, name + " " + what);
+            }
+        }
     }
 
     private static string Yn(bool value)

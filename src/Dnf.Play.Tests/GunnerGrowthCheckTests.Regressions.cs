@@ -289,6 +289,102 @@ public sealed partial class GunnerGrowthCheckTests
         Assert.Equal(1, report.Failures);
     }
 
+    // ───────────────────────── 取样点与退路设置本身 ─────────────────────────
+
+    // 核对向"造进度函数"要的正好是文档写的那些点:六个组合 × 八个等级点(正常数据),再加退路里的 (1,1) × 八个等级点——正常数据与屏蔽数据各一份。
+    [Fact]
+    public void The_check_asks_for_exactly_the_documented_levels_picks_and_retreat_settings()
+    {
+        GameData data = MakeData();
+        var main = new List<(int, int, int)>();
+        var masked = new List<(int, int, int)>();
+        GunnerGrowthCheck.ProgressFactory factory = (d, j, g, a, l) =>
+        {
+            (ReferenceEquals(d, data) ? main : masked).Add((g, a, l));
+            return GunnerGrowthCheck.Make(d, j, g, a, l);
+        };
+
+        GunnerGrowthCheck.Evaluate(data, Gunner, factory);
+
+        int[] levels = { 1, 14, 15, 16, 49, 50, 51, 60 };
+        var expectedMain = new List<(int, int, int)>();
+        foreach ((int g, int a) in PickList)
+        {
+            foreach (int l in levels)
+            {
+                expectedMain.Add((g, a, l));
+            }
+        }
+        foreach (int l in levels)
+        {
+            expectedMain.Add((1, 1, l));
+        }
+        Assert.Equal(expectedMain, main);
+        Assert.Equal(levels.Select(l => (1, 1, l)).ToList(), masked);
+    }
+
+    // 对照一节要的是 9 个非枪手职业(含鬼剑士),每个职业 1 级与 60 级两点,成长类型与觉醒都按退路的设置(1 与 1)。
+    [Fact]
+    public void The_control_asks_for_every_non_gunner_job_at_the_first_and_last_level()
+    {
+        var asked = new List<(int, int, int, int)>();
+        GunnerGrowthCheck.ProgressFactory factory = (d, j, g, a, l) =>
+        {
+            asked.Add((j, g, a, l));
+            return GunnerGrowthCheck.Make(d, j, g, a, l);
+        };
+
+        GunnerGrowthCheck.EvaluateControl(MakeData(), factory);
+
+        var expected = new List<(int, int, int, int)>();
+        foreach (int job in new[] { 0, 1, 3, 4, 6, 7, 8, 9, 10 })
+        {
+            expected.Add((job, 1, 1, 1));
+            expected.Add((job, 1, 1, 60));
+        }
+        Assert.Equal(expected, asked);
+    }
+
+    // 退路设置里的成长类型与觉醒都要非 0:屏蔽后的进度若只认其中一个(这里造成鬼剑士那一格),核对必须看得出曲线不同——
+    // 设置里哪一个是 0,对应的这一行就看不出。
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_retreat_that_honors_only_part_of_the_profile_is_caught(bool honorGrowtype)
+    {
+        GameData data = MakeData();
+        GunnerGrowthCheck.ProgressFactory factory = (d, j, g, a, l) =>
+            ReferenceEquals(d, data)
+                ? GunnerGrowthCheck.Make(d, j, g, a, l)
+                : GunnerGrowthCheck.Make(d, Slayer, honorGrowtype ? g : 0, honorGrowtype ? 0 : a, l);
+
+        GunnerGrowthCheck.Report report = GunnerGrowthCheck.Evaluate(data, Gunner, factory);
+
+        Assert.Equal(3, report.Failures);
+        Assert.Equal(AllLines(PickLines(), RetreatLine("否", "否", "否")), report.Lines);
+    }
+
+    // ───────────────────────── 结果交给宿主 ─────────────────────────
+
+    [Fact]
+    public void A_report_replays_its_lines_indented_and_its_items_with_the_name_in_front()
+    {
+        var report = new GunnerGrowthCheck.Report();
+        report.Lines.Add("第一行");
+        report.Lines.Add("第二行");
+        report.Check(true, "通过的项");
+        report.Check(false, "失败的项");
+        report.Check(true, "又一项");
+        var printed = new List<string>();
+        var checks = new List<(bool, string)>();
+
+        report.Replay("职业 2", (ok, what) => checks.Add((ok, what)), printed.Add);
+
+        Assert.Equal(new[] { "  第一行", "  第二行" }, printed);
+        Assert.Equal(new[] { (true, "职业 2 通过的项"), (false, "职业 2 失败的项"), (true, "职业 2 又一项") }, checks);
+        Assert.Equal(1, report.Failures);
+    }
+
     // ───────────────────────── 技能侧比较 ─────────────────────────
 
     /// <summary>另一份取自同一份数据、同一个档案的联网鬼剑士进度(技能侧与 <paramref name="job"/> 版本逐项相同的基准)。</summary>
