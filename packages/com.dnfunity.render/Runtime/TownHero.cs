@@ -906,6 +906,10 @@ namespace Dnf.Render
         {
             get
             {
+                if (GroundShotStrikeless)
+                {
+                    return null;                      // M3a:射击与换弹没有近战攻击框,武器图层也不去找它的攻击动画
+                }
                 string path;
                 switch (Motion)
                 {
@@ -1041,6 +1045,7 @@ namespace Dnf.Render
         /// <summary>把主角直接摆到指定的位置、朝向与动作进度(用来与原版截图逐帧对照,以及读档式的初始化)。</summary>
         public void Place(double x, double y, bool facingLeft, HeroMotion motion, long motionMs)
         {
+            GroundShotAbort();
             X = x;
             Y = y;
             FacingLeft = facingLeft;
@@ -1126,6 +1131,7 @@ namespace Dnf.Render
                 Place(x, y, facingLeft, HeroMotion.Rest, motionMs);
                 return;
             }
+            GroundShotAbort();
             X = x;
             Y = y;
             FacingLeft = facingLeft;
@@ -2819,6 +2825,11 @@ namespace Dnf.Render
             TriedDown = false;
             _keyFlags.Clear();
             TrackTap(deltaMs, dirX);
+            if (GroundShotActive)
+            {
+                GroundShotAdvance(deltaMs, dirX, dirY, attackPressed, jumpPressed);   // M3a:地面开枪链在走(TownHero.GroundShot.cs)
+                return;
+            }
             switch (Motion)
             {
                 case HeroMotion.Attack:
@@ -2849,6 +2860,10 @@ namespace Dnf.Render
                 BeginJump();
                 AdvanceAir(deltaMs, dirX, dirY, false);
                 return;
+            }
+            if (GroundShotStart(deltaMs, dirX, dirY, attackPressed))
+            {
+                return;   // M3a:地面开枪链起手(没挂方案或条件不满足时返回 false,接着走原来的近战普攻)
             }
             if (attackPressed)
             {
@@ -2943,6 +2958,7 @@ namespace Dnf.Render
 
         private void BeginAttack(int stage, double carryMs)
         {
+            GroundShotAbort();
             Motion = HeroMotion.Attack;
             AttackStage = stage;
             _motionMs = carryMs;
@@ -3293,6 +3309,10 @@ namespace Dnf.Render
         {
             get
             {
+                if (GroundShotActive)
+                {
+                    return GroundShotMotion.Ani;      // M3a:地面开枪链的当前动作(TownHero.GroundShot.cs)
+                }
                 switch (Motion)
                 {
                     case HeroMotion.Attack:
@@ -3323,6 +3343,10 @@ namespace Dnf.Render
         {
             get
             {
+                if (GroundShotActive)
+                {
+                    return GroundShotMotion.Path;
+                }
                 switch (Motion)
                 {
                     case HeroMotion.Attack:
@@ -3353,6 +3377,10 @@ namespace Dnf.Render
         {
             get
             {
+                if (GroundShotActive)
+                {
+                    return GroundShotMotion.Timeline.FrameAt(GroundShotAnimMs);
+                }
                 switch (Motion)
                 {
                     case HeroMotion.Attack:

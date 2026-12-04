@@ -7,7 +7,8 @@ namespace Dnf.Play.Tests;
 /// </summary>
 internal sealed class GunShotSpec
 {
-    private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false)
+    private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
+        bool groundChain = false, int brokenGroundMotion = -1)
     {
         EtcFile = etcFile;
         AirMotions = airMotions;
@@ -15,6 +16,8 @@ internal sealed class GunShotSpec
         BrokenAirMotion = brokenAirMotion;
         AttackSpeedBase = attackSpeedBase;
         QuickGun = quickGun;
+        GroundChain = groundChain;
+        BrokenGroundMotion = brokenGroundMotion;
     }
 
     /// <summary>标准的一套:有 <c>etc/gunnerdefaultguninfo.etc</c>、角色脚本的跳射四个动作(G-2b)与女性系数小表(G-2b)。</summary>
@@ -75,6 +78,39 @@ internal sealed class GunShotSpec
         }
         return new GunShotSpec(true, attackSpeedBase: baseValue, quickGun: true);
     }
+
+    /// <summary>
+    /// M3a(B):标准的一套,外加地面 5 步链的数据:角色脚本 <c>[etc motion]</c> 的下标 0 到 4(上/下射的连发 A、上/下射的终结弹 B、换弹)是读得到的合成动作,
+    /// 资料表每行的 <c>[0]</c> 是编的连发长度(<see cref="GunShots.BurstLength"/>,不再是"看得出没有被解释"的占位),五把标准枪各有读得到的上射与下射 .ptl,
+    /// 另有五把"门控缺一条"的枪(<see cref="GunShots.GroundGateSubTypes"/>)。别的规格不放这些,夹具的数据与追加之前逐字节相同。
+    /// </summary>
+    public static GunShotSpec WithGroundChain { get; } = new GunShotSpec(true, groundChain: true);
+
+    /// <summary>M3a(B):地面 5 步链的数据都在,只有 <c>[etc motion]</c> 的下标 <paramref name="etcIndex"/>(0 到 4)那一个动作写成读不到的路径:链要五个动作齐了才走。</summary>
+    public static GunShotSpec WithoutGroundMotion(int etcIndex)
+    {
+        if (etcIndex < 0 || etcIndex > 4)
+        {
+            throw new ArgumentOutOfRangeException(nameof(etcIndex), etcIndex, "地面链的五个动作是 [etc motion] 的下标 0 到 4");
+        }
+        return new GunShotSpec(true, groundChain: true, brokenGroundMotion: etcIndex);
+    }
+
+    /// <summary>M3a(B):地面链的数据都在,另有角色脚本的 <c>[attack speed]</c> 底数 <paramref name="baseValue"/> 与带 <c>[attack speed]</c> 的快枪(同 <see cref="WithAttackSpeed"/>)。</summary>
+    public static GunShotSpec WithGroundChainAndAttackSpeed(int baseValue)
+    {
+        if (baseValue <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(baseValue), baseValue, "底数要是正数(不写这个标签用别的规格)");
+        }
+        return new GunShotSpec(true, attackSpeedBase: baseValue, quickGun: true, groundChain: true);
+    }
+
+    /// <summary>M3a(B):是否放地面 5 步链的数据(五个 <c>[etc motion]</c> 动作、编的连发长度、上/下射 .ptl、门控缺一条的枪)。</summary>
+    public bool GroundChain { get; }
+
+    /// <summary>M3a(B):<c>[etc motion]</c> 里被写成读不到的路径的那一个地面动作的下标(0 到 4);-1 是五个都读得到。</summary>
+    public int BrokenGroundMotion { get; }
 }
 
 /// <summary>
@@ -135,13 +171,17 @@ internal static class GunShots
     public static readonly int[] SwingBase = { 1000, 500, 800, 2000, 1250 };
 
     /// <summary>资料表一行的十个整数:[0]、[6]、[7]、[8] 是编的(= 武器 [sub type] × 10 + 下标,看得出没有被解释),跳射用到的六个是上面的合成节奏(第 k 把标准枪各取各的;特殊的行与第 0 把一样)。</summary>
-    public static int[] RowInts(int subType)
+    public static int[] RowInts(int subType, bool ground = false)
     {
         int k = subType >= 0 && subType < SubTypes.Length ? subType : 0;
         var ints = new int[10];
         for (int i = 0; i < ints.Length; i++)
         {
             ints[i] = subType * 10 + i;
+        }
+        if (ground)
+        {
+            ints[0] = BurstLength[k];       // M3a:地面链的资料表带编的连发长度(别的规格 [0] 仍是占位)
         }
         ints[1] = MaxShots[k];
         ints[2] = Impulse[k];
@@ -151,6 +191,77 @@ internal static class GunShots
         ints[9] = SwingBase[k];
         return ints;
     }
+
+    // ---- M3a:地面 5 步链(合成,全是编的数)。地面链用到枪资料表一行的 [0](连发长度)、[3](tA)、[4](间隔)、[5](换弹速度基数)、[9](挥击速度基数),
+    //      后四个沿用上面跳射的合成节奏(每把枪各不相同)。期望值全靠手算:男性、S = 1000(倍率 1.0)时,tA = 开火延迟、tB = tA + 间隔、换弹速度 = 换弹基数 ÷ 1000、挥击速度 = 挥击基数 ÷ 1000。
+
+    /// <summary>连发长度(整数 [0]):5、4、6、2、7,普通发个数 = max(1, 它 − 2) = 3、2、4、1、5(第 3 把的长度不到 3,取的是"至少 1 发"的下限)。</summary>
+    public static readonly int[] BurstLength = { 5, 4, 6, 2, 7 };
+
+    /// <summary>第 k 把标准枪上射 .ptl 的速度:1000、900、800、700、600(下射的更慢,看得出取的是哪一份)。</summary>
+    public static readonly int[] GroundUpSpeed = { 1000, 900, 800, 700, 600 };
+
+    /// <summary>下射 .ptl 的速度。</summary>
+    public static readonly int[] GroundDownSpeed = { 500, 450, 400, 350, 300 };
+
+    /// <summary>上射 .ptl 的俯仰角:0、10、0、20、0。</summary>
+    public static readonly int[] GroundUpPitch = { 0, 10, 0, 20, 0 };
+
+    /// <summary>下射 .ptl 的俯仰角:−30、−40、−30、−45、−30(负为向下)。</summary>
+    public static readonly int[] GroundDownPitch = { -30, -40, -30, -45, -30 };
+
+    /// <summary>上/下射 .ptl 的寿命(毫秒),没写落地方式(按穿透)。</summary>
+    public const int GroundLifeMs = 600;
+
+    /// <summary>
+    /// 地面链的五个动作(角色脚本 <c>[etc motion]</c> 的下标 0 到 4):连发 A 上射、连发 A 下射、终结弹 B 上射、终结弹 B 下射(各四帧:首帧定住、帧 1 与帧 2 是放行之后的动作、末帧定住),换弹(两帧)。
+    /// 四个射击动作的首帧时长各差 1(<see cref="GroundHoldMs"/> + 1 到 + 4),用首帧时长就分得出此刻播的是哪一个;动作里都没有攻击框。
+    /// </summary>
+    public const string ShootAUpAni = "animation/gs_ga_up.ani";
+
+    public const string ShootADownAni = "animation/gs_ga_down.ani";
+
+    public const string ShootBUpAni = "animation/gs_gb_up.ani";
+
+    public const string ShootBDownAni = "animation/gs_gb_down.ani";
+
+    public const string ReloadAni = "animation/gs_reload.ani";
+
+    /// <summary>射击动作首帧与末帧的"定住"时长(代码不读它的长度:首帧一直停到放行,末帧停到换步)。</summary>
+    public const int GroundHoldMs = 7000;
+
+    /// <summary>射击动作放行之后的帧 1、帧 2 的时长:30、70(帧 1 在放行后 0 到 30 毫秒、帧 2 在 30 到 100 毫秒、之后是末帧)。</summary>
+    public const int GroundShotFrame1Ms = 30;
+
+    public const int GroundShotFrame2Ms = 70;
+
+    /// <summary>换弹动作两帧的时长:90 + 130 = 220 毫秒(原速)。</summary>
+    public const int ReloadFrame0Ms = 90;
+
+    public const int ReloadFrame1Ms = 130;
+
+    /// <summary>第 k 把标准枪的上射 / 下射 .ptl(完整的 PVF 路径;资料表里本来就写着这两个路径)。</summary>
+    public static string UpPtl(int k) => "particle/gtest/up" + k + ".ptl";
+
+    public static string DownPtl(int k) => "particle/gtest/down" + k + ".ptl";
+
+    /// <summary>"门控缺一条"的枪(武器 [sub type]):下射 .ptl 读不到。</summary>
+    public const int GroundNoDownSubType = 32;
+
+    /// <summary>上射 .ptl 读不到。</summary>
+    public const int GroundNoUpSubType = 33;
+
+    /// <summary>整数块只有九个([9] 读不到):地面方案读不出,跳射也用不了的行。</summary>
+    public const int GroundShortRowSubType = 34;
+
+    /// <summary>上射槽是空串(读成"没有上射 .ptl")。</summary>
+    public const int GroundEmptyUpSlotSubType = 35;
+
+    /// <summary>下射槽是空串。</summary>
+    public const int GroundEmptyDownSlotSubType = 36;
+
+    /// <summary>上面五把"门控缺一条"的枪的武器 [sub type]。</summary>
+    public static readonly int[] GroundGateSubTypes = { GroundNoDownSubType, GroundNoUpSubType, GroundShortRowSubType, GroundEmptyUpSlotSubType, GroundEmptyDownSlotSubType };
 
     /// <summary>女性的两个节奏系数(<c>data/skill/gunner.sd</c> 的 <c>[float]</c> 块,二进制能精确表示):开火延迟倍率 0.75、拔枪速度倍率 1.25。</summary>
     public const float FemaleShootDelayRate = 0.75f;
