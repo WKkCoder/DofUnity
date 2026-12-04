@@ -628,9 +628,9 @@ public class GunnerAimCheckTests : IDisposable
         r.Spy.Fires.Clear();                                // 开枪数 0 = 回调数 0,也不能算过
         r.Spy.Queries.Clear();
 
-        List<string> failed = Failed(GunnerAimCheck.CheckAir(r, "一枪没开", false));
+        List<string> failed = Failed(GunnerAimCheck.CheckAir(r, "无枪", false));                  // 名字里不带要找的片段,免得每条失败项都含它
 
-        Assert.Contains(failed, f => f.Contains("一枪没开"));
+        Assert.Contains(failed, f => f.Contains("对不上,或一枪没开"));
         Assert.Contains(failed, f => f.Contains("恰好问一次"));  // 没有放行,"每次放行恰好问一次"也不能空过
     }
 
