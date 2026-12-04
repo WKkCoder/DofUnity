@@ -12,9 +12,12 @@ namespace Dnf.Play.Tests;
 /// </summary>
 public sealed class GunnerBuffsCheckTests
 {
-    /// <summary>一个合成技能的形状:列数、静态位个数、可见的等级行数、[maximum level]、是不是被动、施法时间、成长类型最高级、取格函数、末尾多出的零散值个数、静态位的取值。</summary>
+    /// <summary>
+    /// 一个合成技能的形状:列数、静态位个数、可见的等级行数、[maximum level]、是不是被动、施法时间、成长类型最高级、取格函数、末尾多出的零散值个数、静态位的取值;
+    /// <paramref name="Duel"/> 为真时另带一份"对战表"([pvp] 段,形状同普通表,每个值都是负数)。
+    /// </summary>
     private sealed record Spec(int Columns, int Statics, int Rows = 3, int MaxLevel = 3, bool Passive = false, int[] CastTime = null, int[] Growtype = null,
-        Func<int, int, int> Cell = null, int Stray = 0, int StaticValue = 1);
+        Func<int, int, int> Cell = null, int Stray = 0, int StaticValue = 1, bool Duel = false);
 
     private static readonly int[] Cast = { 100, 300 };
 
@@ -88,6 +91,17 @@ public sealed class GunnerBuffsCheckTests
             flat.Add(1);                                                                // 末尾多出的零散值:整数个数不再是列数的整倍数
         }
         lines.Add(GunnerBuffKit.Line("[level info]", flat.ToArray()));
+        if (spec.Duel)
+        {
+            // 对战表:静态位与数据行的形状都同普通表,但每个值都是负数;核对只该读普通表,误读对战表时"正数""非负"的判断都会失败
+            lines.Add(new ScriptLine("[pvp]", Array.Empty<ScriptValue>()));
+            if (spec.Statics > 0)
+            {
+                lines.Add(GunnerBuffKit.Line("[static data]", Enumerable.Repeat(-7, spec.Statics).ToArray()));
+            }
+            lines.Add(GunnerBuffKit.Line("[level info]", new[] { spec.Columns }.Concat(Enumerable.Repeat(-7, spec.Rows * spec.Columns)).ToArray()));
+            lines.Add(new ScriptLine("[/pvp]", Array.Empty<ScriptValue>()));
+        }
         return new SkillDef(id, "skill/test/m4check_" + id + ".skl", lines.ToArray());
     }
 
@@ -468,7 +482,8 @@ public sealed class GunnerBuffsCheckTests
         BuffRecipe bare = BuffOf(job, "S23").WithExtraStats(new BuffStatEntry(BuffStatIds.InternalRobotStrength, -1, 2, 1.0, BuffValueMode.Sum, BuffCondition.None));
         List<JobBuffEntry> buffs = SkillRecipes.Default.AllJobBuffs.Where(e => !(e.Job == job && e.Recipe.Label == "S23")).Append(new JobBuffEntry(job, bare)).ToList();
         GunnerBuffsCheck.JobReport report = Check(job, buffs: buffs);
-        Assert.Contains(report.Failures, f => f.Contains("S23") && f.Contains("没有写类别词"));
+        string failure = Assert.Single(report.Failures, f => f.Contains("没有写类别词"));   // 类别词这一项只算 S23 自己:后面的 S24、S25 不受它连累
+        Assert.Contains("S23", failure);
     }
 
     [Fact]
@@ -748,5 +763,62 @@ public sealed class GunnerBuffsCheckTests
         Assert.Empty(report.Failures);
         Assert.Equal((5 * 1, 4 * 1), (report.DurationLevels, report.AmmoLevels));
         Assert.Equal((1, 1), (report.PassivesGood, report.PassivesWanted));
+    }
+
+    // ------------------------------------------------------------------ 变异扫描补:读普通表不读对战表、数值下限、施法时间一项、类别词归属
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void TheDataChecksReadTheNormalTablesAndNeverTheDuelTables(int job)
+    {
+        // 每条技能都另带一份全是负数的对战表:核对读的是普通表,照样通过;误读对战表时,时长列、弹药列、列 A、列 B、阶段 1 时长位与被动列的判断都会失败
+        Dictionary<string, Spec> specs = DefaultSpecs();
+        foreach (string label in specs.Keys.ToArray())
+        {
+            specs[label] = specs[label] with { Duel = true };
+        }
+        GunnerBuffsCheck.JobReport report = Check(job, specs);
+        Assert.Empty(report.Failures);
+        Assert.Equal((5 * 3, 4 * 3), (report.DurationLevels, report.AmmoLevels));
+        Assert.Equal((1, 1), (report.PassivesGood, report.PassivesWanted));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void TheSmallestLegalValuesPassEveryDataCheck(int job)
+    {
+        // 正数的下限是 1(时长列、弹药列),非负的下限是 0(静态位),施法时间只有一项也算有数据:都要放行
+        Dictionary<string, Spec> specs = DefaultSpecs();
+        foreach (string label in specs.Keys.ToArray())
+        {
+            Spec spec = specs[label];
+            specs[label] = spec with { Cell = (level, column) => 1, StaticValue = 0, CastTime = spec.CastTime == null ? null : new[] { 100 } };
+        }
+        GunnerBuffsCheck.JobReport report = Check(job, specs);
+        Assert.Empty(report.Failures);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob, "S04")]
+    [InlineData(JobCombatProfile.GunnerJob, "S05")]
+    [InlineData(JobCombatProfile.GunnerJob, "S06")]
+    [InlineData(JobCombatProfile.GunnerJob, "S10")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S04")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S05")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S06")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S10")]
+    public void AnUnconsumedAmmoItemWithoutACategoryWordFailsOnlyItsOwnBuff(int job, string label)
+    {
+        // 弹药制增益的"已落表"项缺类别词:只算它自己那一条(不连累登记顺序里排在后面的几条,也不是"别的条目缺类别词才算")
+        ThrowRecipe good = ThrowOf(job, label);
+        GunnerHoldingSpec h = good.Holding!;
+        var bare = new GunnerHoldingSpec(h.Label, h.ModeIndex, h.AmmoColumn, h.ColumnA, h.KindA, h.ColumnB, h.TargetB, h.TargetBNeedsTypeMatch, h.PassiveSkillId, h.PassiveColumn,
+            h.List, h.Unwired.Append(new UnwiredColumn(false, 0, UnwiredCategory.None)));
+        var recipe = ThrowRecipe.ForHolding(good.SkillId, good.ShootStaticIndex, good.PoseSelector, bare);
+        List<JobThrowEntry> throws = SkillRecipes.Default.AllJobThrows.Where(e => !(e.Job == job && e.Recipe.Label == label)).Append(new JobThrowEntry(job, recipe)).ToList();
+        GunnerBuffsCheck.JobReport report = Check(job, throws: throws);
+        AssertOnlyFailure(report, label, "没有写类别词");
     }
 }
