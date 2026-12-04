@@ -310,7 +310,7 @@ public class GroundShotSessionTests
 
         rig.Run(16, Hold());
 
-        Assert.Equal(new[] { (GroundShotStep.Burst, GroundStance.Down, 2, 3) }, aim.Corrected);
+        Assert.Equal(new[] { (GroundShotStep.Burst, GroundStance.Down, 2, 3) }, aim.Released);
         (GroundShotRelease release, HeroProjectile shot) = Assert.Single(aim.Fired);
         Assert.Equal(3, release.Gun);
         Assert.Equal(3, shot.Gun);
@@ -424,6 +424,7 @@ public class GroundShotSessionTests
         // 第 26 步子弹飞了第 4 段(x = 347 + 40 = 387,框 x ∈ [379, 395]),第 25 步 x = 377(框到 385)还够不着
         using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0], 420);
+        s.GroundShotAim = DefaultGroundShotAim.Instance;                           // M3b-2b:这条测的是"射击步没有近战框",弹道要固定成不瞄准的缺省(上射、修正 0);自动瞄准下姿势与角度会跟着怪物变(旧断言改写表)
         var rig = new Rig(s);
 
         rig.Run(40, Hold());
@@ -648,26 +649,21 @@ public class GroundShotSessionTests
 
     private sealed class FakeAim : IGroundShotAim
     {
-        public readonly List<(int DirX, int DirY)> Asked = new List<(int, int)>();
-        public readonly List<(GroundShotStep Step, GroundStance Stance, int Number, int Gun)> Corrected = new List<(GroundShotStep, GroundStance, int, int)>();
+        public readonly List<(int DirX, int DirY, bool Finisher)> Asked = new List<(int, int, bool)>();
+        public readonly List<(GroundShotStep Step, GroundStance Stance, int Number, int Gun)> Released = new List<(GroundShotStep, GroundStance, int, int)>();
         public readonly List<(GroundShotRelease Release, HeroProjectile Shot)> Fired = new List<(GroundShotRelease, HeroProjectile)>();
         public GroundStance Stance = GroundStance.Down;
-        public double Correction = 10.0;
+        public int Correction = 10;                                     // 选姿势时存下的俯仰整数(M3b-2b:放行时不再现算,放行信息带着这个存值)
 
-        public GroundStance ChooseStance(TownHero hero, int dirX, int dirY)
+        public GroundStanceChoice ChooseStance(TownHero hero, int dirX, int dirY, bool finisher)
         {
-            Asked.Add((dirX, dirY));
-            return Stance;
-        }
-
-        public double PitchCorrectionDegrees(TownHero hero, GroundShotRelease release)
-        {
-            Corrected.Add((release.Step, release.Stance, release.Number, release.Gun));
-            return Correction;
+            Asked.Add((dirX, dirY, finisher));
+            return new GroundStanceChoice(Stance, 0, Correction);
         }
 
         public void AfterFire(TownHero hero, GroundShotRelease release, HeroProjectile shot)
         {
+            Released.Add((release.Step, release.Stance, release.Number, release.Gun));
             Fired.Add((release, shot));
         }
     }
@@ -684,8 +680,8 @@ public class GroundShotSessionTests
 
         rig.Run(24, new Keys { Held = _ => true, DirX = i => i == 0 ? 0 : -1, DirY = i => i == 0 ? 0 : 1 });
 
-        // 姿势问了一次(进入第一发时拿到当时的方向键 (−1, 1)),返回下;子弹是下射 .ptl 的,发射角 = −30° + 10° = −20°
-        Assert.Equal(new[] { (-1, 1) }, aim.Asked);
+        // 姿势问了一次(进入第一发时拿到当时的方向键 (−1, 1),不是终结弹),返回下与存值 10;子弹是下射 .ptl 的,发射角 = −30° + 10° = −20°
+        Assert.Equal(new[] { (-1, 1, false) }, aim.Asked);
         HeroProjectile shot = Assert.Single(s.HeroShots);
         Assert.Equal(GunShots.DownPtl(0), shot.Template.Flight.Particle.Path);
         Assert.Equal(10.0, shot.PitchCorrectionDegrees);
@@ -694,11 +690,12 @@ public class GroundShotSessionTests
         Assert.Equal(500.0 * sin, shot.VerticalSpeed, 6);
         Assert.Equal(300 + 44 + 5.0 * cos, shot.X, 6);                  // 男性下射出生点 (44, 0, 90) + 第一段
         Assert.Equal(90 + 5.0 * sin, shot.Z, 6);
-        // 修正问了一次(放行时:连发步、下姿势、计数器 2、枪 0);开火后回调一次,带着同一颗子弹
-        Assert.Equal(new[] { (GroundShotStep.Burst, GroundStance.Down, 2, 0) }, aim.Corrected);
+        // 开火后回调一次,带着同一颗子弹;放行信息(连发步、下姿势、计数器 2、枪 0)带着选姿势时存下的两个整数(偏航 0、俯仰 10)
+        Assert.Equal(new[] { (GroundShotStep.Burst, GroundStance.Down, 2, 0) }, aim.Released);
         (GroundShotRelease release, HeroProjectile fired) = Assert.Single(aim.Fired);
         Assert.Same(shot, fired);
         Assert.Equal((GroundShotStep.Burst, GroundStance.Down, 2, 0, false), (release.Step, release.Stance, release.Number, release.Gun, release.IsFinisher));
+        Assert.Equal((0, 10), (release.YawCorrection, release.PitchCorrection));
     }
 
     [Fact]
@@ -706,7 +703,7 @@ public class GroundShotSessionTests
     {
         using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
-        Assert.IsType<DefaultGroundShotAim>(s.GroundShotAim);
+        Assert.IsType<GunnerAimController>(s.GroundShotAim);            // M3b-2b:枪手会话缺省装的是自动瞄准(旧断言是 DefaultGroundShotAim:见旧断言改写表);null 才回到"没有目标"的缺省
         s.GroundShotAim = new FakeAim();
 
         s.GroundShotAim = null;

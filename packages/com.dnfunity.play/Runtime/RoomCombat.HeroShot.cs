@@ -57,6 +57,7 @@ namespace Dnf.Play
                 hero.AirShotAttackHeld = AttackKeyHeld;
                 UseGunnerAttackSpeed(data);          // M3a A:枪手的攻击动画倍率改取攻速属性 S / 1000(RoomCombat.GroundShot.cs)
                 UseGroundShot(hero);                 // M3a B:地面开枪链的方案、攻击键、姿势三个委托(RoomCombat.GroundShot.cs)
+                UseGunnerAim();                      // M3b-2b:缺省装配自动瞄准(地面链与跳射共用一个实现;RoomCombat.GunnerAim.cs);可被 GroundShotAim / AirShotAim 的 setter 换掉
             }
         }
 
@@ -113,12 +114,17 @@ namespace Dnf.Play
                 return;
             }
             GunnerJumpShot.MuzzleOffset(_profile.Job == JobCombatProfile.FemaleGunnerJob, hero.AirShotReleaseHand, hero.FacingLeft, out double dx, out double dy, out double dz);
-            var release = new AirShotRelease(hero.AirShotReleaseHand, hero.AirShotReleaseNumber, _airRow.SubType);
-            double correction = _airAim.PitchCorrectionDegrees(hero, release);
+            // 这一发的实际出生点(子弹的初始位置与自动瞄准的查询点是同一组数:跳射在放行时于出生点现算,M3b-2b)
+            double spawnX = hero.X + dx;
+            double spawnY = hero.Y + dy;
+            double spawnZ = hero.Z + dz;
+            var release = new AirShotRelease(hero.AirShotReleaseHand, hero.AirShotReleaseNumber, _airRow.SubType, spawnX, spawnY, spawnZ);
+            double pitchCorrection = _airAim.PitchCorrectionDegrees(hero, release);
+            double yawCorrection = _airAim.YawCorrectionDegrees(hero, release);
             ScatterOffset scatter = HeroShotRoom ? DrawScatter(_airTemplate) : default;    // M3b-1:一颗子弹抽一次;子弹已满就不开枪、也不抽
-            // 发射角 = .ptl 基准角 + IAirShotAim 的修正 + 散布(HeroProjectile.ComposeAngles);水平方向的瞄准修正是 M3b-2 的口子,这里恒 0
-            var shot = new HeroProjectile(_airTemplate, _airRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft, correction, ground: false,
-                yawCorrectionDegrees: 0.0, scatter: scatter);
+            // 发射角 = .ptl 基准角 + IAirShotAim 的修正(偏航加 a0、俯仰加 a1)+ 散布(HeroProjectile.ComposeAngles)
+            var shot = new HeroProjectile(_airTemplate, _airRow.SubType, spawnX, spawnY, spawnZ, hero.FacingLeft, pitchCorrection, ground: false,
+                yawCorrectionDegrees: yawCorrection, scatter: scatter);
             if (AddHeroShot(shot))
             {
                 AddAirMuzzleEffects(hero, release);                        // M3b-1:枪口火光与枪种附加特效(RoomCombat.MuzzleFlash.cs)
@@ -130,7 +136,8 @@ namespace Dnf.Play
         private IAirShotAim _airAim = DefaultAirShotAim.Instance;
 
         /// <summary>
-        /// 空中开枪序列的瞄准与开火后回调(M3b-2 的换件口,与 <see cref="GroundShotAim"/> 同构;缺省 <see cref="DefaultAirShotAim"/>:发射角不修正、开火后什么也不做)。设成 null 回到缺省。
+        /// 空中开枪序列的瞄准与开火后回调(换件口,与 <see cref="GroundShotAim"/> 同构;枪手档案 + 装了子弹数据的会话缺省装配自动瞄准 <see cref="GunnerAimController"/>,见 <see cref="UseHeroShots"/>;
+        /// 没装过的会话是 <see cref="DefaultAirShotAim"/>:发射角不修正、开火后什么也不做)。设成 null 回到 <see cref="DefaultAirShotAim"/>。
         /// </summary>
         public IAirShotAim AirShotAim
         {

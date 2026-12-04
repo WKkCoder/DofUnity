@@ -487,16 +487,18 @@ public class GroundShotSequenceTests : IDisposable
     [Fact]
     public void AStanceSourceReplacesTheDefaultRuleAndGetsTheKeysAtEachShootingStep()
     {
-        // 自动瞄准(M3b)的换件口:委托在进入每个射击步(三发连发 + 终结弹)时被问一次,拿到当时的方向键;返回什么姿势就用什么
+        // 自动瞄准(M3b)的换件口:委托在进入每个射击步(三发连发 + 终结弹)时被问一次,拿到当时的方向键与"是不是终结弹"(M3b-2b 新增:只有进终结弹步时为真);返回什么姿势就用什么
         var rig = new Rig(_w, Plan());
         var asked = new List<(int Step, int DirX, int DirY)>();
+        var finishers = new List<bool>();
         var clocks = new List<long>();
         int current = -1;
-        rig.Hero.GroundShotStanceSource = (hero, dx, dy) =>
+        rig.Hero.GroundShotStanceSource = (hero, dx, dy, finisher) =>
         {
             asked.Add((current, dx, dy));
+            finishers.Add(finisher);
             clocks.Add(hero.MotionMs);          // 被问的那一刻这一步刚进入:动作时钟已清零(上一步的时钟不能漏进来)
-            return GroundStance.Down;
+            return new GroundStanceChoice(GroundStance.Down);
         };
 
         for (int i = 0; i < 110; i++)
@@ -507,6 +509,7 @@ public class GroundShotSequenceTests : IDisposable
         }
 
         Assert.Equal(new[] { (19, -1, 1), (29, -1, 1), (39, -1, 1), (99, -1, 1) }, asked);
+        Assert.Equal(new[] { false, false, false, true }, finishers);                      // 三发连发不是终结弹,只有最后一问(第 99 步进终结弹步)是
         Assert.Equal(new long[] { 0, 0, 0, 0 }, clocks);
         Assert.All(new[] { 23, 33, 43, 103 }, k => Assert.Equal(GroundStance.Down, rig.Log[k].ReleaseStance));
     }

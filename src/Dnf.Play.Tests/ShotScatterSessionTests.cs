@@ -315,12 +315,11 @@ public class ShotScatterSessionTests
 
     private sealed class FixedGroundAim : IGroundShotAim
     {
-        public double Correction;
+        public int Correction;                                                     // 选姿势时存下的俯仰整数(M3b-2b:放行时不再现算)
         public readonly List<(GroundShotRelease Release, HeroProjectile Shot)> After = new List<(GroundShotRelease, HeroProjectile)>();
 
-        public GroundStance ChooseStance(TownHero hero, int dirX, int dirY) => DefaultGroundShotAim.Instance.ChooseStance(hero, dirX, dirY);
-
-        public double PitchCorrectionDegrees(TownHero hero, GroundShotRelease release) => Correction;
+        public GroundStanceChoice ChooseStance(TownHero hero, int dirX, int dirY, bool finisher)
+            => new GroundStanceChoice(DefaultGroundShotAim.Instance.ChooseStance(hero, dirX, dirY, finisher).Stance, 0, Correction);
 
         public void AfterFire(TownHero hero, GroundShotRelease release, HeroProjectile shot) => After.Add((release, shot));
     }
@@ -332,6 +331,8 @@ public class ShotScatterSessionTests
 
         public double PitchCorrectionDegrees(TownHero hero, AirShotRelease release) => Correction;
 
+        public double YawCorrectionDegrees(TownHero hero, AirShotRelease release) => 0.0;
+
         public void AfterFire(TownHero hero, AirShotRelease release, HeroProjectile shot) => After.Add((release, shot));
     }
 
@@ -340,7 +341,7 @@ public class ShotScatterSessionTests
     {
         using var w = new GunnerLookWorld(GunShotSpec.WithShootingFeel, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[1]);                         // 第 1 把上射 .ptl:俯仰取夹具的 GroundUpPitch[1],直径 13(半径上限 6,累积 363)
-        var aim = new FixedGroundAim { Correction = 3.0 };
+        var aim = new FixedGroundAim { Correction = 3 };
         s.GroundShotAim = aim;
         s.ScatterRandom = ScatterDraws.Cycle(270, 363).Next;                       // 方位角 270°、偏角 6:偏移 (0, −6)
 
@@ -381,7 +382,7 @@ public class ShotScatterSessionTests
     {
         using var w = new GunnerLookWorld(GunShotSpec.WithShootingFeel, 2);
         RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[3]);                         // 第 3 把:没有散布,只看修正
-        Assert.Same(DefaultAirShotAim.Instance, s.AirShotAim);
+        Assert.IsType<GunnerAimController>(s.AirShotAim);                          // M3b-2b:枪手会话缺省装的是自动瞄准(旧断言是 DefaultAirShotAim:见旧断言改写表);null 才回到不修正的缺省
         s.AirShotAim = new FixedAirAim { Correction = 9.0 };
         Assert.IsType<FixedAirAim>(s.AirShotAim);
         s.AirShotAim = null;
