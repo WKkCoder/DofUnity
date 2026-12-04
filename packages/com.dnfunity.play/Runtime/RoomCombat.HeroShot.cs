@@ -97,7 +97,7 @@ namespace Dnf.Play
 
         /// <summary>
         /// 主角每"放行"一次(<see cref="TownHero.AirShotReleases"/> 加一)就开一枪:子弹出生在主角此刻的位置加上性别 × 相位的枪口偏移(<see cref="GunnerJumpShot.MuzzleOffset"/>),
-        /// 面朝主角面朝的方向,放枪声 A(<see cref="StepHeroShots"/> 每步开头调用;放行在主角更新里、同一步,所以这一步新子弹也飞第一段)。子弹已满时这一枪不开(也不放声音)。
+        /// 面朝主角面朝的方向,放枪声 A,另放枪口火光与枪种附加特效(<see cref="AddAirMuzzleEffects"/>)(<see cref="StepHeroShots"/> 每步开头调用;放行在主角更新里、同一步,所以这一步新子弹也飞第一段)。子弹已满时这一枪不开(也不放声音、不放火光)。
         /// </summary>
         private void FireReleasedShots()
         {
@@ -121,6 +121,7 @@ namespace Dnf.Play
                 yawCorrectionDegrees: 0.0, scatter: scatter);
             if (AddHeroShot(shot))
             {
+                AddAirMuzzleEffects(hero, release);                        // M3b-1:枪口火光与枪种附加特效(RoomCombat.MuzzleFlash.cs)
                 _sounds.Add(_airRow.FireSoundA, SoundCueKind.Effect);      // 枪声取行里的第一条(占位:第二条与命中声标签读下来了、这一版不用)
                 _airAim.AfterFire(hero, release, shot);
             }

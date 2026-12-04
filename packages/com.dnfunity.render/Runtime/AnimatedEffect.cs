@@ -107,12 +107,24 @@ namespace Dnf.Render
             Z = z;
         }
 
-        /// <summary>播放推进 <paramref name="deltaMs"/> 毫秒。</summary>
+        private double _rate = 1.0;
+
+        /// <summary>
+        /// 播放速率(缺省 1.0,即 <see cref="Advance"/> 给多少毫秒就走多少):<see cref="Advance"/> 把时间乘它再累加。设成不是正的有限数(0、负数、NaN、无穷)时按 1.0。
+        /// 枪口火光用它:原版创建后立刻把火光的速率设成主角当前动画的速率(M3b-1)。别处创建的特效不碰它,缺省行为与以前一字不差。
+        /// </summary>
+        public double Rate
+        {
+            get { return _rate; }
+            set { _rate = value > 0.0 && !double.IsInfinity(value) ? value : 1.0; }
+        }
+
+        /// <summary>播放推进 <paramref name="deltaMs"/> 毫秒(乘上 <see cref="Rate"/>);负的时间不倒带。</summary>
         public void Advance(double deltaMs)
         {
             if (deltaMs > 0.0)
             {
-                AgeMs += deltaMs;
+                AgeMs += deltaMs * _rate;
             }
         }
 

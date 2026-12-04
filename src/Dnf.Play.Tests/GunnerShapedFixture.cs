@@ -1074,6 +1074,14 @@ internal sealed class GunnerShapedFixture : IDisposable
         return TestData.BuildAni(new[] { image }, loop ? new (ushort, byte[])[] { (0, new byte[] { 1 }) } : new (ushort, byte[])[0], specs);
     }
 
+    /// <summary>M3b-1(B):火光与烟尘的合成 .ani:一帧、<paramref name="delayMs"/> 毫秒、不循环、没有框;帧偏移 (-3, -4)。</summary>
+    private static byte[] BuildEffectAni(string image, int delayMs)
+    {
+        var frame = new TestData.AniFrameSpec { ImageIndex = 0, FrameIndex = 0, X = -3, Y = -4 };
+        frame.Props.Add((12, TestData.LE32(delayMs)));
+        return TestData.BuildAni(new[] { image }, new (ushort, byte[])[0], new List<TestData.AniFrameSpec> { frame });
+    }
+
     private void AddShotData(List<(string Name, byte[] Data)> scripts, List<(string Name, byte[] Data)> images, string chrPath, string root, string jobTag)
     {
         GunShotSpec spec = _pendingShots;
@@ -1333,6 +1341,22 @@ internal sealed class GunnerShapedFixture : IDisposable
                 feel[subType] = Gun(subType);
             }
             ScatterGuns = feel;
+        }
+
+        // M3b-1(B)追加:枪口火光(十二个)与火枪烟尘(四个)的合成动画:单帧、不循环、时长编的,图用子弹的图;只有对应开关的规格才放,别的世界的数据一个字节没动
+        if (spec.MuzzleFlash)
+        {
+            foreach (string file in GunShots.FlashFiles)
+            {
+                scripts.Add((GunShots.FlashDirectory + file, BuildEffectAni("Gtest/Shot/Bullet.img", GunShots.FlashMs)));
+            }
+        }
+        if (spec.MuzzleSmoke)
+        {
+            foreach (string file in GunShots.SmokeFiles)
+            {
+                scripts.Add((GunShots.SmokeDirectory + file, BuildEffectAni("Gtest/Shot/Bullet.img", GunShots.SmokeMs)));
+            }
         }
 
         // M3a(B)追加:门控缺一条的五把枪(只有地面链的规格才放;行与第 0 把标准枪同形,只差那一条:下射或上射 .ptl 读不到、整数块只有九个、上射或下射槽是空串)

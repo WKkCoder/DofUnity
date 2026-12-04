@@ -10,7 +10,7 @@ using Dnf.Render;
 // 子弹数据装了、枪手档案、穿着资料表里有行的枪、上射与下射两份 .ptl 都读得出子弹配方、行里五个整数读得出方案;缺一个就返回 null,主角仍打近战普攻,一字不变);
 // 主角每"放行"一次(GroundShotReleases 加一)会话就开一枪:出生点 = 主角位置 + 性别 × 姿势的枪口偏移(终结弹再加一份,GunnerGroundShot.MuzzleOffset),
 // 子弹配方取行里上射或下射的 .ptl(速度、俯仰角、寿命、落地方式都来自它),一次放行一颗子弹;连发放枪声 A、终结弹放枪声 B(行里的两条标签);
-// 自动瞄准与开火后特效留给 M3b:IGroundShotAim 三个小口子(选姿势、发射角修正、开火后回调),缺省是"全无目标"(DefaultGroundShotAim)。
+// 自动瞄准留给 M3b-2:IGroundShotAim 三个小口子(选姿势、发射角修正、开火后回调),缺省是"全无目标"(DefaultGroundShotAim);枪口火光与枪种附加特效在 RoomCombat.MuzzleFlash.cs(M3b-1)。
 namespace Dnf.Play
 {
     public sealed partial class RoomCombatSession
@@ -161,7 +161,7 @@ namespace Dnf.Play
         /// <summary>
         /// 主角每"放行"一次(<see cref="TownHero.GroundShotReleases"/> 加一)就开一枪(<see cref="StepHeroShots"/> 每步开头调用):子弹出生在主角此刻的位置加上性别 × 姿势的枪口偏移
         /// (终结弹再加一份,<see cref="GunnerGroundShot.MuzzleOffset"/>),面朝主角面朝的方向,配方取这一发姿势的上射或下射 .ptl,发射角加上 <see cref="IGroundShotAim"/> 的修正;
-        /// 一次放行一颗子弹;连发放枪声 A、终结弹放枪声 B(行里的两条标签,占位:枪声的其余规则是 M3b 的事)。子弹已满时这一枪不开(也不放声音、不回调)。
+        /// 一次放行一颗子弹;连发放枪声 A、终结弹放枪声 B(行里的两条标签),另放枪口火光与枪种附加特效(<see cref="AddGroundMuzzleEffects"/>)。子弹已满时这一枪不开(也不放声音、不放火光、不回调)。
         /// </summary>
         private void FireGroundShots()
         {
@@ -187,6 +187,7 @@ namespace Dnf.Play
                 yawCorrectionDegrees: 0.0, scatter: scatter);
             if (AddHeroShot(shot))
             {
+                AddGroundMuzzleEffects(hero, release);       // M3b-1:枪口火光与枪种附加特效(RoomCombat.MuzzleFlash.cs)
                 _sounds.Add(release.IsFinisher ? _groundRow.FireSoundB : _groundRow.FireSoundA, SoundCueKind.Effect);
                 _groundAim.AfterFire(hero, release, shot);
             }
