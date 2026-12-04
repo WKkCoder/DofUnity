@@ -19,8 +19,11 @@ namespace Dnf.Play.Tests;
 /// 女 0 号枪(开火延迟 × 0.75 → tA 30、间隔 × 0.75 → 45 即 tB 75,挥击速度 × 1.25 → 挥击 1 160、挥击 2 400,终结弹的 tEnd 175):
 /// 0 → 160 → 240 → 310 → 390 → 790 → 960 → 1190,放行在 190、270、340、820。
 /// </para>
+/// <para>
+/// 这个类分两个文件:本文件是"该过的过、该报的报"的主路径;<c>GunnerGroundCheckTests.Sabotage.cs</c> 是变异守卫(逐项弄坏一份好的观察、单拎出来的小判据、探测里要会话出点事才走得到的分支)。
+/// </para>
 /// </summary>
-public class GunnerGroundCheckTests
+public partial class GunnerGroundCheckTests
 {
     private static readonly HeroStrikeInfo Fallback = new HeroStrikeInfo(-9, 0, false);
 
