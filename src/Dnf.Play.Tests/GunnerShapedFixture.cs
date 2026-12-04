@@ -1346,8 +1346,9 @@ internal sealed class GunnerShapedFixture : IDisposable
                 for (int g = 0; g < 4; g++)
                 {
                     // 四帧:首帧定住(时长 = 定住 + 1 到 4,分得出是哪一个)、帧 1 与帧 2 是放行之后的动作、末帧定住;
-                    // 真数据的射击动作没有攻击框,这里只给"连发 A 上射"的帧 1、帧 2 各放一个(虚构的),用来证明射击步里近战判定根本不看动画里的框(见 TownHero.GroundShotStrikeless)
-                    (ushort Type, int[] Values)? trap = g == 0 ? StrikeBox : ((ushort Type, int[] Values)?)null;
+                    // 真数据的射击动作没有攻击框,这里只给"连发 A 上射"的帧 1、帧 2 各放一个宽框(虚构的:比挥击 1 的框伸得远),用来证明射击步里近战判定根本不看动画里的框
+                    // (见 TownHero.GroundShotStrikeless:站在宽框里、挥击 1 的框够不着的怪物,只会被子弹打到)
+                    (ushort Type, int[] Values)? trap = g == 0 ? WideStrikeBox : ((ushort Type, int[] Values)?)null;
                     int hold = GunShots.GroundHoldMs + 1 + g;
                     scripts.Add((ChrDir + files[g], BuildAni(bodyImage, false, (0, hold, true, null), (1, GunShots.GroundShotFrame1Ms, true, trap),
                         (0, GunShots.GroundShotFrame2Ms, true, trap), (1, hold, true, null))));

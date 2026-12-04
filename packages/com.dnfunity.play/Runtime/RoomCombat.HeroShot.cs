@@ -56,6 +56,7 @@ namespace Dnf.Play
                 hero.AirShotPlanSource = PlanAirShot;
                 hero.AirShotAttackHeld = AttackKeyHeld;
                 UseGunnerAttackSpeed(data);          // M3a A:枪手的攻击动画倍率改取攻速属性 S / 1000(RoomCombat.GroundShot.cs)
+                UseGroundShot(hero);                 // M3a B:地面开枪链的方案、攻击键、姿势三个委托(RoomCombat.GroundShot.cs)
             }
         }
 
@@ -183,6 +184,7 @@ namespace Dnf.Play
         private void StepHeroShots(double deltaMs)
         {
             FireReleasedShots();
+            FireGroundShots();               // M3a C:地面开枪链的放行(RoomCombat.GroundShot.cs)
             for (int i = 0; i < _heroShots.Count; i++)
             {
                 _heroShots[i].Update(deltaMs);

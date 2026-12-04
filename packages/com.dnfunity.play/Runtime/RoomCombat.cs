@@ -2697,7 +2697,7 @@ namespace Dnf.Play
             BodyKeyFlags(hero);
             ApplyKeyFlags(hero);
             StepBodyHit(hero);
-            if (!hero.IsAttacking || OwnStrikeless(hero))
+            if (!hero.IsAttacking || OwnStrikeless(hero) || hero.GroundShotStrikeless)      // 地面开枪链的射击与换弹步没有近战攻击框(M3a)
             {
                 _evalSwing = -1;
                 return;

@@ -115,10 +115,16 @@ namespace Dnf.Play
     public sealed class HeroProjectile
     {
         private readonly HeroProjectileTemplate _template;
+        private readonly double _horizontalSpeed;
+        private readonly double _verticalSpeed;
         private AnimatedEffect _effect;
 
         /// <param name="gun">这把枪的种类(武器的 [sub type]),只用来记账与日志。</param>
-        public HeroProjectile(HeroProjectileTemplate template, int gun, double x, double y, double z, bool facingLeft)
+        /// <param name="pitchCorrectionDegrees">
+        /// 发射角修正(度,加在模板的俯仰角上;M3a 地面开枪链留给 M3b 自动瞄准的口子)。0(缺省)时水平与竖直速度就是模板算好的那两个值,与加这个参数之前一字不差;
+        /// 不是有限数的(NaN、无穷)按 0。
+        /// </param>
+        public HeroProjectile(HeroProjectileTemplate template, int gun, double x, double y, double z, bool facingLeft, double pitchCorrectionDegrees = 0.0)
         {
             _template = template ?? throw new ArgumentNullException(nameof(template));
             Gun = gun;
@@ -126,9 +132,34 @@ namespace Dnf.Play
             Y = y;
             Z = z;
             FacingLeft = facingLeft;
+            if (double.IsNaN(pitchCorrectionDegrees) || double.IsInfinity(pitchCorrectionDegrees))
+            {
+                pitchCorrectionDegrees = 0.0;
+            }
+            PitchCorrectionDegrees = pitchCorrectionDegrees;
+            if (pitchCorrectionDegrees == 0.0)
+            {
+                _horizontalSpeed = template.HorizontalSpeed;
+                _verticalSpeed = template.VerticalSpeed;
+            }
+            else
+            {
+                double radians = (template.PitchDegrees + pitchCorrectionDegrees) * Math.PI / 180.0;
+                _horizontalSpeed = template.Speed * Math.Cos(radians);
+                _verticalSpeed = template.Speed * Math.Sin(radians);
+            }
         }
 
         public HeroProjectileTemplate Template => _template;
+
+        /// <summary>发射角修正(度);0 是按模板的俯仰角飞。</summary>
+        public double PitchCorrectionDegrees { get; }
+
+        /// <summary>这一颗实际的水平分量(像素/秒,朝左时 x 方向取负):修正为 0 时就是模板的 <see cref="HeroProjectileTemplate.HorizontalSpeed"/>。</summary>
+        public double HorizontalSpeed => _horizontalSpeed;
+
+        /// <summary>这一颗实际的竖直分量(像素/秒,正向上):修正为 0 时就是模板的 <see cref="HeroProjectileTemplate.VerticalSpeed"/>。</summary>
+        public double VerticalSpeed => _verticalSpeed;
 
         /// <summary>这把枪的种类(武器的 [sub type])。</summary>
         public int Gun { get; }
@@ -161,8 +192,8 @@ namespace Dnf.Play
                 return;
             }
             double seconds = deltaMs / 1000.0;
-            X += (FacingLeft ? -1.0 : 1.0) * _template.HorizontalSpeed * seconds;
-            Z += _template.VerticalSpeed * seconds;
+            X += (FacingLeft ? -1.0 : 1.0) * _horizontalSpeed * seconds;
+            Z += _verticalSpeed * seconds;
             AgeMs += deltaMs;
             _effect?.Advance(deltaMs);
             _effect?.MoveTo(X, Y, Z);

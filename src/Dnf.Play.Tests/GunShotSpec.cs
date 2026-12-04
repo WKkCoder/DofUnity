@@ -215,7 +215,8 @@ internal static class GunShots
 
     /// <summary>
     /// 地面链的五个动作(角色脚本 <c>[etc motion]</c> 的下标 0 到 4):连发 A 上射、连发 A 下射、终结弹 B 上射、终结弹 B 下射(各四帧:首帧定住、帧 1 与帧 2 是放行之后的动作、末帧定住),换弹(两帧)。
-    /// 四个射击动作的首帧时长各差 1(<see cref="GroundHoldMs"/> + 1 到 + 4),用首帧时长就分得出此刻播的是哪一个;动作里都没有攻击框。
+    /// 四个射击动作的首帧时长各差 1(<see cref="GroundHoldMs"/> + 1 到 + 4),用首帧时长就分得出此刻播的是哪一个;真数据的射击与换弹动作没有攻击框,这里也没有,
+    /// 唯一的例外是连发 A 上射的帧 1、帧 2 各有一个虚构的宽攻击框(<see cref="GunnerShapedFixture.WideStrikeBox"/>),用来证明射击步里近战判定不看动画里的框。
     /// </summary>
     public const string ShootAUpAni = "animation/gs_ga_up.ani";
 
