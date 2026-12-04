@@ -25,6 +25,13 @@ public class GroundShotSessionTests
         return w.CreateSession(weapon == null ? w.NewHero() : w.NewHeroWearing(weapon), false, monsterXs);
     }
 
+    private static List<string> Log(RoomCombatSession s)
+    {
+        var log = new List<string>();
+        s.DrainGunShotLog(log);
+        return log;
+    }
+
     private readonly record struct Snap(int Step, long Fired, int Flying, HeroMotion Motion, GroundShotStep Gs, bool Active, int Hits, int ShotHits, double X, double Z, bool FacingLeft, string File);
 
     /// <summary>每一步的输入:默认只在第 0 步按一下攻击键(边沿)、攻击键不按着。</summary>
@@ -311,14 +318,31 @@ public class GroundShotSessionTests
         rig.Run(82);
 
         Assert.Single(s.HeroShots);
-        var log = new List<string>();
-        s.DrainGunShotLog(log);
-        Assert.Empty(log);
+        Assert.Empty(Log(s));
         rig.Run(1);
         Assert.Empty(s.HeroShots);
-        s.DrainGunShotLog(log);
-        Assert.Equal(new[] { RoomCombatSession.GunShotLogLine(2, 0, false) }, log);
-        Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0", log[0]);
+        List<string> log = Log(s);
+        Assert.Equal(new[] { RoomCombatSession.GunShotLogLine(2, 0, false, false) }, log);
+        Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=0", log[0]);        // 地面开枪链的子弹 air=0(空中序列的是 air=1)
+    }
+
+    [Fact]
+    public void GroundAndAirBulletsOfOneSessionAreToldApartByTheAirFieldInTheLog()
+    {
+        // 先在地面点一下(第 23 步放行,第 82 步到寿命没打中:air=0);第 100 步起跳、第 112 步在空中按攻击键(空中序列一发,没打中:air=1);行按子弹消失的先后
+        using var w = new GunnerLookWorld(GunShotSpec.WithGroundChain, 2);
+        RoomCombatSession s = Gunner(w, w.Fx.ShotGuns[0]);
+        var rig = new Rig(s);
+
+        rig.Run(100);
+        for (int i = 0; i < 200; i++)
+        {
+            rig.Step(0, 0, i == 12, i == 0, false);
+        }
+
+        Assert.Equal(2, s.HeroShotsFired);
+        Assert.Empty(s.HeroShots);
+        Assert.Equal(new[] { RoomCombatSession.GunShotLogLine(2, 0, false, false), RoomCombatSession.GunShotLogLine(2, 0, false, true) }, Log(s));
     }
 
     // ------------------------------------------------------------------ 命中:挥击的近战框、射击步没有近战框、子弹打怪
@@ -354,6 +378,7 @@ public class GroundShotSessionTests
         Assert.Equal((1, 1), (rig.Log[26].ShotHits, rig.Log[26].Hits));
         Assert.False(s.Monsters[0].IsAlive);
         Assert.Equal((1, 1), (s.HeroShotHits, s.Hits));
+        Assert.Equal(new[] { RoomCombatSession.GunShotLogLine(2, 0, true, false) }, Log(s));      // 打中就消失的那颗:hit=1 air=0
     }
 
     // ------------------------------------------------------------------ 门控:缺一条就是近战普攻

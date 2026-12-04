@@ -180,7 +180,7 @@ namespace Dnf.Play
             bool down = release.Stance == GroundStance.Down;
             GunnerGroundShot.MuzzleOffset(_profile.Job == JobCombatProfile.FemaleGunnerJob, down, release.IsFinisher, hero.FacingLeft, out double dx, out double dy, out double dz);
             double correction = _groundAim.PitchCorrectionDegrees(hero, release);
-            var shot = new HeroProjectile(down ? _groundDown : _groundUp, _groundRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft, correction);
+            var shot = new HeroProjectile(down ? _groundDown : _groundUp, _groundRow.SubType, hero.X + dx, hero.Y + dy, hero.Z + dz, hero.FacingLeft, correction, ground: true);
             if (AddHeroShot(shot))
             {
                 _sounds.Add(release.IsFinisher ? _groundRow.FireSoundB : _groundRow.FireSoundA, SoundCueKind.Effect);

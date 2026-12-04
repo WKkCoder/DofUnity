@@ -371,7 +371,7 @@ internal static class GunnerShoot
         session.DrainGunShotLog(report.Log);
         if (report.Hit)
         {
-            report.Once = report.Log.Count(line => line.EndsWith(" hit=1", StringComparison.Ordinal)) == report.ShotHits;
+            report.Once = report.Log.Count(line => line.EndsWith(" hit=1 air=1", StringComparison.Ordinal)) == report.ShotHits;
         }
         return report;
     }
@@ -688,7 +688,7 @@ internal static class GunnerShoot
                 tally.Check(flight.Vanished, name + " 的子弹飞完之后还有没消失的");
                 tally.Check(flight.Cause != null && flight.EndAgeMs <= template.LifeMs + StepMs, name + " 第一发子弹消失的原因对不上(不是寿命、落地或动画播完,或超过寿命一步以上)");
                 tally.Check(!flight.Hit, name + " 在空房间里的子弹却记成打中了东西");
-                string miss = RoomCombatSession.GunShotLogLine(job, row.SubType, false);
+                string miss = RoomCombatSession.GunShotLogLine(job, row.SubType, false, true);
                 tally.Check(flight.Log.Count == flight.Shots && flight.Log.All(line => line == miss),
                     name + " 的开枪日志行不对(" + flight.Log.Count + " 行,开了 " + flight.Shots + " 枪;每颗该是一行\"没打中\")");
             }
@@ -757,8 +757,8 @@ internal static class GunnerShoot
                 tally.Check(found.Popup, label + " 打中怪物的那一步没有放出伤害数字");
                 tally.Check(found.Gone, label + " 打中之后那颗子弹没有同一步消失");
                 tally.Check(found.Once, label + " 有一颗子弹的命中记了不止一次");
-                string hitLine = RoomCombatSession.GunShotLogLine(job, row.SubType, true);
-                string missLine = RoomCombatSession.GunShotLogLine(job, row.SubType, false);
+                string hitLine = RoomCombatSession.GunShotLogLine(job, row.SubType, true, true);
+                string missLine = RoomCombatSession.GunShotLogLine(job, row.SubType, false, true);
                 tally.Check(found.Log.Count == found.Shots && found.Log.Count(line => line == hitLine) == found.ShotHits && found.Log.All(line => line == hitLine || line == missLine),
                     label + " 的开枪日志行不对(" + found.Log.Count + " 行,开了 " + found.Shots + " 枪、命中 " + found.ShotHits + " 次;每颗一行,打中的是\"打中\"那一行)");
             }

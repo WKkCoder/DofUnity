@@ -35,7 +35,7 @@ public class GunnerShootCheckTests
         return w.CreateSession(weapon == null ? w.NewHero() : w.NewHeroWearing(weapon), false, monsterXs);
     }
 
-    private static string LogLine(int job, int gun, int hit) => "DNF_ONLINE stage=dungeon event=gunshot job=" + job + " gun=" + gun + " hit=" + hit;
+    private static string LogLine(int job, int gun, int hit) => "DNF_ONLINE stage=dungeon event=gunshot job=" + job + " gun=" + gun + " hit=" + hit + " air=1";     // M3a:行尾多了 air 字段,空中序列的子弹都是 air=1
 
     /// <summary>
     /// 独立于 <see cref="GunnerShoot.Fly"/> 的落地步:同样的起跳、同样的按键(离地后一直按到落地),自己数到主角第一次回到地面的那一步(按下攻击键的那一步是第 0 步)。
@@ -473,7 +473,7 @@ public class GunnerShootCheckTests
 
         Assert.True(r.Hit);
         Assert.Equal(1, r.ShotHits);                                    // 主角第一颗打中近处的怪物
-        Assert.Equal(2, r.Log.Count(line => line.EndsWith("hit=1", StringComparison.Ordinal)));      // 日志里却有两行"打中"
+        Assert.Equal(2, r.Log.Count(line => line.EndsWith("hit=1 air=1", StringComparison.Ordinal)));      // 日志里却有两行"打中"(M3a:行尾多了 air 字段)
         Assert.False(r.Once);
     }
 

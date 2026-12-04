@@ -91,7 +91,7 @@ public class HeroShotSessionTests
         return log;
     }
 
-    private static string LogLine(int job, int gun, int hit) => "DNF_ONLINE stage=dungeon event=gunshot job=" + job + " gun=" + gun + " hit=" + hit;
+    private static string LogLine(int job, int gun, int hit) => "DNF_ONLINE stage=dungeon event=gunshot job=" + job + " gun=" + gun + " hit=" + hit + " air=1";     // M3a:行尾多了 air 字段,G-2b 的空中子弹都是 air=1
 
     // ------------------------------------------------------------------ 开枪:位置、朝向、枪声
 
@@ -1068,9 +1068,12 @@ public class HeroShotSessionTests
     [Fact]
     public void TheLogLineHasOnlyEnumWordsAndIntegers()
     {
-        Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0", RoomCombatSession.GunShotLogLine(2, 0, false));
-        Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=5 gun=4 hit=1", RoomCombatSession.GunShotLogLine(5, 4, true));
-        Assert.Matches(@"^DNF_ONLINE stage=dungeon event=gunshot job=\d+ gun=\d+ hit=[01]$", RoomCombatSession.GunShotLogLine(2, 3, true));
+        // 旧断言(G-2b):行尾是 hit=。新断言(M3a F):行尾多一个 air 字段(空中序列的子弹 air=1,地面开枪链的 air=0),前面的字段不变
+        Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=1", RoomCombatSession.GunShotLogLine(2, 0, false, true));
+        Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=5 gun=4 hit=1 air=1", RoomCombatSession.GunShotLogLine(5, 4, true, true));
+        Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=0", RoomCombatSession.GunShotLogLine(2, 0, false, false));
+        Assert.Equal("DNF_ONLINE stage=dungeon event=gunshot job=5 gun=4 hit=1 air=0", RoomCombatSession.GunShotLogLine(5, 4, true, false));
+        Assert.Matches(@"^DNF_ONLINE stage=dungeon event=gunshot job=\d+ gun=\d+ hit=[01] air=[01]$", RoomCombatSession.GunShotLogLine(2, 3, true, false));
     }
 
     [Fact]
