@@ -242,6 +242,36 @@ namespace Dnf.Play
         public ThrowRecipe Recipe { get; }
     }
 
+    /// <summary>
+    /// 按职业作用域登记的一条普通(多段、身体命中、放对象一族)技能配方(神枪手线 M5a),连同它的匿名号备注与射击链取消类别。
+    /// 与 <see cref="JobBuffEntry"/> 一族同款:配方只对登记的那个职业生效,同一 (职业, 技能号) 重复登记后者覆盖前者。
+    /// 取消类别(<see cref="GunnerShotCancelClass"/>)随条目登记、不做可变的全局表:槽建好时由 <see cref="SkillRecipes.ShotCancelOf"/> 取出放在槽上。
+    /// </summary>
+    public sealed class JobRecipeEntry
+    {
+        public JobRecipeEntry(int job, SkillRecipe recipe, string label, GunnerShotCancelClass shotCancel = GunnerShotCancelClass.None)
+        {
+            if (job < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(job), "职业编号不能为负");
+            }
+            Job = job;
+            Recipe = recipe ?? throw new ArgumentNullException(nameof(recipe));
+            Label = label ?? throw new ArgumentNullException(nameof(label));
+            ShotCancel = shotCancel;
+        }
+
+        public int Job { get; }
+
+        public SkillRecipe Recipe { get; }
+
+        /// <summary>登记备注用的匿名号(如 "S58");只给检查命令与测试按号取项用,不参与任何游戏逻辑。</summary>
+        public string Label { get; }
+
+        /// <summary>这条技能在射击链里的取消类别(缺省 <see cref="GunnerShotCancelClass.None"/>:链里放不出)。</summary>
+        public GunnerShotCancelClass ShotCancel { get; }
+    }
+
     internal readonly struct JobSkillKey : IEquatable<JobSkillKey>
     {
         public JobSkillKey(int job, int skillId)
@@ -278,9 +308,11 @@ namespace Dnf.Play
         private Dictionary<JobSkillKey, BuffRecipe> _jobBuffs;
         private Dictionary<JobSkillKey, GuardRecipe> _jobGuards;
         private Dictionary<JobSkillKey, ThrowRecipe> _jobThrows;
+        private Dictionary<JobSkillKey, JobRecipeEntry> _jobRecipes;
         private IReadOnlyList<JobBuffEntry> _jobBuffList;
         private IReadOnlyList<JobGuardEntry> _jobGuardList;
         private IReadOnlyList<JobThrowEntry> _jobThrowList;
+        private IReadOnlyList<JobRecipeEntry> _jobRecipeList;
 
         /// <summary>按职业作用域登记的跨职业 0x11 增益条目数(不含通用基类增益与首职业旧专属槽)。</summary>
         public int JobBuffCount => _jobBuffList == null ? 0 : _jobBuffList.Count;
@@ -300,10 +332,29 @@ namespace Dnf.Play
         /// <summary>按职业作用域登记的全部 0x0d 投掷条目。</summary>
         public IReadOnlyList<JobThrowEntry> AllJobThrows => _jobThrowList ?? Array.Empty<JobThrowEntry>();
 
+        /// <summary>按职业作用域登记的普通(多段 / 身体命中 / 放对象)技能配方条目数(神枪手线 M5a;不含首职业的旧专属多段表 <see cref="All"/>)。</summary>
+        public int JobRecipeCount => _jobRecipeList == null ? 0 : _jobRecipeList.Count;
+
+        /// <summary>按职业作用域登记的全部普通技能配方条目(登记顺序,同一 (职业, 技能号) 只留最后一条)。</summary>
+        public IReadOnlyList<JobRecipeEntry> AllJobRecipes => _jobRecipeList ?? Array.Empty<JobRecipeEntry>();
+
+        /// <summary>
+        /// 这个职业登记的这条普通技能配方在射击链里的取消类别;没有登记(含首职业的旧专属多段表里的技能)返回 <see cref="GunnerShotCancelClass.None"/>。
+        /// </summary>
+        public GunnerShotCancelClass ShotCancelOf(int job, int skillId)
+        {
+            if (_jobRecipes != null && _jobRecipes.TryGetValue(new JobSkillKey(job, skillId), out JobRecipeEntry entry))
+            {
+                return entry.ShotCancel;
+            }
+            return GunnerShotCancelClass.None;
+        }
+
         /// <summary>
         /// 复制一份并追加按职业作用域隔离的跨职业配方(不改动原实例)。同一 (job, skillId) 重复传入时后者覆盖前者。
         /// </summary>
-        public SkillRecipes WithJobScoped(IEnumerable<JobBuffEntry> jobBuffs = null, IEnumerable<JobGuardEntry> jobGuards = null, IEnumerable<JobThrowEntry> jobThrows = null)
+        public SkillRecipes WithJobScoped(IEnumerable<JobBuffEntry> jobBuffs = null, IEnumerable<JobGuardEntry> jobGuards = null, IEnumerable<JobThrowEntry> jobThrows = null,
+            IEnumerable<JobRecipeEntry> jobRecipes = null)
         {
             var buffs = _jobBuffs == null ? new Dictionary<JobSkillKey, BuffRecipe>() : new Dictionary<JobSkillKey, BuffRecipe>(_jobBuffs);
             var buffList = _jobBuffList == null ? new List<JobBuffEntry>() : new List<JobBuffEntry>(_jobBuffList);
@@ -317,6 +368,10 @@ namespace Dnf.Play
             var throwList = _jobThrowList == null ? new List<JobThrowEntry>() : new List<JobThrowEntry>(_jobThrowList);
             MergeScoped(jobThrows, nameof(jobThrows), e => e.Job, e => e.Recipe, r => r.SkillId, throws, throwList);
 
+            var recipes = _jobRecipes == null ? new Dictionary<JobSkillKey, JobRecipeEntry>() : new Dictionary<JobSkillKey, JobRecipeEntry>(_jobRecipes);
+            var recipeList = _jobRecipeList == null ? new List<JobRecipeEntry>() : new List<JobRecipeEntry>(_jobRecipeList);
+            MergeScoped(jobRecipes, nameof(jobRecipes), e => e.Job, e => e, e => e.Recipe.SkillId, recipes, recipeList);
+
             SkillRecipes copy = (SkillRecipes)MemberwiseClone();
             copy._jobBuffs = buffs;
             copy._jobBuffList = buffList.AsReadOnly();
@@ -324,6 +379,8 @@ namespace Dnf.Play
             copy._jobGuardList = guardList.AsReadOnly();
             copy._jobThrows = throws;
             copy._jobThrowList = throwList.AsReadOnly();
+            copy._jobRecipes = recipes;
+            copy._jobRecipeList = recipeList.AsReadOnly();
             return copy;
         }
 
@@ -356,9 +413,16 @@ namespace Dnf.Play
             }
         }
 
-        /// <summary>按职业作用域查多段技能配方:目前仅首职业(0)有专属多段表,非首职业返回 null 以免 1..168 撞号。</summary>
+        /// <summary>
+        /// 按职业作用域查多段技能配方:先查这个职业自己登记的普通配方(<see cref="AllJobRecipes"/>,神枪手线 M5a);没有再走旧规则——
+        /// 首职业(0)有专属多段表(<see cref="Find(int)"/>),其余职业返回 null 以免 1..168 撞号。
+        /// </summary>
         public SkillRecipe Find(int job, int skillId)
         {
+            if (_jobRecipes != null && _jobRecipes.TryGetValue(new JobSkillKey(job, skillId), out JobRecipeEntry scoped))
+            {
+                return scoped.Recipe;
+            }
             return job == EquipRules.SwordmanJob ? Find(skillId) : null;
         }
 
@@ -478,7 +542,7 @@ namespace Dnf.Play
                     new SkillObjectSpec(objectId: 20018, stage: 0, frame: 0, damageRateColumn: 0, damageFixedColumn: 0),
                 });
 
-            return AttachGunnerDefaults(baseRecipes.WithJobScoped(      // 神枪手线 M4:枪手系两个职业的增益九条,登记在 SkillRecipes.Gunner.cs
+            return AttachGunnerAttackDefaults(AttachGunnerDefaults(baseRecipes.WithJobScoped(      // 神枪手线 M4:枪手系两个职业的增益九条,登记在 SkillRecipes.Gunner.cs;M5a:主动技能第一批,登记在 SkillRecipes.GunnerAttack.cs
                 jobBuffs: new[]
                 {
                     new JobBuffEntry(0, job0And9Buff38),
@@ -498,7 +562,7 @@ namespace Dnf.Play
                 {
                     new JobThrowEntry(0, job0And9Throw32),
                     new JobThrowEntry(9, job0And9Throw32),
-                }));
+                })));
         }
     }
 }

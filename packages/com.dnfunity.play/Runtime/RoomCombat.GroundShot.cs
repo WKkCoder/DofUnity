@@ -91,13 +91,40 @@ namespace Dnf.Play
             set { _groundAim = value ?? DefaultGroundShotAim.Instance; }
         }
 
-        /// <summary>装上子弹数据时(<see cref="UseHeroShots"/>,只对枪手档案)把地面链的三个委托挂到主角上:方案、攻击键按着吗、上/下姿势。</summary>
+        /// <summary>
+        /// 装上子弹数据时(<see cref="UseHeroShots"/>,只对枪手档案)把地面链的三个委托挂到主角上:方案、攻击键按着吗、上/下姿势;
+        /// 再挂两个神枪手线 M5a 的口子:链里"无条件取消"的闸门(<see cref="TownHero.ShotCancelGate"/>:技能槽登记的取消类是无条件取消才放行)、
+        /// 技能簿的开枪方案探针(<see cref="HeroSkills.ShotPlanProbe"/>:无副作用,算技能的挥击速度与收枪速度千分)。别的会话(剑魂、没有子弹数据)不走这里,两个口子都是空的。
+        /// </summary>
         private void UseGroundShot(TownHero hero)
         {
             _groundReleasesSeen = hero.GroundShotReleases;
             hero.GroundShotPlanSource = PlanGroundShot;
             hero.GroundShotAttackHeld = AttackKeyHeld;
             hero.GroundShotStanceSource = ChooseGroundStance;
+            hero.ShotCancelGate = ShotCancelAllows;
+            Skills.ShotPlanProbe = ProbeShotPlan;
+        }
+
+        /// <summary>开枪链里按了技能 <paramref name="skillId"/>:这个技能槽登记的取消类放不放行(见 <see cref="GunnerShotCancel.Allows"/>);不在技能簿里就不放行。</summary>
+        private bool ShotCancelAllows(int skillId)
+        {
+            HeroSkillSlot slot = Skills.SlotOfSkill(skillId);
+            return GunnerShotCancel.Allows(slot == null ? GunnerShotCancelClass.None : slot.ShotCancel);
+        }
+
+        /// <summary>
+        /// 此刻的开枪方案(无副作用的探针,给技能簿算挥击速度与收枪速度千分):条件与 <see cref="PlanGroundShot"/> 的方案那一步一致
+        /// (装了子弹数据、枪手档案、穿着资料表里有行的枪、行里五个整数读得出方案),但不碰链的姿势记录(<c>_groundRow</c> 等)、也不要求上/下射 .ptl 读得出。没有方案返回 null。
+        /// </summary>
+        private GroundShotPlan ProbeShotPlan(TownHero hero)
+        {
+            if (_shotData == null || _profile == null || !JobCombatProfile.IsGunner(_profile.Job))
+            {
+                return null;
+            }
+            GunInfoRow row = GunRowOf(_shotData.GunInfo, hero);
+            return row == null ? null : GunnerGroundShot.PlanFor(row, _profile.Job == JobCombatProfile.FemaleGunnerJob, GunnerSpeedNow(), _shotData.GunnerRates);
         }
 
         private GroundStanceChoice ChooseGroundStance(TownHero hero, int dirX, int dirY, bool finisher)

@@ -23,7 +23,7 @@ namespace Dnf.Play
         AttackKey = 4,
     }
 
-    /// <summary>动画播完之后状态还要保持多久的两种算法。</summary>
+    /// <summary>动画播完之后状态还要保持多久的几种算法。</summary>
     public enum SkillHoldKind
     {
         /// <summary>动画播完后再等 N 毫秒(进入块把"动画总时长 + N"记下来,守卫等状态计时器到它才结束,0x00cd6f40、0x00cc21e8)。</summary>
@@ -31,6 +31,14 @@ namespace Dnf.Play
 
         /// <summary>整段至少持续 N 毫秒:动画比它短就等到它,动画比它长以动画为准(逐帧块按固定毫秒推进、到点才换下一段)。</summary>
         AtLeast,
+
+        /// <summary>
+        /// 从动画某一帧的开头起算(神枪手线 M5a,枪手状态 0x1f 的进入前块):状态在状态计时器走到
+        /// "<see cref="SkillStageHold.Frame"/> 帧开头的墙钟毫秒 + [static data][<see cref="SkillStageHold.StaticIndex"/>] × 1000 ÷ 收枪速度千分" 时结束,
+        /// 不看动画播没播完——比动画总时长早就截断动画,比它晚就定在最后一帧等到那一刻(<see cref="SkillBodyHitRules.HoldUntilFromFrameMs"/>)。
+        /// 起手时一次算好存在主角身上(<see cref="TownHero.SkillStateEndMs"/>),这一种不能与按帧结束(<see cref="SkillStageSpec.EndFrame"/>)混用。
+        /// </summary>
+        FromFrameStart,
     }
 
     /// <summary>
@@ -118,20 +126,28 @@ namespace Dnf.Play
     /// <summary>一段播完之后的保持,见 <see cref="SkillHoldKind"/>;毫秒数取 [static data] 的第 <see cref="StaticIndex"/> 个数。</summary>
     public sealed class SkillStageHold
     {
-        public SkillStageHold(int stage, SkillHoldKind kind, int staticIndex)
+        public SkillStageHold(int stage, SkillHoldKind kind, int staticIndex, int frame = 0)
         {
             if (stage < 0 || staticIndex < 0)
             {
                 throw new ArgumentException("段号与下标都不能为负");
             }
+            if (frame < 0)
+            {
+                throw new ArgumentException("帧号不能为负", nameof(frame));
+            }
             Stage = stage;
             Kind = kind;
             StaticIndex = staticIndex;
+            Frame = frame;
         }
 
         public int Stage { get; }
         public SkillHoldKind Kind { get; }
         public int StaticIndex { get; }
+
+        /// <summary>只有 <see cref="SkillHoldKind.FromFrameStart"/> 看:从这一帧(从 0 数)的开头起算;别的种类不看它。</summary>
+        public int Frame { get; }
     }
 
     /// <summary>
@@ -381,9 +397,14 @@ namespace Dnf.Play
         /// <summary>
         /// 保持到状态计时器的哪个毫秒数为止:<see cref="SkillHoldKind.AfterAnimation"/> 是动画墙钟时长加 <paramref name="value"/>(负数当 0),
         /// <see cref="SkillHoldKind.AtLeast"/> 是动画时长与 <paramref name="value"/> 里大的那个。
+        /// 没有这两种以外的算法:<see cref="SkillHoldKind.FromFrameStart"/> 要多个参数,走 <see cref="HoldUntilFromFrameMs"/>,传到这里抛 <see cref="ArgumentException"/>。
         /// </summary>
         public static long HoldUntilMs(SkillHoldKind kind, double animationMs, int value)
         {
+            if (kind == SkillHoldKind.FromFrameStart)
+            {
+                throw new ArgumentException("从某一帧起算的保持不能只凭动画时长算,用 HoldUntilFromFrameMs", nameof(kind));
+            }
             long anim = (long)animationMs;
             if (kind == SkillHoldKind.AfterAnimation)
             {
@@ -423,6 +444,19 @@ namespace Dnf.Play
         {
             double r = rate > 0.0 ? rate : 1.0;
             return (int)(animationMs * 100.0 / (r * 100.0));
+        }
+
+        /// <summary>
+        /// 从某一帧起算的保持(<see cref="SkillHoldKind.FromFrameStart"/>,神枪手线 M5a)保持到状态计时器的哪个毫秒数:
+        /// <see cref="FrameStartWallMs"/>(那一帧开头以前的动画毫秒 <paramref name="frameStartAnimationMs"/> 按有效播放倍率 <paramref name="rate"/> 折成墙钟)
+        /// 加 <paramref name="value"/> × 1000 ÷ <paramref name="reloadPermille"/>(整数除法,收枪速度千分;不为正按中性 1000)。
+        /// <paramref name="value"/> 是 [static data] 里的"恢复时间"毫秒,负数当 0;被除数先用 64 位算,取值再大也不溢出。
+        /// </summary>
+        public static long HoldUntilFromFrameMs(int frameStartAnimationMs, double rate, int value, int reloadPermille)
+        {
+            int permille = reloadPermille > 0 ? reloadPermille : 1000;
+            long recovery = (long)Math.Max(0, value) * 1000L / permille;
+            return FrameStartWallMs(frameStartAnimationMs, rate) + recovery;
         }
     }
 }

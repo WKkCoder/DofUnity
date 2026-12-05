@@ -72,6 +72,13 @@ namespace Dnf.Render
         /// </summary>
         public GroundShotStanceProvider GroundShotStanceSource { get; set; }
 
+        /// <summary>
+        /// 开枪链里"这个技能能不能取消链直接放"的闸门(神枪手线 M5a;参数是技能编号,返回 true 就放行)。缺省 null = 链里不放行任何技能(与以前一字不差);
+        /// 只有玩法层在枪手会话里挂上它(按技能槽登记的取消类放行,见 <see cref="CanBeginSkillFor"/>)。闸门只在链在走(<see cref="GroundShotActive"/>)、
+        /// 主角没有腾空、受伤、倒地时被问到;放行后 <see cref="BeginSkillMotion"/> 先清链再放技能,不放行的技能照旧"腾不出手"。
+        /// </summary>
+        public Func<int, bool> ShotCancelGate { get; set; }
+
         /// <summary>开枪链在走:这一轮普攻拿到了方案、动作都读到了,并且还是普攻状态(受击等打断后为 false)。</summary>
         public bool GroundShotActive => _gRunning && Motion == HeroMotion.Attack;
 

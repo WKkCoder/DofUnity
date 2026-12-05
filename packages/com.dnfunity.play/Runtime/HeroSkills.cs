@@ -80,6 +80,12 @@ namespace Dnf.Play
         /// <summary>多段技能的配方(证据 E-129);不是配方技能为 null。</summary>
         public SkillRecipe Recipe { get; internal set; }
 
+        /// <summary>
+        /// 这个技能在射击链(枪手地面普攻 5 步链)里的取消类别(神枪手线 M5a):建槽时取自职业作用域的普通配方登记(<see cref="SkillRecipes.ShotCancelOf"/>),
+        /// 没登记为 <see cref="GunnerShotCancelClass.None"/>(链里放不出)。会话据此回答主角的 <see cref="TownHero.ShotCancelGate"/>。
+        /// </summary>
+        public GunnerShotCancelClass ShotCancel { get; internal set; }
+
         /// <summary>增益类技能的放法(E-141);不是增益类技能为 null。增益类技能没有配方(没有多段动作与攻击信息)。</summary>
         public BuffRecipe Buff { get; internal set; }
 
@@ -400,7 +406,7 @@ namespace Dnf.Play
             }
         }
 
-        /// <summary>首职业(0)下这个技能编号有没有实现放法(兼容旧一参签名,等价于 <see cref="IsImplemented(int, int)"/> 传首职业)。</summary>
+        /// <summary>首职业(0)下这个技能编号有没有实现放法(兼容旧一参签名,等价于 <see cref="IsImplemented(int, int)"/> 传首职业;别的职业用两参的)。</summary>
         public static bool IsImplemented(int skillId)
         {
             return IsImplemented(EquipRules.SwordmanJob, skillId);
@@ -408,7 +414,8 @@ namespace Dnf.Play
 
         /// <summary>
         /// 指定职业 <paramref name="job"/> 下技能编号 <paramref name="skillId"/> 有没有实现放法:
-        /// 基类共享项(后跳、倒地起身与基类通用 0x11 增益)对全部非负职业生效;首职业手写项与局部表仅对首职业生效;其余按 (job, skillId) 作用域查表。
+        /// 基类共享项(后跳、倒地起身与基类通用 0x11 增益)对全部非负职业生效;首职业手写项与旧的局部多段表仅对首职业生效;
+        /// 其余按 (job, skillId) 作用域查表(增益、防御姿态、投掷,以及 M5a 起职业作用域登记的普通多段 / 身体命中 / 放对象配方 <see cref="SkillRecipes.AllJobRecipes"/>)。
         /// </summary>
         public static bool IsImplemented(int job, int skillId)
         {
@@ -536,6 +543,7 @@ namespace Dnf.Play
             SkillRecipe recipe = table.Find(job, def.Id)?.ExpandFor(def);        // 逐击连段类按这个技能的击数展开(状态 0x27)
             slot.Buff = table.FindBuff(job, def.Id);                             // 增益类技能(E-141/阶段 2a):含基类通用与本职业专属 0x11 增益
             slot.Guard = table.FindGuard(job, def.Id);                           // 防御姿态类技能(E-164/阶段 2a):按职业作用域隔离
+            slot.ShotCancel = table.ShotCancelOf(job, def.Id);                   // 射击链取消类别(M5a):随职业作用域的普通配方登记,没登记为 None
             if (recipe != null)
             {
                 // 配方技能:逐段取攻击信息(角色 [etc attack info] 的下标)与伤害数(.skl [level info] 当前等级的两列),特效取技能预载表的下标(证据 E-129)
@@ -1048,7 +1056,7 @@ namespace Dnf.Play
             return Math.Max(0, slot.Def.GetStatic(r.MultiHitCountIndex, false));
         }
 
-        private static bool BeginStage(HeroSkillSlot slot, int stage, TownHero hero, int heldX, int heldY, bool chain, int multiHitWindows = 0)
+        private bool BeginStage(HeroSkillSlot slot, int stage, TownHero hero, int heldX, int heldY, bool chain, int multiHitWindows = 0)
         {
             SkillStageSpec spec = slot.Recipe.Stages[stage];
             Slide(slot, hero, heldX, heldY, out double speed, out double accel);
@@ -1069,14 +1077,66 @@ namespace Dnf.Play
                 hold = (int)Math.Ceiling(rise.DurationMs * (hero.AttackAnimationRate > 0.0 ? hero.AttackAnimationRate : 1.0));
             }
             SkillLeapPlan leap = LeapPlanOf(slot, spec);
+            double rateScale = StageRateScale(slot, hero);                       // 神枪手线 M5a:配方没写变速来源(既有配方全是)就是 1.0,与以前逐位一致
+            double endMs = StageEndMs(slot, stage, spec, hero, rateScale);       // 同上:没配"从某帧起算的保持"就是 -1(不设)
             bool began = chain
-                ? hero.ChainSkillMotion(slot.SkillId, spec.MotionIndex, speed, accel, hold, spec.EndFrame, rearmWindows: multiHitWindows, rise: rise, leap: leap)
-                : hero.BeginSkillMotion(slot.SkillId, spec.MotionIndex, speed, accel, hold, spec.EndFrame, multiHitWindows, rise, leap);
+                ? hero.ChainSkillMotion(slot.SkillId, spec.MotionIndex, speed, accel, hold, spec.EndFrame, rateScale: rateScale, rearmWindows: multiHitWindows, rise: rise, leap: leap, endMs: endMs)
+                : hero.BeginSkillMotion(slot.SkillId, spec.MotionIndex, speed, accel, hold, spec.EndFrame, multiHitWindows, rise, leap, rateScale, endMs);
             if (began && spec.Warp != null)
             {
                 ApplyWarp(slot, spec.Warp, hero);
             }
             return began;
+        }
+
+        /// <summary>
+        /// 此刻主角的开枪方案的无副作用探针(神枪手线 M5a):枪手会话里由 <see cref="RoomCombatSession"/> 挂上(同一份枪表数据、同一个攻速,但不动链的姿势记录);
+        /// 没挂、没穿枪、读不到方案时没有或返回 null。技能只在两处用它:挥击速度千分(<see cref="SkillRateKind.SwingPermille"/>)与收枪速度千分
+        /// (<see cref="SkillHoldKind.FromFrameStart"/> 的除数);没有方案时两个都取中性 1000(占位)。
+        /// </summary>
+        public Func<TownHero, GroundShotPlan> ShotPlanProbe { get; set; }
+
+        private int SwingPermilleOf(TownHero hero)
+        {
+            GroundShotPlan plan = ShotPlanProbe?.Invoke(hero);
+            return plan != null && plan.SwingPermille > 0 ? plan.SwingPermille : SkillRateRules.NeutralPermille;
+        }
+
+        private int ReloadPermilleOf(TownHero hero)
+        {
+            GroundShotPlan plan = ShotPlanProbe?.Invoke(hero);
+            return plan != null && plan.ReloadPermille > 0 ? plan.ReloadPermille : SkillRateRules.NeutralPermille;
+        }
+
+        /// <summary>
+        /// 这一段的动画变速系数(神枪手线 M5a,<see cref="SkillRecipe.RateSource"/>):来源为 None(缺省)不问任何东西直接 1.0。
+        /// </summary>
+        private double StageRateScale(HeroSkillSlot slot, TownHero hero)
+        {
+            SkillRateSource source = slot.Recipe.RateSource;
+            if (source.Kind == SkillRateKind.None)
+            {
+                return 1.0;
+            }
+            int swingPermille = source.Kind == SkillRateKind.SwingPermille ? SwingPermilleOf(hero) : SkillRateRules.NeutralPermille;
+            return SkillRateRules.RateScaleOf(source, slot.Def, slot.Level, swingPermille, hero.AttackAnimationRate);
+        }
+
+        /// <summary>
+        /// 这一段的"状态结束墙钟毫秒"(神枪手线 M5a):配了"从某帧起算的保持"(<see cref="SkillHoldKind.FromFrameStart"/>)就是
+        /// <see cref="SkillBodyHitRules.HoldUntilFromFrameMs"/>(那一帧开头以前的动画毫秒按有效倍率折墙钟,加恢复毫秒 × 1000 ÷ 收枪速度千分);
+        /// 没配、读不到技能定义时返回 -1(不设,走动画自然结束)。有效倍率 = 主角的动画倍率 × 这一段的变速系数,与主角算动画时间用的同一个数。
+        /// </summary>
+        private double StageEndMs(HeroSkillSlot slot, int stage, SkillStageSpec spec, TownHero hero, double rateScale)
+        {
+            SkillStageHold hold = slot.Recipe.BodyHit?.HoldOf(stage);
+            if (hold == null || hold.Kind != SkillHoldKind.FromFrameStart || slot.Def == null)
+            {
+                return -1.0;
+            }
+            double heroRate = hero.AttackAnimationRate > 0.0 ? hero.AttackAnimationRate : 1.0;
+            double rate = heroRate * (rateScale > 0.0 ? rateScale : 1.0);
+            return SkillBodyHitRules.HoldUntilFromFrameMs(hero.EtcFrameStartMs(spec.MotionIndex, hold.Frame), rate, slot.Def.GetStatic(hold.StaticIndex, false), ReloadPermilleOf(hero));
         }
 
         /// <summary>

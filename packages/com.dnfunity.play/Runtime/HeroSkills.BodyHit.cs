@@ -75,6 +75,8 @@ namespace Dnf.Play
         /// <summary>
         /// 段尾保持(<see cref="SkillBodyHitSpec.Holds"/>):这一段的动画已经播完、本来要结束(或自动接下一段)的那一刻问到这里,
         /// 状态计时器还没到保持的毫秒数就返回 true,技能继续占着主角;到了返回 false。保持的基准是整段动画的墙钟时长,所以带结束帧的段不要配保持。
+        /// 从某一帧起算的保持(<see cref="SkillHoldKind.FromFrameStart"/>,神枪手线 M5a)例外:它的结束时刻起手时已经算好、存在主角身上
+        /// (<see cref="TownHero.SkillStateEndMs"/>),这里只看状态计时器有没有走到它(没存到就不保持)。
         /// </summary>
         public bool Holding(TownHero hero)
         {
@@ -87,6 +89,11 @@ namespace Dnf.Play
             if (hold == null || slot.Def == null)
             {
                 return false;
+            }
+            if (hold.Kind == SkillHoldKind.FromFrameStart)
+            {
+                double end = hero.SkillStateEndMs;
+                return end >= 0.0 && hero.MotionMs < end;
             }
             double animationMs = hero.EtcMotionDurationMs(slot.Recipe.Stages[hero.SkillStage].MotionIndex);
             long until = SkillBodyHitRules.HoldUntilMs(hold.Kind, animationMs, slot.Def.GetStatic(hold.StaticIndex, false));
