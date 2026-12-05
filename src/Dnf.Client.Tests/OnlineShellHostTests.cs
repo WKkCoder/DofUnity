@@ -444,6 +444,10 @@ public sealed class OnlineShellHostTests
         rig.Tick(new OnlineShellFrameInput { Escape = true });
         rig.Tick();
 
+        // 释放在后台线程上做,宿主的 Dispose 最多只等它一秒:线程池被占满时一秒不够。先有界等到释放发生(与同类用例一致),
+        // 再留一小段让"万一多出来的第二次释放"也落地(原先靠 Dispose 等全部后台释放做完来兜住),最后断言恰好一次
+        Assert.True(port.WaitDisposed());
+        Thread.Sleep(100);
         Assert.Equal(1, port.DisposeCount);
         Assert.False(rig.Rig.Backend.HasSession);
         Assert.Equal(OnlineShellStage.InGame, rig.Host.Stage);
