@@ -526,6 +526,12 @@ namespace Dnf.Cli
             "      近战挥击与基线逐对相等;打光并淡出之后回到基线。(c) 限时增益(S21 到 S25)列一张\"哪类命中会变\"的布尔表(空中跳射命中、地面子弹命中、近战命中),与登记的条件逐格对账:只在跳射生效的只改跳射命中、\n" +
             "      只在左轮生效的只在左轮上改(且只改暴击的那一击)、没有攻击力项的不变、白名单是空表的永不变。某类命中在样本里不暴击时降级为只核对\"不变\",降级会打印出来。任何一项不满足退出码为 1。\n" +
             "      只打印个数、匿名号与\"变 / 不变 / 通过\"这类词,不打印技能号、伤害、弹药、百分比、枪表整数与怪物编号;跑完约几分钟(每个职业 × 每种枪各跑几百个会话)。\n" +
+            "  dnf gunner-fixture --only-job 2|5 [--level N] [--dump <文件>] [gun=<种类>] [batch=1|2] [level=N] [print]\n" +
+            "      神枪手线 V1(本地回环\"神枪手窗口验证台\"的夹具挑选),只读本机数据、不联网:给回环假服 dnf-netfake 的第一个角色挑一套枪手夹具——一把这个职业能穿、等级够得上、副本里每个动作都画得全的枪\n" +
+            "      (与 gunner-check shoot / wire 同一个候选逻辑;gun= 点名枪的种类,缺省 0)、登记表里的九条增益与那条被动(等级取主角等级下能学到的最高级;主行只有六格,所以分两批:batch=1 或 2;\n" +
+            "      没进主行的接着放扩展行,被动只进已学)、主角等级(缺省取能解锁全部技能的最低等级与 gunner-check wire 同口径的下限里较大的一个,封顶是等级上限;--level N 或 level=N 可改,低于某条技能的解锁等级就报错)。\n" +
+            "      默认什么都不打印:不给 --dump 与 print 就只做挑选与自检、打印个数。--dump 把给假服的 --job --level --equip --skill --sp 一行一个写进文件(只有本人可读写),由 tools/play-gunner-loopback.sh 取走;\n" +
+            "      print 把它们打印在终端。注意:参数里是真实的物品号与技能号,只在终端看、只交给下游进程,不要抄进入库的文件、日志或文档;终端汇总只有个数与枚举词。任何一项不满足退出码为 1。\n" +
             "  dnf enhance-check [--seed N]\n" +
             "      强化、附魔、套装、品级(r15-enhance):读强化表(Etc/upgrade.etc、Etc/amplifyupgrade.etc)、品级样本与整份物品清单,检查结构(表读得进来、惩罚类型与概率在服务端的取值范围、每个稀有度总是成功能升到封顶、\n" +
             "      总是失败时惩罚与表一致、失败频率落在期望附近;套装穿齐才生效、少一件不生效;附魔卡有部位表;真实装备穿上后汇总等于各件加叠加项之和)。环境变量 DNF_ENHANCE_DUMP 给了目录就把表、物品、品级、抽档的规范文本写进去,\n" +
@@ -1111,6 +1117,7 @@ namespace Dnf.Cli
                 case "job-look-check":
                     return JobLookCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
                 case "gunner-check": return GunnerCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts, positional);
+                case "gunner-fixture": return GunnerFixture.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts, positional);
                 case "enhance-check":
                     return EnhanceCheck.Run(Locator.Resolve(opts.DnfDir, opts.OutDir), opts);
                 case "title-check":
