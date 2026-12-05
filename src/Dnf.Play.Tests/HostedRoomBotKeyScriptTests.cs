@@ -258,6 +258,11 @@ public sealed class HostedRoomBotKeyScriptTests : IDisposable
     [InlineData("7.9:none,8:jump")]
     [InlineData("9.9:none,10:jump")]
     [InlineData("59.9:none,60:jump")]
+    // 按心跳整数倍生成的整串小数(生成出来的时间表常长这样):朴素的"毫秒数除以步长向上取整"在这些点上会差一拍,窗口起止要按 Poll 同一个比较修正
+    [InlineData("0.5166666666666667:jump")]                         // 第 31 拍;取整会判成第 32 拍(晚一拍)
+    [InlineData("4.133333333333334:none,4.183333333333334:jump")]   // 第 248、251 拍;取整会判成 249、252
+    [InlineData("0.05000000000000001:jump")]                        // 第 4 拍;取整会判成第 3 拍(早一拍)
+    [InlineData("0.10000000000000002:jump")]                        // 第 7 拍;取整会判成第 6 拍
     public void Every_script_time_lands_on_the_first_beat_whose_clock_reaches_it_including_the_last_item(string text)
     {
         // 末项也要落在窗口里:8 秒 = 第 480 拍,480 × 步长在浮点里是 8000.000000000001(略大于 8000),若窗口按"拍时刻不超过末项时刻"算,窗口会少这一拍、末项的跳跃永远发不出去

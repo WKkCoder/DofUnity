@@ -182,6 +182,52 @@ public sealed class GunShotLogPumpMuzzleTests
     }
 
     [Fact]
+    public void A_pistol_moves_only_the_flash_field()
+    {
+        // 左轮没有烟尘:两种动画都在的世界里每开一枪只有 flashes+1
+        using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleEffects, 2);
+        RoomCombatSession s = w.CreateSession(w.NewHeroWearing(w.Fx.ShotGuns[0]), false);
+        var received = new List<string>();
+        var pump = new GunShotLogPump(() => s, received.Add, muzzleCounts: true);
+
+        for (int i = 0; i < Steps; i++)
+        {
+            Step(s, i);
+            pump.Pump();
+        }
+
+        Assert.Equal(
+            new[]
+            {
+                Muzzle(1, 0, 0), Muzzle(2, 0, 0), Muzzle(3, 0, 0), Muzzle(4, 0, 0), Muzzle(5, 0, 0), Muzzle(6, 0, 0),
+            },
+            MuzzleLines(received));
+    }
+
+    [Fact]
+    public void A_flash_that_cannot_be_placed_moves_only_the_missing_field()
+    {
+        // 世界里没有火光与烟尘动画(WithShootingFeel):左轮每开一枪只有 missing+1(没有烟尘可少),另外两个数一直是 0
+        using var w = new GunnerLookWorld(GunShotSpec.WithShootingFeel, 2);
+        RoomCombatSession s = w.CreateSession(w.NewHeroWearing(w.Fx.ShotGuns[0]), false);
+        var received = new List<string>();
+        var pump = new GunShotLogPump(() => s, received.Add, muzzleCounts: true);
+
+        for (int i = 0; i < Steps; i++)
+        {
+            Step(s, i);
+            pump.Pump();
+        }
+
+        Assert.Equal(
+            new[]
+            {
+                Muzzle(0, 0, 1), Muzzle(0, 0, 2), Muzzle(0, 0, 3), Muzzle(0, 0, 4), Muzzle(0, 0, 5), Muzzle(0, 0, 6),
+            },
+            MuzzleLines(received));
+    }
+
+    [Fact]
     public void Several_changes_between_two_pumps_give_one_line_with_the_latest_values_after_the_gunshot_lines()
     {
         using var w = new GunnerLookWorld(GunShotSpec.WithMuzzleFlashOnly, 2);
