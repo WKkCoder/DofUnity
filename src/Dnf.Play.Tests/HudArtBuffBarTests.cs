@@ -97,6 +97,18 @@ public class HudArtBuffBarTests
     }
 
     [Fact]
+    public void The_slot_art_backdrop_carries_its_own_offset_like_the_extension_slots_do()
+    {
+        HudArt art = Art(s => s.Frames[(HudArt.ExtensionSlotImage, HudArt.ExtensionSlotFrame)] = HudArtTests.Coded(28, 28, 70, 3, 2));
+
+        List<SceneSprite> list = Draw(art, new[] { Timed(1.0, frame: 0) });
+
+        SceneSprite slot = Only(list, "hud-buff-slot");
+        Assert.Equal((6 + 3, 8 + 2), (slot.ScreenX, slot.ScreenY));                    // 背景图自带的偏移照加(与扩展槽的背景同一个口径)
+        Assert.Equal((6, 8), (Only(list, "hud-buff-icon").ScreenX, Only(list, "hud-buff-icon").ScreenY));   // 图标不受背景偏移影响
+    }
+
+    [Fact]
     public void The_icon_block_lands_on_the_cell_origin_whatever_offset_the_frame_carries()
     {
         HudArt art = Art(s => s.Frames[(Key, 0)] = HudArtTests.Coded(28, 28, 100, 3, 2));
@@ -266,11 +278,18 @@ public class HudArtBuffBarTests
         yield return new object[] { Image, 50 };                                           // 图包里有这个图、没有这一帧
         yield return new object[] { "Character/Gunner/Test/Other.img", 0 };                // 图包里没有这个图
         yield return new object[] { "Character/Gunner/Test/Empty.img", 0 };                // 帧是 0 × 0
+        yield return new object[] { "Character/Gunner/Test/ZeroWide.img", 0 };             // 帧宽 0、高 28:只有一个方向为空也算没图
+        yield return new object[] { "Character/Gunner/Test/ZeroTall.img", 0 };             // 帧宽 28、高 0
     }
 
     private static HudArt ArtWithEmptyFrame()
     {
-        return Art(s => s.Frames[("sprite/character/gunner/test/empty.img", 0)] = new SpriteFrame(0, 0, 0, 0, 28, 28, Array.Empty<byte>()));
+        return Art(s =>
+        {
+            s.Frames[("sprite/character/gunner/test/empty.img", 0)] = new SpriteFrame(0, 0, 0, 0, 28, 28, Array.Empty<byte>());
+            s.Frames[("sprite/character/gunner/test/zerowide.img", 0)] = new SpriteFrame(0, 28, 0, 0, 28, 28, Array.Empty<byte>());
+            s.Frames[("sprite/character/gunner/test/zerotall.img", 0)] = new SpriteFrame(28, 0, 0, 0, 28, 28, Array.Empty<byte>());
+        });
     }
 
     [Theory]

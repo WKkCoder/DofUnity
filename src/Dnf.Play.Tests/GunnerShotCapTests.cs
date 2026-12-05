@@ -203,6 +203,18 @@ public sealed class GunnerShotCapPureTests
         Assert.Equal(0, GunnerBuffRules.JumpShotCapBonus(buffs, gunKind));
     }
 
+    [Fact]
+    public void AnUnknownGunKindReadsNothingEvenFromAnEntryCarryingTheNoStatSentinel()
+    {
+        // 枪种读不出属性号时 ShotCapStatOf 给 -1;消费者不能拿 -1 去匹配条目——哪怕有一条(登记里不会有、手工造的)条目的属性号恰好是 -1
+        Assert.Equal(-1, GunnerBuffRules.ShotCapStatOf(GunKinds.Unknown));
+        var buffs = new HeroBuffs();
+        Custom(buffs, 931, Cap(GunKinds.Unknown, 7.0, condition: BuffCondition.None));
+        Assert.Equal(0, GunnerBuffRules.JumpShotCapBonus(buffs, GunKinds.Unknown));
+        Assert.Equal(0, GunnerBuffRules.JumpShotCapBonus(buffs, 99));
+        Assert.Equal(0, GunnerBuffRules.JumpShotCapBonus(buffs, GunKinds.Auto));            // 别的枪种当然也不读它
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]

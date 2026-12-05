@@ -852,9 +852,10 @@ public sealed class GunnerBuffsCheckTests
 
     // ------------------------------------------------------------------ M4X:S21 的发数上限项"成套"核对(合成配方,手算;每个比较的两侧各有失败样本)
 
-    private static BuffStatEntry CapItem(int kind, int column, BuffValueMode mode = BuffValueMode.Sum, BuffCondition condition = BuffCondition.JumpShotOnly, int staticIndex = -1, int stat = -1)
+    private static BuffStatEntry CapItem(int kind, int column, BuffValueMode mode = BuffValueMode.Sum, BuffCondition condition = BuffCondition.JumpShotOnly, int staticIndex = -1, int stat = -1,
+        bool keepColumn = false)
     {
-        return new BuffStatEntry(stat >= 0 ? stat : GunnerBuffRules.ShotCapStatOf(kind), staticIndex, staticIndex >= 0 ? -1 : column, 1.0, mode, condition, UnwiredCategory.ShotCap);
+        return new BuffStatEntry(stat >= 0 ? stat : GunnerBuffRules.ShotCapStatOf(kind), staticIndex, staticIndex >= 0 && !keepColumn ? -1 : column, 1.0, mode, condition, UnwiredCategory.ShotCap);
     }
 
     private static BuffStatEntry[] FiveCaps(int firstColumn = 2)
@@ -868,7 +869,7 @@ public sealed class GunnerBuffsCheckTests
         return extras.Length == 0 ? recipe : recipe.WithExtraStats(extras);
     }
 
-    /// <summary>(名字, 配方, 该不该算成套)。成套的 4 个、不成套的 14 个;表的大小在 <see cref="TheShotCapSampleTableKeepsItsSize"/> 里钉住。</summary>
+    /// <summary>(名字, 配方, 该不该算成套)。成套的 5 个、不成套的 16 个;表的大小在 <see cref="TheShotCapSampleTableKeepsItsSize"/> 里钉住。</summary>
     private static IEnumerable<(string Name, BuffRecipe Recipe, bool WellFormed)> ShotCapSamples()
     {
         BuffStatEntry[] good = FiveCaps();
@@ -876,11 +877,14 @@ public sealed class GunnerBuffsCheckTests
         yield return ("只有别的属性号", TimedWith(901, SyntheticExtra(-1, 2, UnwiredCategory.RobotStrength)), true);
         yield return ("五项成套(列 2 到 6)", TimedWith(901, good), true);
         yield return ("五项成套但整体右移(列 4 到 8)", TimedWith(901, FiveCaps(4)), true);
+        yield return ("五项成套且从第 0 列起(列 0 到 4)", TimedWith(901, FiveCaps(0)), true);
         yield return ("缺最后一个枪种", TimedWith(901, good.Take(4).ToArray()), false);
         yield return ("缺第一个枪种", TimedWith(901, good.Skip(1).ToArray()), false);
         yield return ("多一项(同枪种再来一项)", TimedWith(901, good.Append(CapItem(4, 7)).ToArray()), false);
         yield return ("五项但有枪种重复、有枪种缺(火枪的属性号写成自动的)", TimedWith(901, good[0], good[1], CapItem(2, 4, stat: GunnerBuffRules.ShotCapStatOf(GunKinds.Auto)), good[3], good[4]), false);
+        yield return ("缺第一个枪种、最后一个枪种又多一项(列 3 到 7)", TimedWith(901, good[1], good[2], good[3], good[4], CapItem(4, 7)), false);
         yield return ("有一项取数来自静态位", TimedWith(901, good[0], good[1], CapItem(2, 0, staticIndex: 0), good[3], good[4]), false);
+        yield return ("有一项取数静态位是 0、同时还带着一个对得上的列号", TimedWith(901, good[0], good[1], CapItem(2, 4, staticIndex: 0, keepColumn: true), good[3], good[4]), false);
         yield return ("有一项取值方式是百分比", TimedWith(901, good[0], good[1], CapItem(2, 4, mode: BuffValueMode.Percent), good[3], good[4]), false);
         yield return ("有一项条件是无条件", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.None), good[3], good[4]), false);
         yield return ("有一项条件是只认左轮", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.RevolverOnly), good[3], good[4]), false);
@@ -896,9 +900,9 @@ public sealed class GunnerBuffsCheckTests
     public void TheShotCapSampleTableKeepsItsSize()
     {
         (string Name, BuffRecipe Recipe, bool WellFormed)[] samples = ShotCapSamples().ToArray();
-        Assert.Equal(18, samples.Length);
-        Assert.Equal(4, samples.Count(s => s.WellFormed));
-        Assert.Equal(14, samples.Count(s => !s.WellFormed));
+        Assert.Equal(21, samples.Length);
+        Assert.Equal(5, samples.Count(s => s.WellFormed));
+        Assert.Equal(16, samples.Count(s => !s.WellFormed));
         Assert.Equal(samples.Length, samples.Select(s => s.Name).Distinct().Count());
     }
 
