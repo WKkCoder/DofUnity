@@ -214,15 +214,20 @@ public sealed class NetFakeDefaultModeGoldenTests
         AssertGolden(Golden.ClearThenLoaded, actual);
     }
 
-    /// <summary>基线摘要(outer=外层帧数 bytes=字节数 sha256=整条字节流摘要)。</summary>
+    /// <summary>
+    /// 基线摘要(outer=外层帧数 bytes=字节数 sha256=整条字节流摘要)。
+    /// 例外:带完整结算(<c>Settle(2)</c>,即 0x22 加 0x23)的四个场景(SingleRoomAreaPair、SingleRoomNoti2、TwoRoomMove、MalformedReply)的摘要,
+    /// 在 V1-F1 修正结算通知 0x23 的经验分项字节顺序(活动类型字节从第 16 个 i32 之后挪到第 4 个 i32 之后,总长不变)之后重新生成,
+    /// 它们的外层帧数与字节数与原基线一致;其余场景(没有 0x23)的摘要仍是原基线值,一字未动。
+    /// </summary>
     private static class Golden
     {
         public const string SingleRoomAreaPair =
-            "outer=100 bytes=2758 sha256=4d51461da729291710ac6d2ba61f7a9991a83cb9cf269c20c9a8258ee05ee1dd";
+            "outer=100 bytes=2758 sha256=28a1fc95498b5e37a4b2c1dd4fe4fffaea75b796e97738755eff0ccb12ec3c83";
         public const string SingleRoomNoti2 =
-            "outer=97 bytes=2713 sha256=9e531c393f5fbc38c4da4795f4370e7014b0c3cb811688a491f70353ff4da278";
+            "outer=97 bytes=2713 sha256=fe88e689927e070c9578f9e1a4d22e1269db92ff9471afceb6444e92d01a2f53";
         public const string TwoRoomMove =
-            "outer=95 bytes=2649 sha256=59d76dcd748858cf7514f2b4dc8ec029ea53c5b18913f7ed4570f39fff2d7da2";
+            "outer=95 bytes=2649 sha256=cca34df350196e17e59ab82368fefa443adfab2289946fc1c68271c8949e1479";
         public const string MoveRefused19 =
             "outer=89 bytes=2353 sha256=6a386feae2026b6574a680fa4a8879d17ccc20b486d21f27809ed3bbab750fde";
         public const string GiveUp =
@@ -236,7 +241,7 @@ public sealed class NetFakeDefaultModeGoldenTests
         public const string SettleIncomplete =
             "outer=92 bytes=2422 sha256=e8b7bbc65bc119b4c5a9a66f7c8c170c5963f0f01c82f308028ae671610b0072";
         public const string MalformedReply =
-            "outer=94 bytes=2564 sha256=77d2eee7baf2f3ce1c3045792c042da1c148a7a84053e713baaf65f0bf97266d";
+            "outer=94 bytes=2564 sha256=1589ce7ec4b0bc311f0310b3dfcea8c302569cd1b50a940597fbf6016676387c";
         public const string MidDisconnect =
             "outer=88 bytes=2330 sha256=0e36bec19cd0e03547a71f2898125e4bb22c730cee9bc6f4db1433870edd41e6";
         public const string ClearThenLoaded =

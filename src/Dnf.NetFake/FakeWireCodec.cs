@@ -371,16 +371,29 @@ public static class FakeWireCodec
             .ToArray();
     }
 
+    /// <summary>
+    /// 通关奖励通知(0x23)的载荷。
+    /// <para>
+    /// 经验分项的线上布局以证据台账 E-415 为准(经验分项 65 字节):先 4 个 i32,再 1 个 u8 活动类型,再 12 个 i32;
+    /// 宿主解析器 <c>SettlementNoticeBParser</c> 同此(<c>ExpKindAfter = 4</c>:先读 4 个 i32,再读 u8,再读 12 个 i32)。
+    /// 假服只填前两个 i32(基础经验、评分加成经验),其余经验分项都是 0,活动类型写 1。
+    /// </para>
+    /// <para>
+    /// 活动类型字节必须夹在第 4 与第 5 个 i32 之间。早先这里写成"16 个 i32 再接 u8":总长一样,后面的字段不会错位,
+    /// 但宿主会把这个字节读成第 16 个 i32 的最高字节,结算页的"特权附加经验"就显示成一个巨大的乱数。
+    /// 往返测试(假服编码交给宿主解析器)见 Dnf.NetFake.Tests 的 FakeSettlementNoticeRoundTripTests。
+    /// </para>
+    /// </summary>
     public static byte[] BuildSettlementB23(int baseExp = 1200, int rankBonusExp = 300, int goldReward = 5500)
     {
         var b = new NoticePayloadBuilder();
-        b.I32(baseExp).I32(rankBonusExp);
-        for (int i = 2; i < 16; i++)
+        b.I32(baseExp).I32(rankBonusExp).I32(0).I32(0); // 经验分项的前 4 个 i32:基础经验、评分加成经验,其余为 0
+        b.U8(1); // 活动类型(u8),夹在第 4 与第 5 个 i32 之间
+        for (int i = 4; i < 16; i++) // 经验分项的后 12 个 i32,全为 0
         {
             b.I32(0);
         }
-        b.U8(1) // kind
-            .U8(0); // quest items count
+        b.U8(0); // quest items count
         // 4 reward slots: slot 0 status=1 goldReward, slots 1..3 status=0
         b.U8(1).I32(0).I32(goldReward);
         b.U8(0).U8(0).U8(0);
