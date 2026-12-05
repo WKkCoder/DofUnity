@@ -104,10 +104,12 @@ namespace Dnf.Play
     /// 物品快捷槽(证据 E-120):左边 6 个 28×28 的槽(<see cref="HudItemState"/>),图标取物品脚本的 [icon],右上角画件数(自己的点阵字),冷却遮罩同技能槽,
     /// 右下角的数字标签 1 到 6 来自同一张 hud.img 的 #45 条(位置与基线逐像素吻合;件数小字的位置是量出来的近似)。
     /// 疲劳条:数据有了(<see cref="HudFatigue"/>,<see cref="HeroProgress.FatigueHud"/> 取),条的图与位置没有读,所以没画。
-    /// 没做:疲劳条的绘制、状态图标、鼠标悬停与点击、球上的高光。
+    /// 增益图标栏(神枪手线 M4X,宿主界面第一版,画法在 <see cref="BuildBuffBar"/>、数据在 <see cref="BuffBarModel"/>):左上角一排 28×28 的格子,限时增益画剩余比例遮罩、弹药制画剩余发数;
+    /// 只有联网枪手的副本会话调用(<see cref="RoomCombatSession.BuffBarEntries"/>),别的路径不调,<see cref="Build"/> 一字不变;版式是本工程自己的设计,没有与原版界面对照过。
+    /// 没做:疲劳条的绘制、增益栏之外的状态图标(异常状态等)、鼠标悬停与点击、球上的高光。
     /// 取不到 hud.img 时 <see cref="TryCreate"/> 返回 null,调用方退回占位的色块血条。
     /// </summary>
-    public sealed class HudArt
+    public sealed partial class HudArt
     {
         public const string HudImage = "sprite/interface2/hud/hud.img";
         public const string LevelImage = "sprite/interface2/hud/level02.img";
@@ -703,9 +705,11 @@ namespace Dnf.Play
         /// <summary>
         /// "Lv.N" 小字用的点阵(我们自己画的,不是原版字体;原版这行字是系统字体渲染的,量到的形状:字高 5 行、笔画 1 像素、字间 1 列):
         /// "L"、"v"、"." 与数字 "1" 取自基线里量到的笔画,其余数字是照常见的 3×5 点阵自己排的(没有基线样本)。
+        /// "S"(4 宽,免得与 3 宽的 "5" 混在一起)只给增益图标栏占位方块里的匿名号用(M4X,自己排的)。
         /// </summary>
         private static readonly Dictionary<char, string[]> LabelGlyphs = new Dictionary<char, string[]>
         {
+            ['S'] = new[] { ".###", "#...", ".##.", "...#", "###." },
             ['L'] = new[] { "#..", "#..", "#..", "#..", "###" },
             ['v'] = new[] { "...", "...", "#.#", "#.#", ".#." },
             ['.'] = new[] { ".", ".", ".", ".", "#" },

@@ -83,7 +83,7 @@ namespace Dnf.Play
         /// <summary>友方机器人的移动速度百分比。</summary>
         RobotMoveSpeed,
 
-        /// <summary>跳跃射击的发射数上限(五个枪种各一列)。</summary>
+        /// <summary>跳跃射击的发射数上限(五个枪种各一列;M4X 起已有消费者 <see cref="GunnerBuffRules.JumpShotCapBonus"/>,S21 的登记里留着这个类别词作证,清单里不再列出)。</summary>
         ShotCap,
 
         /// <summary>爆炸次数上限。</summary>
@@ -269,7 +269,7 @@ namespace Dnf.Play
 
     public sealed partial class BuffRecipe
     {
-        /// <summary>登记备注用的匿名号(如 "S21");只给检查命令与测试按号取项用,不参与任何游戏逻辑。没有为空串。</summary>
+        /// <summary>登记备注用的匿名号(如 "S21");给检查命令与测试按号取项用,M4X 起增益图标栏缺图标时也把它画在占位方块里(纯显示),不参与任何游戏逻辑。没有为空串。</summary>
         public string Label { get; private set; } = "";
 
         /// <summary>主属性的取值方式(缺省 <see cref="BuffValueMode.Sum"/>)。</summary>

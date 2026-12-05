@@ -57,8 +57,9 @@ namespace Dnf.Play
         }
 
         /// <summary>
-        /// 这个 (属性号, 取值方式) 在 <see cref="Evaluate"/> 里有没有消费者(客户端的逐类型语义,E-534):
-        /// 0 与 1 两种模式都有(加和 / 倍率格);6 与 7 只认百分比;50 只认加和;其余没有。
+        /// 这个 (属性号, 取值方式) 有没有消费者(客户端的逐类型语义,E-534):
+        /// 0 与 1 两种模式都有(加和 / 倍率格,<see cref="Evaluate"/>);6 与 7 只认百分比(<see cref="Evaluate"/>);50 只认加和(<see cref="Evaluate"/>);
+        /// 五个"跳跃射击发射数上限"内部号(<see cref="ShotCapStatOf"/>)只认加和(消费者是 <see cref="JumpShotCapBonus"/>,会话问空中开枪方案时读,神枪手线 M4X);其余没有。
         /// </summary>
         public static bool IsConsumed(int statType, BuffValueMode mode)
         {
@@ -71,10 +72,72 @@ namespace Dnf.Play
                 case BuffStatIds.MagicalAttackPercent:
                     return mode == BuffValueMode.Percent;
                 case BuffStatIds.PhysicalCriticalDamage:
+                case BuffStatIds.InternalShotCapRevolver:
+                case BuffStatIds.InternalShotCapAuto:
+                case BuffStatIds.InternalShotCapMusket:
+                case BuffStatIds.InternalShotCapHandCannon:
+                case BuffStatIds.InternalShotCapBowgun:
                     return mode == BuffValueMode.Sum;
                 default:
                     return false;
             }
+        }
+
+        /// <summary>
+        /// 某个枪种(<see cref="GunKinds"/>)在 S21 里对应的"跳跃射击发射数上限"内部属性号(<see cref="BuffStatIds.InternalShotCapRevolver"/> 起五个,枪种顺序同 <see cref="GunKinds"/>);
+        /// 枪种不在 0 到 4(含 <see cref="GunKinds.Unknown"/>)返回 -1:没有这一列,增益不给这把枪加发数。
+        /// </summary>
+        public static int ShotCapStatOf(int gunKind)
+        {
+            switch (gunKind)
+            {
+                case GunKinds.Revolver:
+                    return BuffStatIds.InternalShotCapRevolver;
+                case GunKinds.Auto:
+                    return BuffStatIds.InternalShotCapAuto;
+                case GunKinds.Musket:
+                    return BuffStatIds.InternalShotCapMusket;
+                case GunKinds.HandCannon:
+                    return BuffStatIds.InternalShotCapHandCannon;
+                case GunKinds.Bowgun:
+                    return BuffStatIds.InternalShotCapBowgun;
+                default:
+                    return -1;
+            }
+        }
+
+        /// <summary>
+        /// 这一轮跳跃射击序列的发数上限要比枪表值多几发(神枪手线 M4X;规格:瞄准增益生效时上限 = 技能表这一枪种那一列 + 枪表 `[1]`,整数相加,E-517 (6)、E-520【观】)。
+        /// 读 <paramref name="buffs"/> 里生效中的增益的属性项:属性号是 <paramref name="gunKind"/> 对应的那一个(<see cref="ShotCapStatOf"/>)、取值方式是加和、
+        /// 生效条件在"这是跳射序列、枪种是 <paramref name="gunKind"/>、普攻放的"这个上下文里成立(条件判定仍只在 <see cref="ConditionHolds"/> 一处);数值相加后向零取整。
+        /// 没有增益、枪种不认得、没有这一列、和不大于 0 都返回 0(调用方据此不改上限);和超出 int 范围夹在 <see cref="int.MaxValue"/>。
+        /// 会话在序列开始、问方案的那一刻只算一次【推】(原版每发放行后都重读;序列中途增益到期不会缩短这一轮,新放的也不会加长)。
+        /// </summary>
+        public static int JumpShotCapBonus(HeroBuffs buffs, int gunKind)
+        {
+            int stat = ShotCapStatOf(gunKind);
+            if (buffs == null || stat < 0)
+            {
+                return 0;
+            }
+            var context = new GunnerShotContext(true, gunKind, 0, false, false);
+            double sum = 0.0;
+            foreach (HeroBuff buff in buffs.Active)
+            {
+                foreach (HeroBuffEntry entry in buff.Entries)
+                {
+                    if (entry.StatType == stat && entry.Mode == BuffValueMode.Sum && ConditionHolds(entry.Condition, buff.Whitelist, in context))
+                    {
+                        sum += entry.Value;
+                    }
+                }
+            }
+            double whole = Math.Truncate(sum);
+            if (!(whole > 0.0))
+            {
+                return 0;
+            }
+            return whole >= int.MaxValue ? int.MaxValue : (int)whole;
         }
 
         /// <summary>

@@ -201,12 +201,12 @@ public sealed class GunnerBuffRegistryTests
         int Placeholders(BuffRecipe r) => r.AllStatEntries().Count(e => !GunnerBuffRules.IsConsumed(e.StatType, e.Mode)) + r.UnwiredColumns.Count;
         foreach (int job in Gunners)
         {
-            Assert.Equal(5, Placeholders(BuffOf(job, "S21")));       // 五个枪种的跳跃射击发射数上限
+            Assert.Equal(0, Placeholders(BuffOf(job, "S21")));       // 五个枪种的跳跃射击发射数上限(M4X 起有消费者,不再是占位)
             Assert.Equal(1, Placeholders(BuffOf(job, "S22")));       // 浮空力那一列(只记"第 1 列、浮空力",不取数)
             Assert.Equal(4, Placeholders(BuffOf(job, "S23")));       // 机器人的生命上限、力量、智力、移动速度
             Assert.Equal(0, Placeholders(BuffOf(job, "S24")));
             Assert.Equal(1, Placeholders(BuffOf(job, "S25")));       // 命中率
-            Assert.Equal(11, BuffLabels.Sum(l => Placeholders(BuffOf(job, l))));
+            Assert.Equal(6, BuffLabels.Sum(l => Placeholders(BuffOf(job, l))));
 
             foreach (string label in BuffLabels)
             {

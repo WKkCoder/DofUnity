@@ -48,7 +48,7 @@ namespace Dnf.Play
             Unwired = new List<UnwiredColumn>(unwired ?? Array.Empty<UnwiredColumn>()).AsReadOnly();
         }
 
-        /// <summary>登记备注用的匿名号(如 "S04")。</summary>
+        /// <summary>登记备注用的匿名号(如 "S04");M4X 起增益图标栏缺图标时把它画在占位方块里(纯显示),不参与任何游戏逻辑。</summary>
         public string Label { get; }
 
         /// <summary>

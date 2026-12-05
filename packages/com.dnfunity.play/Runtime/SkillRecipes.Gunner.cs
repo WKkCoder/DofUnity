@@ -58,7 +58,8 @@ namespace Dnf.Play
 
         /// <summary>
         /// S21:攻击力百分比(列 1,进 <see cref="BuffStatIds.PhysicalAttack"/> 与 <see cref="BuffStatIds.MagicalAttack"/> 的百分比模式,取哪两个号是
-        /// <see cref="GunnerBuffRules.ChosenAttackUp"/> 一处开关),只在跳跃射击生效;列 2 到 6 是五个枪种的跳跃射击发射数上限(只落表,枪种顺序见 <see cref="GunKinds"/>)。
+        /// <see cref="GunnerBuffRules.ChosenAttackUp"/> 一处开关),只在跳跃射击生效;列 2 到 6 是五个枪种的跳跃射击发射数上限(枪种顺序见 <see cref="GunKinds"/>;
+        /// M4X 起有消费者:空中开枪序列开始时把当前枪种那一列加在枪表发数上限上,见 <see cref="GunnerBuffRules.JumpShotCapBonus"/>;类别词仍留在登记里作证)。
         /// </summary>
         public static BuffRecipe GunnerBuffS21(int skillId)
         {

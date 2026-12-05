@@ -4701,9 +4701,12 @@ namespace Dnf.Play
             {
                 _hud.Build(into, ref order, v.Level, v.Hp, v.HpMax, v.Mp, v.MpMax, SkillSlotStates(), exp, _skillBar.SkillPoints ?? Progress?.SkillPoints, ItemSlotStates(),
                     _skillBar.ExtensionStates());
-                return;
             }
-            _hud.Build(into, ref order, v.Level, v.Hp, v.HpMax, v.Mp, v.MpMax, SkillSlotStates(), exp, Progress?.SkillPoints, ItemSlotStates());
+            else
+            {
+                _hud.Build(into, ref order, v.Level, v.Hp, v.HpMax, v.Mp, v.MpMax, SkillSlotStates(), exp, Progress?.SkillPoints, ItemSlotStates());
+            }
+            AddBuffBar(into, ref order);
         }
 
         /// <summary>
