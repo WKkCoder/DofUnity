@@ -250,7 +250,7 @@ public sealed class GunnerBuffsCheckTests
         Assert.Equal("  登记:限时增益 5/5 条(0x11)、弹药制增益 4/4 条(0x0d);被动 1/1 条读得到且列数对", lines[0]);
         Assert.Equal("  逐级核对:限时增益时长列 15 个等级、弹药制增益弹药数列 12 个等级", lines[1]);
         Assert.Equal("  已落表、未接线(没有消费者)16 项:列 14 项、静态位 2 项", lines[2]);
-        Assert.Equal("  有消费者(纯函数已写)、射击链还没有调用 13 项", lines[19]);
+        Assert.Equal("  有消费者(纯函数已写)、射击链命中结算已调用 13 项", lines[19]);
         foreach (string line in lines.Skip(3).Take(16))
         {
             Assert.Matches(new Regex("^    S[0-9]{2} (列|静态位) [0-9]+ [A-Za-z]+$"), line);       // 只有匿名号、种类、序号与枚举词

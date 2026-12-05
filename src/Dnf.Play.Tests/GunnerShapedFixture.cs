@@ -157,6 +157,22 @@ internal sealed class GunnerShapedFixture : IDisposable
         return values;
     }
 
+    /// <summary>
+    /// M4W-F1:<see cref="GunShotSpec.WithSeedSensitiveDamage"/> 的世界里 <c>[damage fomula constant]</c> 的 26 个浮点:同 <see cref="DamageConstantFloats"/>,
+    /// 再把物理随机幅度的底与系数(第 5、6 项)、魔法随机幅度的底与系数(第 11、12 项)写成非零的虚构数——伤害随种子变。别的世界不用它。
+    /// </summary>
+    public static readonly float[] SeedSensitiveDamageConstantFloats = BuildSeedSensitiveDamageConstantFloats();
+
+    private static float[] BuildSeedSensitiveDamageConstantFloats()
+    {
+        float[] values = BuildDamageConstantFloats();
+        values[4] = GunShots.SeedPhysicalSpreadBase;
+        values[5] = GunShots.SeedPhysicalSpreadRate;
+        values[10] = GunShots.SeedMagicalSpreadBase;
+        values[11] = GunShots.SeedMagicalSpreadRate;
+        return values;
+    }
+
     private const byte TagType = (byte)TokenType.Tag;
     private const byte IntType = (byte)TokenType.Int;
     private const byte StrType = (byte)TokenType.String;
@@ -380,7 +396,8 @@ internal sealed class GunnerShapedFixture : IDisposable
                 .Tag("[damage reaction]").Tag("[down]").Tag("[push aside]").Int(Attack1PushAside).Build()));
             scripts.Add((atkDir + "atk2.atk", NewScript().Tag("[damage bonus]").Int(Attack2Bonus).Tag("[weapon damage apply]").Int(1).Tag("[critical hit]").Float(NeverCritical)
                 .Tag("[damage reaction]").Tag("[down]").Tag("[push aside]").Int(Attack2PushAside).Build()));
-            scripts.Add(("etc/etcparameter.etc", NewScript().Tag("[damage fomula constant]").Float(DamageConstantFloats).Tag("[/damage fomula constant]").Build()));
+            float[] constants = _pendingShots != null && _pendingShots.SeedSensitive ? SeedSensitiveDamageConstantFloats : DamageConstantFloats;   // M4W-F1:只有种子敏感的规格换那一份
+            scripts.Add(("etc/etcparameter.etc", NewScript().Tag("[damage fomula constant]").Float(constants).Tag("[/damage fomula constant]").Build()));
         }
 
         // G-1b(副本里穿服务端下发的武器与时装)追加的合成数据:只追加,上面的一行没动(见 AddLookData)
@@ -1211,8 +1228,13 @@ internal sealed class GunnerShapedFixture : IDisposable
         {
             int b = 30 + subType;                        // 武器图的编号(与既有的 2 到 10 错开),文件 gun<B 四位>b.img
             string equPath = root + "/weapon/gun/g2_gun_" + subType + ".equ";
-            scripts.Add((equPath, NewScript().Tag("[equipment type]").Str(type).Tag("[animation job]").Str(jobTag).Tag("[variation]").Int(3, b)
-                .Tag("[layer variation]").Int(2000).Str("gunb").Tag("[sub type]").Int(subType).Build()));
+            Script equ = NewScript().Tag("[equipment type]").Str(type).Tag("[animation job]").Str(jobTag).Tag("[variation]").Int(3, b)
+                .Tag("[layer variation]").Int(2000).Str("gunb").Tag("[sub type]").Int(subType);
+            if (spec.FormulaBullets && subType >= 0 && subType < 5)
+            {
+                equ.Tag("[equipment physical attack]").Int(GunShots.FormulaGunPhysicalAttack, 0);      // M4W:五把标准枪带物理攻击(别的规格不写这一项)
+            }
+            scripts.Add((equPath, equ.Build()));
             images.Add((weaponRoot + "/gun" + b.ToString("D4") + "b.img", BuildFramesImg(2, 100 + subType, 120, 90)));
             var item = new LookItem(LookCodeBase + 40 + subType, 10, type, equPath);
             item.AttackSpeed = attackSpeed;      // M3a(A):装备自带的攻速(千分整数)只登记进合成物品目录(BuildLookGameData),不写进外观用的 .equ
@@ -1246,8 +1268,12 @@ internal sealed class GunnerShapedFixture : IDisposable
             }
             Ptl(GunShots.JumpPtl(k), GunShots.Speed[k], GunShots.PitchDegrees[k], GunShots.PtlLifeMs[k], GunShots.VanishOnGround[k] ? "[vanish]" : null, "[passive object]", ("", id));
             Obj("shot" + k + ".obj", id, aniRel, "attackinfo/shot" + k + ".atk", GunShots.ObjectLimitMs[k]);
-            scripts.Add((objDir + "attackinfo/shot" + k + ".atk", NewScript().Tag("[damage bonus]").Int(GunShots.Bonus[k])
-                .Tag("[damage reaction]").Tag("[damage]").Tag("[push aside]").Int(25).Build()));
+            Script shotAtk = NewScript().Tag("[damage bonus]").Int(GunShots.Bonus[k]);
+            if (spec.FormulaBullets)
+            {
+                shotAtk.Tag("[weapon damage apply]").Int(1).Tag("[critical hit]").Float(spec.SeedSensitive ? GunShots.SeedCritical : NeverCritical);   // M4W:带武器攻击力、必不暴击(别的规格不写这两项);M4W-F1:种子敏感的规格取中间值
+            }
+            scripts.Add((objDir + "attackinfo/shot" + k + ".atk", shotAtk.Tag("[damage reaction]").Tag("[damage]").Tag("[push aside]").Int(25).Build()));
             Row(k, GunShots.JumpPtl(k));
             guns[k] = Gun(k);
             if (spec.GroundChain)

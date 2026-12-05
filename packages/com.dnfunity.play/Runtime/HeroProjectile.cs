@@ -263,6 +263,12 @@ namespace Dnf.Play
         /// <summary>命中用的攻击信息。</summary>
         public HeroStrikeInfo Strike => _template.Strike;
 
+        /// <summary>
+        /// 这颗子弹的出身(M4W:是不是跳射、枪种、技能号、从哪个持有物里扣了那一发弹药)。会话在子弹放进场之后写、命中结算时读;不参与飞行、寿命、散布与角度。
+        /// 没写过是 <c>default</c>(不是跳射、枪种没给、普攻、没有持有物)。
+        /// </summary>
+        public HeroShotOrigin Origin { get; internal set; }
+
         /// <summary>当前帧(动画从发射那一刻起放;不循环的停在最后一帧)。</summary>
         public int CurrentFrame => _template.Flight.Timeline.FrameAt((long)AgeMs);
 

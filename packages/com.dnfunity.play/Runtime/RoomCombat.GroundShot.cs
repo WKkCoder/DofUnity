@@ -164,7 +164,8 @@ namespace Dnf.Play
         /// 主角每"放行"一次(<see cref="TownHero.GroundShotReleases"/> 加一)就开一枪(<see cref="StepHeroShots"/> 每步开头调用):子弹出生在主角此刻的位置加上性别 × 姿势的枪口偏移
         /// (终结弹再加一份,<see cref="GunnerGroundShot.MuzzleOffset"/>),面朝主角面朝的方向,配方取这一发姿势的上射或下射 .ptl,
         /// 发射角加上放行快照里的两个整数修正(<see cref="GroundShotRelease.YawCorrection"/>、<see cref="GroundShotRelease.PitchCorrection"/>:进这一发的射击步时选下来的存值,开火不重算);
-        /// 一次放行一颗子弹;连发放枪声 A、终结弹放枪声 B(行里的两条标签),另放枪口火光与枪种附加特效(<see cref="AddGroundMuzzleEffects"/>)。子弹已满时这一枪不开(也不放声音、不放火光、不回调)。
+        /// 一次放行一颗子弹;连发放枪声 A、终结弹放枪声 B(行里的两条标签),另放枪口火光与枪种附加特效(<see cref="AddGroundMuzzleEffects"/>)。子弹已满时这一枪不开(也不放声音、不放火光、不回调、不扣弹药);
+        /// 放进场的每一颗扣一发技能效果持有物的弹药,并把出身记在子弹上(M4W,<see cref="StampShotOrigin"/>)。
         /// </summary>
         private void FireGroundShots()
         {
@@ -191,6 +192,7 @@ namespace Dnf.Play
                 yawCorrectionDegrees: release.YawCorrection, scatter: scatter);
             if (AddHeroShot(shot))
             {
+                StampShotOrigin(shot, false, _groundRow.SubType);   // M4W:扣一发持有物弹药、记下这颗子弹的出身(RoomCombat.Gunner.cs);不抽随机数、不碰声音与回调
                 AddGroundMuzzleEffects(hero, release);       // M3b-1:枪口火光与枪种附加特效(RoomCombat.MuzzleFlash.cs)
                 _sounds.Add(release.IsFinisher ? _groundRow.FireSoundB : _groundRow.FireSoundA, SoundCueKind.Effect);
                 _groundAim.AfterFire(hero, release, shot);

@@ -189,7 +189,7 @@ namespace Dnf.Play
         /// <summary>放出这一击的技能号;0 是普攻。</summary>
         public int SkillId { get; }
 
-        /// <summary>这一击的子弹是从技能效果持有物里扣的弹药(调用方先 <see cref="RoomCombatSession.HeroFiredOneShot"/> 再把结果填进来)。</summary>
+        /// <summary>这一击的子弹是从技能效果持有物里扣的弹药,且那个持有物此刻还是主角身上的那一个(射击链:放行时 <see cref="RoomCombatSession.HeroFiredOneShot"/> 扣弹药、把持有物记在子弹上,命中时比对后填进来)。</summary>
         public bool UsesHolding { get; }
 
         /// <summary>目标的类型符合持有物"特定类型"那一列的要求(怪物类型不在伤害结构里,由调用方判定)。</summary>

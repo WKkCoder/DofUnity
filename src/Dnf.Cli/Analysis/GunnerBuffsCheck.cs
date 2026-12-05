@@ -17,11 +17,11 @@ namespace Dnf.Cli.Analysis;
 /// 登记引用的 [static data] 下标都在范围内;限时增益的时长列在每个可学等级上都是正数;弹药制增益有施法时间数据、弹药数列在每个可学等级上都是正数、列 A 与列 B 非负、阶段 1 的时长位非负;
 /// 被动读得到、是被动技能、列数等于被登记引用的最大列号加一、被引用的列逐级非负;</item>
 /// <item>动画:角色脚本的 <c>[buff motion]</c> 读得到、有帧、不带攻击框(限时增益的施法姿势);<c>[throw motion 1-1]</c> 与 <c>[throw motion 1-2]</c> 读得到、有帧(弹药制增益的两段姿势);</item>
-/// <item>"已落表、未接线"清单:每个没有消费者的属性项或数据位各一行,只写匿名号、"列"或"静态位"、序号与类别词(枚举词,<see cref="UnwiredCategory"/>);另数出"有消费者(纯函数已写)、射击链还没有调用"的项数。</item>
+/// <item>"已落表、未接线"清单:每个没有消费者的属性项或数据位各一行,只写匿名号、"列"或"静态位"、序号与类别词(枚举词,<see cref="UnwiredCategory"/>);另数出"有消费者(纯函数已写)、射击链命中结算已调用"的项数。</item>
 /// </list>
 /// 只输出个数、匿名号、序号、枚举词与通过与否;不输出任何列值、毫秒数、技能号、技能名或路径(列数与等级数来自本机数据,只在终端看)。
 /// 任何一项不满足以退出码 1 结束。检查的纯逻辑(<see cref="CheckJob"/>、<see cref="Describe"/>)不依赖游戏数据,测试用合成技能目录直接调用。
-/// 它不核对手感,也不核对射击链上的接线(九条的属性消费者与耗弹接口当前没有任何射击点调用)。
+/// 它不核对手感,也不核对射击链上的接线(九条的属性消费者与耗弹接口已接进枪手会话的放行点与命中结算,接线由 gunner-check wire 与测试核对)。
 /// </summary>
 internal static class GunnerBuffsCheck
 {
@@ -83,7 +83,7 @@ internal static class GunnerBuffsCheck
         /// <summary>"已落表、未接线"的项(没有消费者),按登记顺序。</summary>
         public List<DataItem> Unwired { get; } = new();
 
-        /// <summary>有消费者(<see cref="GunnerBuffRules.Evaluate"/> 里已写)、射击链还没有调用的项数。</summary>
+        /// <summary>有消费者(<see cref="GunnerBuffRules.Evaluate"/> 里已写)、射击链命中结算已调用的项数。</summary>
         public int Consumed { get; set; }
 
         public void Check(bool ok, string what)
@@ -364,7 +364,7 @@ internal static class GunnerBuffsCheck
         {
             yield return "    " + item.Describe();
         }
-        yield return "  有消费者(纯函数已写)、射击链还没有调用 " + report.Consumed + " 项";
+        yield return "  有消费者(纯函数已写)、射击链命中结算已调用 " + report.Consumed + " 项";
     }
 
     // ------------------------------------------------------------------ 命令入口

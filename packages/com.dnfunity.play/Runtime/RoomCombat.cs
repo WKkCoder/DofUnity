@@ -2897,7 +2897,7 @@ namespace Dnf.Play
 
         /// <summary>
         /// 主角的被动对象打怪物与可破坏物件:对象自上次以来新到的各帧的攻击框与受击框相交就算打中,同一个对象对同一个目标只打一次。
-        /// 结算走同一条伤害路径(<see cref="Strike(TownHero, MonsterActor, Aabb, HeroStrikeInfo, bool, bool)"/>),击退方向取对象的朝向,不定住主角。
+        /// 结算走同一条伤害路径(<see cref="Strike(TownHero, MonsterActor, Aabb, HeroStrikeInfo, bool, bool, HeroShotOrigin)"/>),击退方向取对象的朝向,不定住主角。
         /// </summary>
         private void ResolveHeroObjectHits()
         {
@@ -3010,15 +3010,16 @@ namespace Dnf.Play
         /// <summary>
         /// 一次命中的结算。<paramref name="facingLeft"/> 是击退的方向(主角自己的挥击取主角朝向,放出去的对象取对象朝向);
         /// <paramref name="freezeHero"/> 为假时(被动对象打中)只定住怪物、不定住主角(推断:客户端的对象与主角各有各的停顿,E-135)。
+        /// <paramref name="origin"/> 是这一击的子弹出身(M4W:只有枪手的子弹带;近战与被动对象用缺省),只在枪手会话里折成射击上下文用(<see cref="RollHeroStrikeDamage"/>)。
         /// </summary>
-        private void Strike(TownHero hero, MonsterActor monster, Aabb hit, HeroStrikeInfo info, bool facingLeft, bool freezeHero)
+        private void Strike(TownHero hero, MonsterActor monster, Aabb hit, HeroStrikeInfo info, bool facingLeft, bool freezeHero, HeroShotOrigin origin = default)
         {
             // 伤害:有攻击面板与公式常量就走原版公式(证据 E-110),打完在怪物身上记下攻击者(下一击不再算额外命中);否则是占位伤害
             int damage;
             bool critical = false;
             if (UsesFormulaDamage)
             {
-                damage = RollFormulaDamage(info, monster, unchecked((uint)_random.Next()), out critical);
+                damage = RollHeroStrikeDamage(info, monster, unchecked((uint)_random.Next()), origin, out critical);
                 monster.LastAttackerId = HeroAttackerId;
             }
             else
