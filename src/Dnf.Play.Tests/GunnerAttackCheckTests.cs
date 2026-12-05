@@ -583,6 +583,12 @@ public sealed class GunnerAttackCheckTests
     [InlineData(300, 989, 720, 1000, 1023L)]           // 倍率 0.989:300 ÷ 0.989 = 303.3,折墙钟时向下取整成 303(再加 720)
     [InlineData(0, 1000, 710, 1000, 710L)]             // 从第 0 帧起
     [InlineData(300, 1000, 710, 1, 710300L)]           // 收枪速度 1:710 × 1000
+    [InlineData(300, 1, 710, 1000, 300710L)]           // 挥击速度千分为 1:"为正"的最小值,倍率 0.001,300 动画毫秒走 300000 墙钟毫秒
+    [InlineData(5000, 500, 0, 1000, 10000L)]           // 对象帧靠后:倍率 0.5 把 5000 折成 10000(千分换算的除数是 1000,不是别的数,只有帧开头大一点才分得出来)
+    [InlineData(3000, 989, 0, 1000, 3033L)]            // 3000 ÷ 0.989 = 3033.4,向下取整
+    [InlineData(10000, 2000, 0, 1000, 5000L)]          // 倍率 2:一半
+    [InlineData(300, 1000, 1000, 0, 1300L)]            // 收枪速度千分不为正按 1000:恢复值取大一点才分得出 1000 与相邻的数(按 999 算会多出 1)
+    [InlineData(300, 1000, 1000, -5, 1300L)]
     public void TheHoldFormulaIsComputedIndependentlyAndMatchesTheHandWorkedValues(int frameStartAnimMs, int swingPermille, int value, int reloadPermille, long expected)
     {
         Assert.Equal(expected, ExpectedHoldMs(frameStartAnimMs, swingPermille, value, reloadPermille));
@@ -746,5 +752,47 @@ public sealed class GunnerAttackCheckTests
         Assert.Equal(new[] { JobCombatProfile.FemaleGunnerJob }, SelectedJobs(JobCombatProfile.FemaleGunnerJob));
         Assert.Empty(SelectedJobs(0));
         Assert.Empty(SelectedJobs(3));
+    }
+
+    // ------------------------------------------------------------------ 机械扫描补上的边界与"失败即关"样例
+
+    [Fact]
+    public void ANegativeCounterOfTheScopeProbeIsNeverTakenForZero()
+    {
+        // 计数只会是 0 或正数,可是判据要的是"恰为 0":带负号的值也不能当通过
+        AssertOnly(Registration(FullRegistration(), new ScopeProbe(-1, 0, 0)), "被别的职业或不带职业的查询查到了 -1 次");
+        AssertOnly(Registration(FullRegistration(), new ScopeProbe(0, -1, 0)), "被自己的职业查不到 -1 次");
+        AssertOnly(Registration(FullRegistration(), new ScopeProbe(0, 0, -1)), "首职业的查询与不带职业的查询结果不一致 -1 次");
+    }
+
+    [Fact]
+    public void ACooldownThatNeverStartedIsRedEvenForAOneMillisecondCooldownAndANegativeRemainderIsNotAStart()
+    {
+        AssertOnly(CheckCast(GoodCast with { CooldownAfterCast = 0.0, CooldownMs = 1 }, "T"), "冷却没有启动");     // 登记 1 毫秒也得启动:"没有冷却"只指登记值不为正
+        AssertFails(CheckCast(GoodCast with { CooldownAfterCast = -1.0 }, "T"), "冷却没有启动");                // 剩余为负不是"启动了"
+        AssertFails(CheckCast(GoodCast with { CooldownAfterCast = -10000.0 }, "T"), "冷却没有启动");
+    }
+
+    [Fact]
+    public void TheCreationWindowIncludesTheFloatingPointToleranceExactlyAtBothEdges()
+    {
+        // 下沿:帧开头比创建那一步晚正好一个容差(浮点上恰好相等):算够了,含等号
+        double lowEdge = 350 + TimingEpsilonMs;
+        Assert.Equal(350.0, lowEdge - TimingEpsilonMs);                                                   // 自检:这里构造出来的就是精确的边界
+        AssertGreen(Objects(GoodObject with { CreateMs = 350 }, start: lowEdge));
+
+        // 上沿:创建时刻比帧开头晚正好一步加一个容差(浮点上恰好相等):算不晚,含等号
+        const int createMs = 20;
+        double highEdge = createMs - (CreationWindowMs + TimingEpsilonMs);
+        Assert.Equal(CreationWindowMs + TimingEpsilonMs, createMs - highEdge);                            // 自检
+        AssertGreen(Objects(GoodObject with { CreateMs = createMs }, start: highEdge));
+    }
+
+    [Fact]
+    public void ANegativeHitCountIsNeverTakenForSilenceOrForAHit()
+    {
+        AssertOnly(CheckHits(GoodHits with { Behind = new[] { -1 } }, "T"), "身后的怪被打到了");
+        AssertOnly(CheckHits(GoodHits with { Far = new[] { -1 } }, "T"), "范围之外的怪被打到了");
+        AssertOnly(CheckHits(GoodHits with { Front = new[] { -1, 0 } }, "T"), "一次都没被打到");
     }
 }
