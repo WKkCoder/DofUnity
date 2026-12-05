@@ -1769,6 +1769,7 @@ _KEYS_ACCEPT = (
 _KEYS_ACCEPT_EDGE = (
     (".5:none", 1), ("5.:none", 1), ("+5:none", 1), ("5e0:none", 1), ("5E0:none", 1), ("1e1:none", 1), ("1e-1:none", 1), ("1E+1:none", 1),
     (" 1:none", 1), ("1 :none", 1), ("\t1\n:none", 1), ("\v1:none", 1), ("\f1:none", 1), ("\r1:none", 1), (" \t 1 \n :none", 1),
+    ("1\t:none", 1), ("1\n:none", 1), ("1\v:none", 1), ("1\f:none", 1), ("1\r:none", 1),  # 尾随的六种空白各一个(NumberStyles.Float 的 AllowTrailingWhite)
     ("-0:none", 1), ("-0.0:none", 1), ("1e-400:none", 1), ("1e-5:none", 1), ("3600.0:none", 1), ("3600e0:none", 1), ("0e0:none", 1),
     ("00:none", 1), ("007:none", 1), ("3599.9999999999995:none", 1), ("3600.0000000000001:none", 1),
     ("1:none, 2:jump", 2), ("1:none,1:none,1:none,", 3), (",,1:none,,", 1), ("1:left+right", 1),
@@ -1783,6 +1784,8 @@ _KEYS_REJECT = (
                 "0x5:none", "1_0:none", "\u0661:none", "\uff15:none", "1.2.3:none", "1e:none", "e1:none", ".:none", "+:none", "-:none", "1e+:none",
                 "\xa01:none", "\u30001:none", "\u20001:none", "1\xa0:none", "\x1c1:none", "\x851:none", "1,5:none", "1:none,\xa0",
                 "\x1c", "\x1c\x1c",
+                # 第二个冒号之后才出现出招指令的键:宿主按第一个冒号切词(IndexOf),词是 "a:z" 不是 "z",不归"出招指令"、归格式
+                "1:a:z", "1:holdx:holdz", "1:none:buff", "1:a+b:z",
                 # NaN / 无穷大:宿主归在"越界"、这里归在"格式"(都是拒绝,只是类别词不同)
                 "NaN:jump", "Infinity:jump", "-Infinity:jump", "1:none,NaN:jump", "nan:none", "infinity:none", "+Infinity:none", "\u221e:none")),
     ("WORD", ("1:", "1:fire", "1:Jump", "1:A", "1:b", "1:c", "1:e", "1:holdb", "1:holdi", "1:jump+", "1:+jump", "1:fire,abc",
@@ -1811,7 +1814,7 @@ def _t_keys_validate(t: _T, m) -> None:
             and not (set(m.KEYS_ACTION_WORDS) & set(m.KEYS_COMMAND_WORDS)))
     t.check("透传旗标的名字", m.KEYS_FLAG == "-dnfonlineauto-keys")
     t.check("七个类别词互不相同、都不是空串", len(set(reasons.values())) == 7 and all(reasons.values()))
-    t.check("样本表的条数(表缩了要有意识地改这里)", (len(_KEYS_ACCEPT), len(_KEYS_ACCEPT_EDGE), [len(s) for _, s in _KEYS_REJECT]) == (12, 31, [11, 44, 24, 12, 8, 2]))
+    t.check("样本表的条数(表缩了要有意识地改这里)", (len(_KEYS_ACCEPT), len(_KEYS_ACCEPT_EDGE), [len(s) for _, s in _KEYS_REJECT]) == (12, 36, [11, 48, 24, 12, 8, 2]))
 
     for text, items in _KEYS_ACCEPT + _KEYS_ACCEPT_EDGE:
         got = v(text)
@@ -1847,6 +1850,19 @@ def _t_keys_validate(t: _T, m) -> None:
     t.check("时刻范围看所有项:最早的越界与最晚的越界各自被发现", v("-1:none,5:jump") == (0, reasons["RANGE"]) and v("1:none,3601:jump") == (0, reasons["RANGE"]))
     t.check("时刻恰在 0 与 3600 的接受、3600 之外被拒", v("0:none,3600:none") == (2, "") and v("0:none,3600.0000000000005:none") == (0, reasons["RANGE"]))
     t.check("出招指令键只看第一个冒号之后用 + 拆出的词:1:z:2 不是指令键(拒在格式),z:1 也不是", v("1:z:2")[1] == reasons["FORMAT"] and v("z:1")[1] == reasons["FORMAT"])
+
+    # .NET 的 char.IsWhiteSpace 全集(string.IsNullOrWhiteSpace 用它):下面 25 个码点是拿真 .NET 枚举全部 65536 个 char 核对出来的,
+    # 不能靠 Python 的 isspace 推(它多认 U+001C..U+001F)。表是数据,必须钉成字面集合,否则删一项测试跟着少一项。
+    net_ws = (0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+              0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000)
+    t.check(".NET 空白集恰好是这 25 个码点", len(net_ws) == 25 and sorted(ord(c) for c in m._NET_WHITESPACE) == list(net_ws)
+            and len(m._NET_WHITESPACE) == 25)
+    for cp in net_ws:
+        t.check("空白:U+%04X 单独成串被当作'空白'" % cp, v(chr(cp)) == (0, reasons["BLANK"]))
+        t.check("空白:U+%04X 重复成串仍是'空白'" % cp, v(chr(cp) * 3) == (0, reasons["BLANK"]))
+    for cp in (0x1C, 0x1D, 0x1E, 0x1F, 0x08, 0x0E, 0x7F, 0x84, 0x86, 0xA1, 0x180E, 0x1FFF, 0x200B, 0x200C, 0x200D, 0x2010, 0x2027, 0x202A,
+               0x202E, 0x2030, 0x205E, 0x2060, 0x2FFF, 0x3001, 0xFEFF):
+        t.check("非空白:U+%04X 单独成串不是'空白'(拒在格式上)" % cp, v(chr(cp)) == (0, reasons["FORMAT"]))
 
     # 回显:返回值要么是 "" 要么是上面七个固定类别词之一;任何一条的类别词里都没有样本文本
     every = [s for _, ss in _KEYS_REJECT for s in ss] + [s for s, _ in _KEYS_ACCEPT + _KEYS_ACCEPT_EDGE]
@@ -1887,6 +1903,13 @@ def _t_keys_presets(t: _T, m) -> None:
             "attack+holdx" in flat and not any(w in ("jump", "left", "right", "up", "down", "a", "s", "d", "f", "g", "h") for ws in flat for w in ws.split("+")))
     t.check("说明文字(一行):预设名列在帮助文本里", all(name in m.USAGE_TEXT for name in P) and "--keys-preset" in m.USAGE_TEXT and "--keys " in m.USAGE_TEXT
             and "心跳钟" in m.USAGE_TEXT)
+    # 帮助文本里这两个选项的整条写法(按行首的完整选项名钉住,不是子串:--keys-presets 这样的错写不能蒙混过去)
+    lines = m.USAGE_TEXT.splitlines()
+    t.check("帮助文本里 --keys 与 --keys-preset 各有一条以完整选项名开头的行(选项名后面跟空格)",
+            sum(1 for ln in lines if ln.startswith('  --keys "')) == 1 and sum(1 for ln in lines if ln.startswith("  --keys-preset NAME ")) == 1)
+    t.check("帮助文本里提到 4 个预设名、与预设表一一对应、没有多出来的 -- 名字",
+            all(("--keys-preset NAME" in m.USAGE_TEXT) and name in m.USAGE_TEXT for name in P)
+            and "--keys-presets" not in m.USAGE_TEXT and "--key " not in m.USAGE_TEXT)
 
 
 def _t_keys_parse(t: _T, m) -> None:
@@ -1943,6 +1966,14 @@ def _t_keys_parse(t: _T, m) -> None:
                                              for n in ("jump-shot", "aim") for b in ("1", "2")))
     e = err(auto + ["--keys-preset", "buffs-2"])
     t.check("批次对不上的提示里写明该配 --batch 2", e is not None and "--batch 2" in str(e) and "buffs-2" in str(e))
+
+    def batch_of(args):
+        c = good(args)
+        return None if c is None else c.batch
+    t.check("预设不改技能栏批次:不限批次的预设不写 --batch 是 1、写 --batch 2 是 2;buffs-1 是 1、buffs-2 配 --batch 2 是 2",
+            batch_of(auto + ["--keys-preset", "jump-shot"]) == 1 and batch_of(auto + ["--keys-preset", "jump-shot", "--batch", "2"]) == 2
+            and batch_of(auto + ["--keys-preset", "aim"]) == 1 and batch_of(auto + ["--keys-preset", "aim", "--batch", "2"]) == 2
+            and batch_of(auto + ["--keys-preset", "buffs-1"]) == 1 and batch_of(auto + ["--keys-preset", "buffs-2", "--batch", "2"]) == 2)
 
     # 互斥、模式
     t.check("--keys 与 --keys-preset 不能同用(即便两个都合格)", err(auto + ["--keys", _KEYS_SAMPLE, "--keys-preset", "aim"]) is not None)
@@ -2012,6 +2043,10 @@ def _t_keys_guard(t: _T, m) -> None:
                 and m.keys_exemption(argv + ["-dnfonlineauto-keys=" + text], text) == frozenset())
         eq_only = argv[:flag] + ["-dnfonlineauto-keys=" + text] + argv[flag + 2:]
         t.check("不放行:只有带 = 的写法(即便值对)", len(hits(eq_only, allowed_keys=text)) == 1 and m.keys_exemption(eq_only, text) == frozenset())
+        eq_then_text = argv[:flag] + ["-dnfonlineauto-keys=" + text, text] + argv[flag + 2:]  # 带 = 的写法,后面又跟着一个恰好等于时间表的 token
+        t.check("不放行:带 = 的写法后面紧跟着恰好等于时间表的 token(前面是 -dnfonlineauto、在 -- 之后、只出现一次)",
+                eq_then_text.count("-dnfonlineauto-keys") == 0 and sum(1 for x in eq_then_text if x.startswith("-dnfonlineauto-keys=")) == 1
+                and len(hits(eq_then_text, allowed_keys=text)) == 1 and m.keys_exemption(eq_then_text, text) == frozenset())
         end = argv[:flag] + argv[flag + 2:] + ["-dnfonlineauto-keys", text]  # 旗标对挪到了末尾:它前面不是 -dnfonlineauto
         t.check("不放行:旗标没有紧跟在 -dnfonlineauto 后面(挪到了末尾)", len(hits(end, allowed_keys=text)) == 1 and m.keys_exemption(end, text) == frozenset())
         before_sep = argv[:sep] + ["-dnfonlineauto", "-dnfonlineauto-keys", text, "--"] + argv[sep + 1:flag] + argv[flag + 2:]  # 旗标对只在 -- 之前
@@ -2091,6 +2126,17 @@ def _t_keys_summary(t: _T, m) -> None:
             and empty["muzzle_monotonic"] is True)
     one = m.summarize_log(_muzzle_text([(2, 1, 1)]))
     t.check("只有一条火光行:最后一条就是它、单调", one["muzzle_lines"] == 1 and one["muzzle_last"] == (2, 1, 1) and one["muzzle_monotonic"] is True)
+    big = m.summarize_log(_muzzle_text([(9, 99, 999), (10, 100, 1000), (12, 345, 6789)]))
+    t.check("火光行的数字不止一位:三个数各自取全,9→10 按数值比较不算下降", big["muzzle_lines"] == 3 and big["muzzle_last"] == (12, 345, 6789)
+            and big["muzzle_monotonic"] is True, str(big))
+    for field, rows in (("flashes", [(12, 0, 0)]), ("extras", [(0, 345, 0)]), ("missing", [(0, 0, 6789)])):
+        r = m.summarize_log(_muzzle_text(rows))
+        t.check("火光行的 %s 是多位数:整条被认出、数取全" % field, r["muzzle_lines"] == 1 and r["muzzle_last"] == rows[0], str(r))
+    bigdown = m.summarize_log(_muzzle_text([(10, 100, 1000), (9, 99, 999)]))
+    t.check("火光行的数字不止一位:10→9 算下降(按数值,不是按字符串)", bigdown["muzzle_monotonic"] is False and bigdown["muzzle_last"] == (9, 99, 999), str(bigdown))
+    big_fmt = m.format_summary(big, 0, 0, "播放器自己退出", 0)
+    t.check("摘要:多位数的三个累计数原样写出", any(l == "  枪口火光计数行(event=muzzle): 3 条;最后一条 flashes=12 extras=345 missing=6789;累计数单调不减" for l in big_fmt),
+            "\n".join(big_fmt))
     for label, rows, mono in (("三个数都上升", [(1, 0, 0), (2, 1, 0), (2, 1, 3)], True), ("原样重复", [(1, 0, 0), (1, 0, 0)], True),
                               ("flashes 下降", [(2, 0, 0), (1, 0, 0)], False), ("extras 下降", [(1, 2, 0), (1, 1, 0)], False),
                               ("missing 下降", [(1, 0, 2), (1, 0, 1)], False), ("先升后降(最后一条不是最大)", [(5, 0, 0), (3, 0, 0)], False),
@@ -2111,6 +2157,11 @@ def _t_keys_summary(t: _T, m) -> None:
     t.check("摘要:火光累计数下降时明确标出", any("出现过下降(不该有)" in l and "flashes=1" in l for l in down), "\n".join(down))
     none_muzzle = m.format_summary(m.summarize_log(""), 0, 0, "播放器自己退出", 0)
     t.check("摘要:没有火光行时写明'没有'", any(l == "  枪口火光计数行(event=muzzle): 没有(没开过火,或这版播放器没有这条日志)" for l in none_muzzle), "\n".join(none_muzzle))
+    no_muzzle_text = "  枪口火光计数行(event=muzzle): 没有(没开过火,或这版播放器没有这条日志)"
+    t.check("火光行摘要的两道防护:条数为 0、或没有最后一条,都写'没有'(不抛异常);键缺失也一样",
+            m.format_muzzle_line({"muzzle_lines": 0, "muzzle_last": (1, 2, 3)}) == no_muzzle_text
+            and m.format_muzzle_line({"muzzle_lines": 2, "muzzle_last": None}) == no_muzzle_text
+            and m.format_muzzle_line({}) == no_muzzle_text)
     t.check("摘要:没给时间表又没有回执 → 没有'按键时间表'这一行(与没有这个功能时一样)", not any("按键时间表" in l for l in none_muzzle))
     no_receipt = m.format_summary(m.summarize_log(_muzzle_text([(1, 0, 0)])), 0, 0, "播放器自己退出", 0, keys_items=4)
     t.check("摘要:给了时间表却没有回执 → 明确标出'没有回执'、'旧快照'、'按失败算'",
