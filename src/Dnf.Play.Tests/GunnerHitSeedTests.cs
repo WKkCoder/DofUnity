@@ -7,7 +7,7 @@ namespace Dnf.Play.Tests;
 
 /// <summary>
 /// 神枪手线 M4W-F1(补修一):命中结算"每次命中恰抽一个种子"。M4W 的承诺之一是接线不增加、不打乱任何随机数抽取,没放过增益时随机数序列与接线之前逐位相同(台账 E-545 到 E-548、流程 §205)。
-/// 指挥官独立验收的变异找到缺口 ST03:结算一击(<c>RoomCombatSession.Strike</c>)里 <c>unchecked((uint)_random.Next())</c> 这一抽被改成多抽一个、少抽一个、换个值,
+/// 指挥官独立验收的变异找到的缺口:结算一击(<c>RoomCombatSession.Strike</c>)里 <c>unchecked((uint)_random.Next())</c> 这一抽被改成多抽一个、少抽一个、换个值,
 /// M4W 原有的世界里伤害与种子无关(随机幅度的底与系数是 0、暴击压成不可能),所有测试照样全绿。
 /// 这里用<b>种子敏感</b>的竞技场(<see cref="GunnerSeedKit.SeedArena"/>:非零的随机幅度、50% 暴击率,常数是虚构的):第 k 次命中的伤害与暴击标志必须等于
 /// <c>RollFormulaDamage(同一份攻击信息, 同一个新怪物, 会话种子序列的第 k 个数)</c>。每一类命中都在同一个会话里连续打 6 下(近战挥击、空中子弹、地面子弹),
