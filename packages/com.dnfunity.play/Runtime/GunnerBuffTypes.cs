@@ -83,7 +83,7 @@ namespace Dnf.Play
         /// <summary>友方机器人的移动速度百分比。</summary>
         RobotMoveSpeed,
 
-        /// <summary>跳跃射击的发射数上限(五个枪种各一列)。</summary>
+        /// <summary>跳跃射击的发射数上限(五个枪种各一列;M4X 起已有消费者 <see cref="GunnerBuffRules.JumpShotCapBonus"/>,S21 的登记里留着这个类别词作证,清单里不再列出)。</summary>
         ShotCap,
 
         /// <summary>爆炸次数上限。</summary>

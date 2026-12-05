@@ -17,7 +17,9 @@ namespace Dnf.Cli.Analysis;
 /// 登记引用的 [static data] 下标都在范围内;限时增益的时长列在每个可学等级上都是正数;弹药制增益有施法时间数据、弹药数列在每个可学等级上都是正数、列 A 与列 B 非负、阶段 1 的时长位非负;
 /// 被动读得到、是被动技能、列数等于被登记引用的最大列号加一、被引用的列逐级非负;</item>
 /// <item>动画:角色脚本的 <c>[buff motion]</c> 读得到、有帧、不带攻击框(限时增益的施法姿势);<c>[throw motion 1-1]</c> 与 <c>[throw motion 1-2]</c> 读得到、有帧(弹药制增益的两段姿势);</item>
-/// <item>"已落表、未接线"清单:每个没有消费者的属性项或数据位各一行,只写匿名号、"列"或"静态位"、序号与类别词(枚举词,<see cref="UnwiredCategory"/>);另数出"有消费者(纯函数已写)、射击链命中结算已调用"的项数。</item>
+/// <item>"已落表、未接线"清单:每个没有消费者的属性项或数据位各一行,只写匿名号、"列"或"静态位"、序号与类别词(枚举词,<see cref="UnwiredCategory"/>);另数出"有消费者(纯函数已写)、射击链已调用(命中结算与空中开枪方案)"的项数。
+/// 神枪手线 M4X 起 S21 的五个"跳跃射击发射数上限"列有了消费者(<see cref="GunnerBuffRules.JumpShotCapBonus"/>,空中开枪序列开始时读),从清单挪进有消费者的项数;
+/// 同时核对这五项"成套"(<see cref="ShotCapItemsWellFormed"/>):每个枪种恰好一项、取数列按枪种顺序连续、加和、只在跳射生效——消费者靠属性号认枪种,登记里列与枪种对错了会让某个枪种多发或少发。</item>
 /// </list>
 /// 只输出个数、匿名号、序号、枚举词与通过与否;不输出任何列值、毫秒数、技能号、技能名或路径(列数与等级数来自本机数据,只在终端看)。
 /// 任何一项不满足以退出码 1 结束。检查的纯逻辑(<see cref="CheckJob"/>、<see cref="Describe"/>)不依赖游戏数据,测试用合成技能目录直接调用。
@@ -83,7 +85,7 @@ internal static class GunnerBuffsCheck
         /// <summary>"已落表、未接线"的项(没有消费者),按登记顺序。</summary>
         public List<DataItem> Unwired { get; } = new();
 
-        /// <summary>有消费者(<see cref="GunnerBuffRules.Evaluate"/> 里已写)、射击链命中结算已调用的项数。</summary>
+        /// <summary>有消费者(<see cref="GunnerBuffRules.Evaluate"/> 里已写,或发数上限的 <see cref="GunnerBuffRules.JumpShotCapBonus"/>)、射击链已调用的项数。</summary>
         public int Consumed { get; set; }
 
         public void Check(bool ok, string what)
@@ -172,6 +174,44 @@ internal static class GunnerBuffsCheck
         }
     }
 
+    /// <summary>
+    /// 一条限时增益里"跳跃射击发射数上限"五项是否成套(消费者 <see cref="GunnerBuffRules.JumpShotCapBonus"/> 按枪种号找属性号、再按属性号读这一项的值):
+    /// 登记里没有这类项(属性号不在五个发数上限内部号里)算成套——别的增益不带;有就必须正好五项,五个枪种各一项(不得有两项同枪种、也不得缺枪种),
+    /// 每一项的数值来自 [level info] 的列(不是静态位)、取值方式是加和、生效条件是只在跳射生效,并且取数列从最小的那一列起按枪种顺序(<see cref="GunKinds"/>)逐个加一。
+    /// </summary>
+    internal static bool ShotCapItemsWellFormed(BuffRecipe recipe)
+    {
+        var stats = new HashSet<int>();
+        for (int kind = 0; kind < 5; kind++)
+        {
+            stats.Add(GunnerBuffRules.ShotCapStatOf(kind));
+        }
+        List<BuffStatEntry> items = recipe.AllStatEntries().Where(e => stats.Contains(e.StatType)).ToList();
+        if (items.Count == 0)
+        {
+            return true;
+        }
+        if (items.Count != 5 || items.Any(e => e.AmountStaticIndex >= 0 || e.AmountColumn < 0))
+        {
+            return false;
+        }
+        int firstColumn = items.Min(e => e.AmountColumn);
+        for (int kind = 0; kind < 5; kind++)
+        {
+            List<BuffStatEntry> own = items.Where(e => e.StatType == GunnerBuffRules.ShotCapStatOf(kind)).ToList();
+            if (own.Count != 1)
+            {
+                return false;
+            }
+            BuffStatEntry item = own[0];
+            if (item.Mode != BuffValueMode.Sum || item.Condition != BuffCondition.JumpShotOnly || item.AmountColumn != firstColumn + kind)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// <summary>弹药制增益:列 A、列 B 的消费者在纯函数里(各数一项);异常状态表与"已落表"的列和静态位没有消费者。</summary>
     internal static void Classify(ThrowRecipe recipe, List<DataItem> unwired, ref int consumed)
     {
@@ -257,6 +297,7 @@ internal static class GunnerBuffsCheck
         Classify(recipe, report.Unwired, ref consumed);
         report.Consumed = consumed;
         report.Check(report.Unwired.Where(i => i.Label == recipe.Label).All(i => i.Category != UnwiredCategory.None), what + ":有没有消费者的项没有写类别词");
+        report.Check(ShotCapItemsWellFormed(recipe), what + ":发数上限项不成套(应是五个枪种各恰好一项、取数列按枪种顺序连续、加和、只在跳射生效)");
         report.Check(def != null && def.IsActive, what + ":技能脚本读不到或不是主动技能");
         if (def != null && def.IsActive)
         {
@@ -364,7 +405,7 @@ internal static class GunnerBuffsCheck
         {
             yield return "    " + item.Describe();
         }
-        yield return "  有消费者(纯函数已写)、射击链命中结算已调用 " + report.Consumed + " 项";
+        yield return "  有消费者(纯函数已写)、射击链已调用(命中结算与空中开枪方案) " + report.Consumed + " 项";
     }
 
     // ------------------------------------------------------------------ 命令入口

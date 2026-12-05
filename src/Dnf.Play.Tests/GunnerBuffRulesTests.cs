@@ -227,8 +227,6 @@ public sealed class GunnerBuffRulesTests
     [InlineData(BuffStatIds.InternalRobotStrength)]
     [InlineData(BuffStatIds.InternalRobotIntelligence)]
     [InlineData(BuffStatIds.InternalFloatPower)]
-    [InlineData(BuffStatIds.InternalShotCapRevolver)]
-    [InlineData(BuffStatIds.InternalShotCapBowgun)]
     public void StatsWithoutAConsumerChangeNothingInEitherMode(int stat)
     {
         foreach (BuffValueMode mode in new[] { BuffValueMode.Sum, BuffValueMode.Percent })
@@ -236,6 +234,27 @@ public sealed class GunnerBuffRulesTests
             AssertNeutral(GunnerBuffRules.Evaluate(OneBuff(E(stat, mode, BuffCondition.None, 50)), Shot(jump: true, gunKind: GunKinds.Revolver, usesHolding: true, typeMatches: true)));
             Assert.False(GunnerBuffRules.IsConsumed(stat, mode));
         }
+    }
+
+    [Theory]
+    [InlineData(BuffStatIds.InternalShotCapRevolver)]
+    [InlineData(BuffStatIds.InternalShotCapAuto)]
+    [InlineData(BuffStatIds.InternalShotCapMusket)]
+    [InlineData(BuffStatIds.InternalShotCapHandCannon)]
+    [InlineData(BuffStatIds.InternalShotCapBowgun)]
+    public void TheShotCapStatsHaveTheirConsumerInTheAirShotPlanAndLeaveTheHitEvaluationNeutral(int stat)
+    {
+        // M4X:发射数上限的消费者是开枪序列的方案(GunnerBuffRules.JumpShotCapBonus),不在这一击的命中结算里:
+        // 带这个属性的增益不改任何一击的攻击力、百分点、暴击与条件伤害率
+        foreach (BuffValueMode mode in new[] { BuffValueMode.Sum, BuffValueMode.Percent })
+        {
+            foreach (BuffCondition condition in new[] { BuffCondition.None, BuffCondition.JumpShotOnly })
+            {
+                AssertNeutral(GunnerBuffRules.Evaluate(OneBuff(E(stat, mode, condition, 50)), Shot(jump: true, gunKind: GunKinds.Revolver, usesHolding: true, typeMatches: true)));
+            }
+        }
+        Assert.True(GunnerBuffRules.IsConsumed(stat, BuffValueMode.Sum));
+        Assert.False(GunnerBuffRules.IsConsumed(stat, BuffValueMode.Percent));
     }
 
     [Fact]

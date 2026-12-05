@@ -70,7 +70,7 @@ namespace Dnf.Play
         /// <summary>
         /// 空中攻击的新一击开始时主角来问:这一击要不要走开枪序列。条件缺一个就返回 null(普通的空中攻击,没有子弹):
         /// 子弹数据没装、不是联网枪手的会话(职业档案不是枪手)、没穿武器、武器的 [sub type] 在资料表里没有行、这把枪读不出子弹配方、行里的整数读不出方案(<see cref="GunnerJumpShot.PlanFor"/>)。
-        /// 方案按主角此刻的攻速倍率算(序列里攻速倍率不会变:只有不在攻击时才改它)。
+        /// 方案按主角此刻的攻速倍率算(序列里攻速倍率不会变:只有不在攻击时才改它);发数上限在枪表 [1] 之上再加"瞄准增益"这一枪种的那一列(<see cref="GunnerBuffRules.JumpShotCapBonus"/>,M4X)。
         /// </summary>
         private AirShotPlan PlanAirShot(TownHero hero)
         {
@@ -91,6 +91,9 @@ namespace Dnf.Play
             {
                 return null;
             }
+            // 神枪手线 M4X:"瞄准增益"(S21)生效时,这一轮跳跃射击的发数上限 = 枪表 [1] + 技能表里这把枪的枪种那一列(枪种是这行的 [sub type]);
+            // 只在问方案这一刻算一次——序列里增益到期不会缩短、新放的也不会加长。没有增益、枪种没有那一列、列值不大于 0 时 plan 原样不动。
+            plan = GunnerJumpShot.WithBonusShots(plan, GunnerBuffRules.JumpShotCapBonus(_buffs, row.SubType));
             _airRow = row;
             _airTemplate = template;
             return plan;

@@ -141,8 +141,8 @@ public sealed class GunnerBuffsCheckTests
         Assert.Equal(job, report.Job);                                                   // 报告记得自己是哪个职业的
         Assert.Equal((5, 4, 1, 1), (report.TimedRegistered, report.AmmoRegistered, report.PassivesGood, report.PassivesWanted));
         Assert.Equal((5 * 3, 4 * 3), (report.DurationLevels, report.AmmoLevels));       // 五条 × 三个等级、四条 × 三个等级
-        Assert.Equal(16, report.Unwired.Count);
-        Assert.Equal(13, report.Consumed);
+        Assert.Equal(11, report.Unwired.Count);                                          // M4X:S21 的五个发数上限列有了消费者,从未接线清单挪进有消费者的项数
+        Assert.Equal(18, report.Consumed);
     }
 
     [Fact]
@@ -194,7 +194,7 @@ public sealed class GunnerBuffsCheckTests
     }
 
     [Theory]
-    [InlineData("S21", 2, 5)]
+    [InlineData("S21", 7, 0)]
     [InlineData("S22", 0, 1)]
     [InlineData("S23", 0, 4)]
     [InlineData("S24", 1, 0)]
@@ -228,8 +228,6 @@ public sealed class GunnerBuffsCheckTests
         GunnerBuffsCheck.JobReport report = Check(JobCombatProfile.FemaleGunnerJob);
         var expected = new (string Label, bool IsStatic, int Index, UnwiredCategory Category)[]
         {
-            ("S21", false, 2, UnwiredCategory.ShotCap), ("S21", false, 3, UnwiredCategory.ShotCap), ("S21", false, 4, UnwiredCategory.ShotCap),
-            ("S21", false, 5, UnwiredCategory.ShotCap), ("S21", false, 6, UnwiredCategory.ShotCap),
             ("S22", false, 1, UnwiredCategory.FloatPower),
             ("S23", false, 1, UnwiredCategory.RobotMaxHp), ("S23", false, 2, UnwiredCategory.RobotStrength),
             ("S23", false, 3, UnwiredCategory.RobotIntelligence), ("S23", false, 4, UnwiredCategory.RobotMoveSpeed),
@@ -246,12 +244,12 @@ public sealed class GunnerBuffsCheckTests
     public void ThePassingOutputIsTheCountsLineSummaryAndTheUnwiredListAndNothingElse()
     {
         string[] lines = GunnerBuffsCheck.Describe(Check(JobCombatProfile.GunnerJob)).ToArray();
-        Assert.Equal(20, lines.Length);
+        Assert.Equal(15, lines.Length);
         Assert.Equal("  登记:限时增益 5/5 条(0x11)、弹药制增益 4/4 条(0x0d);被动 1/1 条读得到且列数对", lines[0]);
         Assert.Equal("  逐级核对:限时增益时长列 15 个等级、弹药制增益弹药数列 12 个等级", lines[1]);
-        Assert.Equal("  已落表、未接线(没有消费者)16 项:列 14 项、静态位 2 项", lines[2]);
-        Assert.Equal("  有消费者(纯函数已写)、射击链命中结算已调用 13 项", lines[19]);
-        foreach (string line in lines.Skip(3).Take(16))
+        Assert.Equal("  已落表、未接线(没有消费者)11 项:列 9 项、静态位 2 项", lines[2]);
+        Assert.Equal("  有消费者(纯函数已写)、射击链已调用(命中结算与空中开枪方案) 18 项", lines[14]);
+        foreach (string line in lines.Skip(3).Take(11))
         {
             Assert.Matches(new Regex("^    S[0-9]{2} (列|静态位) [0-9]+ [A-Za-z]+$"), line);       // 只有匿名号、种类、序号与枚举词
         }
@@ -677,9 +675,9 @@ public sealed class GunnerBuffsCheckTests
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
     public void AConsistentCatalogRunsTheHandCountedNumberOfChecks(int job)
     {
-        // 登记:九条各 2 项(条数、跨族撞号)= 18;限时增益每条 8 项(类别词、主动、形状 3 项、可学等级、时长列、动作)= 40;
+        // 登记:九条各 2 项(条数、跨族撞号)= 18;限时增益每条 9 项(类别词、发数上限项成套、主动、形状 3 项、可学等级、时长列、动作)= 45;
         // 弹药制增益每条 13 项(类别词、主动、形状 3 项加静态位 1 项、施法时间、阶段 1 时长位、可学等级、弹药列、列 A 与 B、两段动作)= 52;被动:共用 1 项加那一条的 6 项(类型、形状 3 项、可学等级、非负)= 7
-        Assert.Equal(18 + 40 + 52 + 7, Check(job).Checks);
+        Assert.Equal(18 + 45 + 52 + 7, Check(job).Checks);
     }
 
     // ------------------------------------------------------------------ 登记引用量与分类的规则(合成配方,手算;真实登记碰不到的分支也要钉住)
@@ -850,5 +848,97 @@ public sealed class GunnerBuffsCheckTests
         List<JobThrowEntry> throws = SkillRecipes.Default.AllJobThrows.Where(e => !(e.Job == job && e.Recipe.Label == label)).Append(new JobThrowEntry(job, recipe)).ToList();
         GunnerBuffsCheck.JobReport report = Check(job, throws: throws);
         AssertOnlyFailure(report, label, "没有写类别词");
+    }
+
+    // ------------------------------------------------------------------ M4X:S21 的发数上限项"成套"核对(合成配方,手算;每个比较的两侧各有失败样本)
+
+    private static BuffStatEntry CapItem(int kind, int column, BuffValueMode mode = BuffValueMode.Sum, BuffCondition condition = BuffCondition.JumpShotOnly, int staticIndex = -1, int stat = -1)
+    {
+        return new BuffStatEntry(stat >= 0 ? stat : GunnerBuffRules.ShotCapStatOf(kind), staticIndex, staticIndex >= 0 ? -1 : column, 1.0, mode, condition, UnwiredCategory.ShotCap);
+    }
+
+    private static BuffStatEntry[] FiveCaps(int firstColumn = 2)
+    {
+        return Enumerable.Range(0, 5).Select(k => CapItem(k, firstColumn + k)).ToArray();
+    }
+
+    private static BuffRecipe TimedWith(int skillId, params BuffStatEntry[] extras)
+    {
+        BuffRecipe recipe = new BuffRecipe(skillId, BuffStat.MagicalAttack, 0, -1, 1).WithLabel("S21");
+        return extras.Length == 0 ? recipe : recipe.WithExtraStats(extras);
+    }
+
+    /// <summary>(名字, 配方, 该不该算成套)。成套的 4 个、不成套的 14 个;表的大小在 <see cref="TheShotCapSampleTableKeepsItsSize"/> 里钉住。</summary>
+    private static IEnumerable<(string Name, BuffRecipe Recipe, bool WellFormed)> ShotCapSamples()
+    {
+        BuffStatEntry[] good = FiveCaps();
+        yield return ("没有这类项", TimedWith(901), true);
+        yield return ("只有别的属性号", TimedWith(901, SyntheticExtra(-1, 2, UnwiredCategory.RobotStrength)), true);
+        yield return ("五项成套(列 2 到 6)", TimedWith(901, good), true);
+        yield return ("五项成套但整体右移(列 4 到 8)", TimedWith(901, FiveCaps(4)), true);
+        yield return ("缺最后一个枪种", TimedWith(901, good.Take(4).ToArray()), false);
+        yield return ("缺第一个枪种", TimedWith(901, good.Skip(1).ToArray()), false);
+        yield return ("多一项(同枪种再来一项)", TimedWith(901, good.Append(CapItem(4, 7)).ToArray()), false);
+        yield return ("五项但有枪种重复、有枪种缺(火枪的属性号写成自动的)", TimedWith(901, good[0], good[1], CapItem(2, 4, stat: GunnerBuffRules.ShotCapStatOf(GunKinds.Auto)), good[3], good[4]), false);
+        yield return ("有一项取数来自静态位", TimedWith(901, good[0], good[1], CapItem(2, 0, staticIndex: 0), good[3], good[4]), false);
+        yield return ("有一项取值方式是百分比", TimedWith(901, good[0], good[1], CapItem(2, 4, mode: BuffValueMode.Percent), good[3], good[4]), false);
+        yield return ("有一项条件是无条件", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.None), good[3], good[4]), false);
+        yield return ("有一项条件是只认左轮", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.RevolverOnly), good[3], good[4]), false);
+        yield return ("有一项条件是技能白名单", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.SkillWhitelist), good[3], good[4]), false);
+        yield return ("最后一个枪种的列号偏大(2 3 4 5 7)", TimedWith(901, good.Take(4).Append(CapItem(4, 7)).ToArray()), false);
+        yield return ("最后一个枪种的列号偏小(2 3 4 5 5)", TimedWith(901, good.Take(4).Append(CapItem(4, 5)).ToArray()), false);
+        yield return ("前两个枪种的列号对调(3 2 4 5 6)", TimedWith(901, CapItem(0, 3), CapItem(1, 2), good[2], good[3], good[4]), false);
+        yield return ("列号整个倒过来(6 5 4 3 2)", TimedWith(901, Enumerable.Range(0, 5).Select(k => CapItem(k, 6 - k)).ToArray()), false);
+        yield return ("第一个枪种的列号偏大(3 3 4 5 6)", TimedWith(901, CapItem(0, 3), good[1], good[2], good[3], good[4]), false);
+    }
+
+    [Fact]
+    public void TheShotCapSampleTableKeepsItsSize()
+    {
+        (string Name, BuffRecipe Recipe, bool WellFormed)[] samples = ShotCapSamples().ToArray();
+        Assert.Equal(18, samples.Length);
+        Assert.Equal(4, samples.Count(s => s.WellFormed));
+        Assert.Equal(14, samples.Count(s => !s.WellFormed));
+        Assert.Equal(samples.Length, samples.Select(s => s.Name).Distinct().Count());
+    }
+
+    [Fact]
+    public void TheShotCapSetIsWellFormedExactlyForTheHandJudgedSamples()
+    {
+        foreach ((string name, BuffRecipe recipe, bool expected) in ShotCapSamples())
+        {
+            Assert.True(expected == GunnerBuffsCheck.ShotCapItemsWellFormed(recipe), name + ":该是 " + (expected ? "成套" : "不成套"));
+        }
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void TheRealRegistrationsShotCapItemsAreWellFormedAndOnlyS21HasThem(int job)
+    {
+        foreach (string label in GunnerBuffsCheck.TimedLabels)
+        {
+            Assert.True(GunnerBuffsCheck.ShotCapItemsWellFormed(BuffOf(job, label)), label);
+        }
+        Assert.Equal(5, BuffOf(job, "S21").AllStatEntries().Count(e => e.Category == UnwiredCategory.ShotCap));
+        foreach (string label in new[] { "S22", "S23", "S24", "S25" })
+        {
+            Assert.DoesNotContain(BuffOf(job, label).AllStatEntries(), e => e.Category == UnwiredCategory.ShotCap);
+        }
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void ABrokenShotCapSetFailsTheCheckOnlyForTheBuffThatHasIt(int job)
+    {
+        BuffStatEntry[] swapped = { CapItem(0, 3), CapItem(1, 2), CapItem(2, 4), CapItem(3, 5), CapItem(4, 6) };
+        BuffRecipe broken = TimedWith(BuffOf(job, "S21").SkillId, swapped);
+        List<JobBuffEntry> buffs = SkillRecipes.Default.AllJobBuffs.Where(e => !(e.Job == job && e.Recipe.Label == "S21")).Append(new JobBuffEntry(job, broken)).ToList();
+        AssertOnlyFailure(Check(job, buffs: buffs), "S21", "发数上限项不成套");
+
+        BuffRecipe fine = TimedWith(BuffOf(job, "S21").SkillId, FiveCaps());
+        List<JobBuffEntry> fineBuffs = SkillRecipes.Default.AllJobBuffs.Where(e => !(e.Job == job && e.Recipe.Label == "S21")).Append(new JobBuffEntry(job, fine)).ToList();
+        Assert.Empty(Check(job, buffs: fineBuffs).Failures);                         // 同样的位置、成套的五项:通过(两侧都有样本)
     }
 }
