@@ -1896,8 +1896,24 @@ def _t_keys_presets(t: _T, m) -> None:
                 "attack" in flat[last_skill + 1:] and "jump" in flat[last_skill + 1:]
                 and flat.index("attack", last_skill + 1) < flat.index("jump", last_skill + 1))
     flat = [x.split(":")[1] for x in P["jump-shot"].text.split(",")]
-    t.check("预设 jump-shot:有跳、跳之后紧跟 attack,没有技能键", "jump" in flat and all(flat[i + 1] == "attack" for i, w in enumerate(flat) if w == "jump")
-            and not any(w in ("a", "s", "d", "f", "g", "h") for w in flat))
+    t.check("预设 jump-shot:有跳、跳之后紧跟 attack+holdx(空中序列靠攻击键按住才会续发,只给边沿会停在第一发),没有技能键",
+            "jump" in flat and all(flat[i + 1] == "attack+holdx" for i, w in enumerate(flat) if w == "jump")
+            and not any(w in ("a", "s", "d", "f", "g", "h") for ws in flat for w in ws.split("+")))
+    # 起跳前主角必须是闲着的:地面连发链收尾时按跳,边沿会被吃掉(实跑 R1 的 9.0 项、R2 的 10.2 项都是这样没跳成)。
+    # 所以每个 jump 前一项必须是 none;而且除了紧跟在开头那个 none 之后的第一跳(那时还什么都没做过),两项之间至少隔 2 秒(链松开攻击键之后还要收尾)。
+    for name in ("jump-shot", "buffs-1", "buffs-2"):
+        items = [x.split(":") for x in P[name].text.split(",")]
+        gaps_ok = all(items[i - 1][1] == "none" and (i == 1 or float(items[i][0]) - float(items[i - 1][0]) >= 2.0)
+                      for i, (_, w) in enumerate(items) if w == "jump" and i >= 1)
+        t.check("预设 %s:每个 jump 的前一项是 none、且(开头那一跳之外)隔 2 秒以上(主角闲着才起跳)" % name,
+                gaps_ok and any(w == "jump" for _, w in items) and items[0][1] != "jump")
+    # 字面钉住四个预设的原文与批次(改预设要有意识地同步改这里;数据驱动的循环会随预设表一起缩水,所以不能只靠上面的逐项循环)
+    t.check("四个预设的文本逐字钉住", {k: v.text for k, v in P.items()} == {
+        "jump-shot": "0.3:none,0.6:jump,0.9:attack+holdx,2.9:none,5:jump,5.3:attack+holdx,7.3:none",
+        "buffs-1": "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:h,7.8:attack+holdx,9.8:none,12:jump,12.3:attack+holdx,14:none",
+        "buffs-2": "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:h,7.8:attack+holdx,9.8:none,12:jump,12.3:attack+holdx,14:none",
+        "aim": "0.3:none,0.5:attack+holdx,10:none",
+    })
     flat = [x.split(":")[1] for x in P["aim"].text.split(",")]
     t.check("预设 aim:站定后按住攻击(attack+holdx),没有跳、没有技能键、没有走位",
             "attack+holdx" in flat and not any(w in ("jump", "left", "right", "up", "down", "a", "s", "d", "f", "g", "h") for ws in flat for w in ws.split("+")))

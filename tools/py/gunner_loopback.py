@@ -123,26 +123,25 @@ class KeyPreset(NamedTuple):
     what: str
 
 
-# 预设的时刻是对着窗口实跑校准过的(见私有报告 V2b):机器人进房间、怪从左边过来贴身大约要几秒,第一项之前机器人自己打。
+# 预设的时刻:机器人的心跳钟从"副本场景真正开始"算(进房间的回执在加载画面时就写了,第一个心跳大约在回执之后 4 秒),
+# 第一项之前机器人自己打,最后一项之后机器人又接着打。空中开火要"先跳(一次性的边沿),再把攻击键按住(攻击+holdx)":
+# 空中序列过了第一发之后要靠攻击键的"按住"才继续,只给攻击边沿会停在第一发。
 KEYS_PRESETS: Dict[str, KeyPreset] = {
     "jump-shot": KeyPreset(
         None,
-        "4:none,4.2:jump,4.4:attack,4.65:attack,4.9:attack,5.15:attack,5.4:attack,"
-        "7:none,7.2:jump,7.4:attack,7.65:attack,7.9:attack,8.15:attack,8.4:attack,10:none",
-        "站定,跳起来在空中开火(两轮)"),
+        "0.3:none,0.6:jump,0.9:attack+holdx,2.9:none,5:jump,5.3:attack+holdx,7.3:none",
+        "站定,跳起来在空中开火(两轮,每轮落地后接地面连发)"),
     "buffs-1": KeyPreset(
         1,
-        "4:none,4.2:a,5.5:s,6.8:d,8.1:f,9.4:g,10.7:h,12:attack,12.3:attack,12.6:attack,12.9:attack,"
-        "14:none,14.2:jump,14.4:attack,14.65:attack,14.9:attack,16:none",
-        "批次 1 的主行 A S D F G H 各按一次,再地面开火、再跳起来空中开火"),
+        "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:h,7.8:attack+holdx,9.8:none,12:jump,12.3:attack+holdx,14:none",
+        "批次 1 的主行 A S D F G H 各按一次(间隔留够施法动作;夹具主角的蓝只够放前面几个,最后一个多半放不出),再地面开火、停够时间、再跳起来空中开火"),
     "buffs-2": KeyPreset(
         2,
-        "4:none,4.2:a,5.5:s,6.8:d,8.1:f,9.4:g,10.7:h,12:attack,12.3:attack,12.6:attack,12.9:attack,"
-        "14:none,14.2:jump,14.4:attack,14.65:attack,14.9:attack,16:none",
-        "批次 2 的主行 A S D F G H 各按一次,再地面开火、再跳起来空中开火"),
+        "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:h,7.8:attack+holdx,9.8:none,12:jump,12.3:attack+holdx,14:none",
+        "批次 2 的主行 A S D F G H 各按一次(间隔留够施法动作;夹具主角的蓝只够放前面几个,最后一个多半放不出),再地面开火、停够时间、再跳起来空中开火"),
     "aim": KeyPreset(
         None,
-        "4:none,4.2:attack+holdx,14:none",
+        "0.3:none,0.5:attack+holdx,10:none",
         "站定不动,按住攻击键(看自动瞄准与命中)"),
 }
 
