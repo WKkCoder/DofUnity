@@ -444,6 +444,10 @@ public sealed class OnlineShellHostTests
         rig.Tick(new OnlineShellFrameInput { Escape = true });
         rig.Tick();
 
+        // 释放在后台线程上做,宿主的 Dispose 最多只等它一秒:线程池被占满时一秒不够。先有界等到释放发生(与同类用例一致),
+        // 再留一小段让"万一多出来的第二次释放"也落地(原先靠 Dispose 等全部后台释放做完来兜住),最后断言恰好一次
+        Assert.True(port.WaitDisposed());
+        Thread.Sleep(100);
         Assert.Equal(1, port.DisposeCount);
         Assert.False(rig.Rig.Backend.HasSession);
         Assert.Equal(OnlineShellStage.InGame, rig.Host.Stage);
@@ -569,7 +573,9 @@ public sealed class OnlineShellHostTests
         rig.Host.Flow.Login.Prefill(BackendRig.User, BackendRig.Password);
         rig.Press(enter: true);
         rig.UntilFrames(() => rig.Host.Stage == OnlineShellStage.CharacterSelect);
-        rig.Press(enter: true);
+        // 确认选角这一帧也要像 TownDemo 那样问一次屏幕(Frame),不能用只 Tick 不问的 Press:后台选角任务可能在这一帧的 Poll 里就已经完成,
+        // 进入游戏的换屏结论在这一帧就出来;Press 会把它丢掉,而 UntilFrames 的条件此时一开始就成立、一次也不再问,Changes 里就永远没有 ResumeGame。
+        rig.Frame(new OnlineShellFrameInput { Enter = true });
         rig.UntilFrames(() => rig.Host.InGame);
 
         Assert.Equal(OnlineShellViewChange.ResumeGame, rig.Changes[^1]);
@@ -590,7 +596,8 @@ public sealed class OnlineShellHostTests
         Assert.All(rig.Changes, c => Assert.Equal(OnlineShellViewChange.ShowShell, c));
         rig.Changes.Clear();
 
-        rig.Press(enter: true);
+        // 同上:确认选角这一帧要问一次屏幕(Frame),换屏结论可能就在这一帧出来
+        rig.Frame(new OnlineShellFrameInput { Enter = true });
         rig.UntilFrames(() => rig.Host.InGame);
 
         Assert.Equal(OnlineShellViewChange.ResumeGame, rig.Changes[^1]);

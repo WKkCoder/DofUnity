@@ -126,6 +126,8 @@ public sealed class OnlineClientSessionExclusiveQuitTests
             unobserved.Enqueue(e.Exception);
             e.SetObserved();
         };
+        // 订阅之前先冲掉此前别的测试留下、还没被终结的出错任务(见 UnobservedTaskExceptionIsolation):该事件进程全局,否则它们会在下面的强制 GC 里报到本用例头上
+        UnobservedTaskExceptionIsolation.DrainGarbageBeforeSubscribing();
         TaskScheduler.UnobservedTaskException += handler;
 
         try

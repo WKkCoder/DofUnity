@@ -79,14 +79,16 @@ namespace Dnf.Play
 
         /// <summary>
         /// <see cref="LookByJobPrefix(bool, bool)"/> 再加一个条件(I-6):<paramref name="jobCombat"/> 为真(<see cref="OnlineHeroProfile.JobCombat"/>,这一局副本战斗按职业档案打)
-        /// 且技能树已落下(<paramref name="skillsSynced"/>)时,城镇与副本底栏画的都是这个职业自己的技能,副本战斗是近战占位(不再是鬼剑士的):
-        /// "外观与城镇技能栏按职业显示,副本战斗为近战占位"(无字体 "JOB LOOK AND SKILLS / MELEE PLACEHOLDER COMBAT");其余组合与两个参数的形式一个字不差。
+        /// 且技能树已落下(<paramref name="skillsSynced"/>)时,城镇与副本底栏画的都是这个职业自己的技能,副本战斗按枪手的射击来打(不再是鬼剑士的):
+        /// "外观与城镇技能栏按职业显示,副本战斗按枪手射击"(无字体 "JOB LOOK AND SKILLS / GUNNER SHOOTING COMBAT");其余组合与两个参数的形式一个字不差。
+        /// 神枪手线 M1 至 M4W 之后,穿着枪、子弹配方读得出时地面与空中都是按原版规则开枪(流程 §192、§194、§198、§203 至 §206;台账 E-518、E-521、E-532、E-543、E-544、E-549 至 E-551);
+        /// 只有没穿枪或子弹配方读不出这一种边角情况,那一局的普攻仍是近战(状态条预知不了,不为它单列一句)。
         /// </summary>
         public static string LookByJobPrefix(bool hasFonts, bool skillsSynced, bool jobCombat)
         {
             if (skillsSynced && jobCombat)
             {
-                return hasFonts ? "外观与城镇技能栏按职业显示，副本战斗为近战占位" : "JOB LOOK AND SKILLS / MELEE PLACEHOLDER COMBAT";
+                return hasFonts ? "外观与城镇技能栏按职业显示，副本战斗按枪手射击" : "JOB LOOK AND SKILLS / GUNNER SHOOTING COMBAT";
             }
             return LookByJobPrefix(hasFonts, skillsSynced);
         }
@@ -109,12 +111,12 @@ namespace Dnf.Play
                 : "JOB LOOK SHOWN; DUNGEON COMBAT AND SKILLS AS SWORDMAN FOR NOW";
         }
 
-        /// <summary><see cref="LookByJobMessage(bool, bool)"/> 再加 <paramref name="jobCombat"/>(含义同 <see cref="LookByJobPrefix(bool, bool, bool)"/>):技能树已落下且按职业档案战斗时改说近战占位,其余组合不变。</summary>
+        /// <summary><see cref="LookByJobMessage(bool, bool)"/> 再加 <paramref name="jobCombat"/>(含义同 <see cref="LookByJobPrefix(bool, bool, bool)"/>):技能树已落下且按职业档案战斗时改说副本战斗按枪手射击,其余组合不变。</summary>
         public static string LookByJobMessage(bool hasFonts, bool skillsSynced, bool jobCombat)
         {
             if (skillsSynced && jobCombat)
             {
-                return hasFonts ? LookByJobPrefix(true, true, true) : "JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT IS A MELEE PLACEHOLDER";
+                return hasFonts ? LookByJobPrefix(true, true, true) : "JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT USES GUNNER SHOOTING";
             }
             return LookByJobMessage(hasFonts, skillsSynced);
         }

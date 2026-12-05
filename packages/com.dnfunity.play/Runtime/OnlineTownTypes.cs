@@ -159,7 +159,7 @@ namespace Dnf.Play
         /// <summary>
         /// 宿主已经让主角按服务端职业显示外观(默认 false:界面与日志用旧文案"暂按鬼剑士显示")。只有宿主确认外观工厂造成功之后才置位(<see cref="ApplyLookState"/>);
         /// 置位后状态条改成"外观按职业显示,副本战斗与技能暂按鬼剑士";技能树也已落下(<see cref="SkillsSynced"/>)时改成"外观与城镇技能栏按职业显示,副本战斗暂按鬼剑士"
-        /// (副本战斗按职业档案打时,即 <see cref="JobCombat"/>,后一句改说"副本战斗为近战占位")。
+        /// (副本战斗按职业档案打时,即 <see cref="JobCombat"/>,后一句改说"副本战斗按枪手射击")。
         /// </summary>
         public bool LookByJob { get; private set; }
 
@@ -188,7 +188,7 @@ namespace Dnf.Play
 
         /// <summary>
         /// 这一局副本战斗按职业档案打(I-6:宿主的 -dnfjobcombat 开着且职业是枪手系,即 <see cref="JobCombatGate.Select"/> 的结果不是 <see cref="JobCombatGate.None"/>)。默认 false:
-        /// 文案与以前一字不变。只在按职业显示外观(<see cref="LookByJob"/>)且技能树已落下(<see cref="SkillsSynced"/>)时才影响状态条:"副本战斗暂按鬼剑士" 改说 "副本战斗为近战占位"。
+        /// 文案与以前一字不变。只在按职业显示外观(<see cref="LookByJob"/>)且技能树已落下(<see cref="SkillsSynced"/>)时才影响状态条:"副本战斗暂按鬼剑士" 改说 "副本战斗按枪手射击"。
         /// </summary>
         public bool JobCombat { get; private set; }
 
