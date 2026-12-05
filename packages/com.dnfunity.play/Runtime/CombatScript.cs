@@ -49,6 +49,18 @@ namespace Dnf.Play
         /// <summary>没有任何一项。</summary>
         public bool IsEmpty => _keys.Count == 0;
 
+        /// <summary>项数(解析出几项)。联网自动机的按键时间表据此校验项数、并在回执里只写这个个数。</summary>
+        public int Count => _keys.Count;
+
+        /// <summary>
+        /// 第一项的时刻(毫秒):按时刻排序之后最早的一项。空表没有"第一项",取 <see cref="double.NaN"/>——任何比较都为假,
+        /// 所以"时刻不早于它"之类的判断对空表天然不成立(不会被当成 0 毫秒起的窗口)。只读,不改既有语法与行为。
+        /// </summary>
+        public double FirstMs => _keys.Count == 0 ? double.NaN : _keys[0].Seconds * 1000.0;
+
+        /// <summary>最后一项的时刻(毫秒):按时刻排序之后最晚的一项。空表是 <see cref="double.NaN"/>(理由同 <see cref="FirstMs"/>)。</summary>
+        public double LastMs => _keys.Count == 0 ? double.NaN : _keys[_keys.Count - 1].Seconds * 1000.0;
+
         /// <summary>时间表里用了出招指令的键(z、buff、holdz):解析时记下;<see cref="Step"/> 据此给会话打开出招指令。</summary>
         public bool UsesCommands { get; private set; }
 

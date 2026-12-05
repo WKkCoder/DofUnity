@@ -1,4 +1,5 @@
 using System;
+using Dnf.Render;
 
 namespace Dnf.Play
 {
@@ -60,6 +61,13 @@ namespace Dnf.Play
     /// 换房请求排出去之后站着等(<see cref="HostedRoomRun.MovePending"/>),新房间进来接着打。整段上限与无进展上限<b>仍按整局算</b>(进新房间、排换房请求都算进展):
     /// 新增停手原因 <see cref="HostedBotStop.Aborted"/>(宿主放弃)与 <see cref="HostedBotStop.NoExit"/>(出口没走成)。单房间(没有出口)时这一段不起作用,行为与日志一字不变;
     /// 多房间时日志行末尾多写 <c>room= rooms= moves= refused= exit=</c>(与放弃时的 <c>abort=</c>),只有序号、只数与状态名。</item>
+    /// <item><b>按键时间表(V2a,默认关)</b>:设了 <see cref="KeyScript"/>(<c>-dnfonlineauto-keys</c>,联网无人值守驱动给)时,时间表覆盖的那一段心跳里主角的方向、攻击、跳跃、技能键全部取自时间表
+    /// (<see cref="CombatScript.Poll(double, out int, out int, out bool, out SkillKeys)"/>,走 6 参数的 <see cref="HostedRoomRun.Update(double, int, int, bool, bool, SkillKeys)"/>),
+    /// 机器人自己的决策丢弃——但每个心跳照样做(<see cref="DungeonBot.NextInRoom"/>:它的内部计时、<see cref="Steps"/> 与停手判断照常走,窗口结束后它接着打)。
+    /// 时间基准是机器人自己的<b>心跳钟</b>(进入这个心跳时已做过决策的心跳数 × <see cref="CombatScript.StepMs"/>,第一个心跳是 0),不是墙钟、帧累计或 <see cref="ElapsedMs"/>:同一时间表在同一局里确定地落在同一个心跳上。
+    /// 窗口 = 读到第一项的那个心跳起、到读到最后一项的那个心跳止(含):每一项都会在窗口里生效一次。窗口内不走"去出口"的走位、不压制出手(最短清图时间),这些由时间表说了算;
+    /// 每个心跳让 <see cref="HostedRoomRun.SkillsHeld"/> 等于时间表此刻按住的键(<c>holda</c> <c>holds</c> <c>holdd</c> <c>holdf</c> <c>holdg</c> <c>holdh</c>、<c>holdx</c> 即攻击键按住),离开窗口或停手时清成 <see cref="SkillKeys.None"/>;
+    /// 出招指令的开关(<see cref="HostedRoomRun.CommandsEnabled"/>)一概不碰。停手之后不再发键。没设时间表(缺省)时 <see cref="Advance"/> 的代码路径、日志与以前一字不变。</item>
     /// </list>
     /// 一个实例只管一局(造房间的宿主每局新造一个);不是线程安全的,与房间会话一样只在宿主主线程用。它只是测试工具,不代表原版的 AI,也不绕过任何官方服务。
     /// </summary>
@@ -103,6 +111,12 @@ namespace Dnf.Play
         private string _exit = "none";
         private HostedAbort _abort;
         private double _minClearTimeMs;
+
+        // 按键时间表(V2a):窗口按心跳序号算(整数),设时间表时一次算好;_keysHeld 记着窗口里有没有写过 SkillsHeld(离开窗口或停手时要清)
+        private CombatScript _keyScript;
+        private long _keyFirstBeat = 1;
+        private long _keyLastBeat;
+        private bool _keysHeld;
 
         /// <param name="totalLimitMs">整段上限(毫秒):自动机从第一次推进起累计这么久结算还没来就停手。</param>
         /// <param name="noProgressLimitMs">无进展上限(毫秒):连续这么久没有任何进展(命中、击杀、上报、打翻物件)就停手。</param>
@@ -150,6 +164,30 @@ namespace Dnf.Play
                     throw new ArgumentOutOfRangeException(nameof(value), value, "最短清图时间必须是有限的非负数");
                 }
                 _minClearTimeMs = value;
+            }
+        }
+
+        /// <summary>
+        /// 按键时间表(V2a,缺省 null = 关,<see cref="Advance"/> 的行为一字不变):设了之后,时间表覆盖的那一段心跳(<b>接管窗口</b>)里主角的方向、攻击、跳跃与技能键取自时间表,见类说明。
+        /// <see cref="CombatScript"/> 读键时会记下"这一项的攻击、跳跃、技能已经按过"(每一项只给一次边沿),所以一份时间表只能给一个机器人用一局;多局要每局解析一份新的。
+        /// 空表与含 NaN 时刻的表没有窗口(等于没设)。
+        /// </summary>
+        public CombatScript KeyScript
+        {
+            get { return _keyScript; }
+            set
+            {
+                _keyScript = value;
+                if (value == null || value.IsEmpty || double.IsNaN(value.FirstMs))
+                {
+                    _keyFirstBeat = 1;      // 空窗口:第一个心跳比最后一个心跳还晚
+                    _keyLastBeat = 0;
+                }
+                else
+                {
+                    _keyFirstBeat = BeatReaching(value.FirstMs);
+                    _keyLastBeat = BeatReaching(value.LastMs);
+                }
             }
         }
 
@@ -206,6 +244,7 @@ namespace Dnf.Play
             if (Reason != HostedBotStop.None)
             {
                 // 停手:主角站着不动,只让时间走(结算收齐之后要等回城延迟);一帧最多走 MaxDebtMs,卡了几秒的帧不会一步跨过去(与按心跳补步同一个规矩,也防住荒谬的帧长)
+                ReleaseKeys(run);       // 按键时间表(V2a):停手后不再发键,窗口里按住的键也松开(没设时间表时是空操作)
                 run.Update(Math.Min(delta, DungeonBot.MaxDebtMs), 0, 0, false, false);
                 return 0;
             }
@@ -213,23 +252,33 @@ namespace Dnf.Play
             int beats = 0;
             while (beats < DungeonBot.MaxBeatsPerFrame && _debtMs >= CombatScript.StepMs && Reason == HostedBotStop.None)
             {
+                int beat = _bot.Steps;      // 心跳钟(V2a):进入这个心跳时已经做过决策的心跳数,第一个心跳是 0;只读,不影响默认路径
                 bool attack = _bot.NextInRoom(run.Room, out int dirX, out int dirY);
-                bool holdingForMinClear = _minClearTimeMs > 0.0
-                    && ElapsedMs < _minClearTimeMs
-                    && ShouldHoldForMinClear(run);
-                if (holdingForMinClear)
-                {
-                    attack = false;
-                    dirX = 0;
-                    dirY = 0;
-                    _progressAtMs = ElapsedMs;
-                }
                 bool noExit = false;
-                if (!attack && !holdingForMinClear && WantsExit(run) && !_walker.Next(run.Room, run.ExitSide.Value, out dirX, out dirY))
+                if (InKeyWindow(beat))
                 {
-                    noExit = true;      // 房间地图没有这一侧出口的位置:没法走过去,这一步站着,走完这一步就停手
+                    // 按键时间表的接管窗口:机器人的决策(上面照常做了,计时、Steps 与停手判断照常走)丢弃,主角听时间表的;不走出口、不压制出手
+                    StepWithKeys(run, beat);
                 }
-                run.Update(CombatScript.StepMs, dirX, dirY, attack, false);
+                else
+                {
+                    ReleaseKeys(run);       // 刚离开窗口:窗口里写进去的"按住"清成 None(没进过窗口、没设时间表时是空操作)
+                    bool holdingForMinClear = _minClearTimeMs > 0.0
+                        && ElapsedMs < _minClearTimeMs
+                        && ShouldHoldForMinClear(run);
+                    if (holdingForMinClear)
+                    {
+                        attack = false;
+                        dirX = 0;
+                        dirY = 0;
+                        _progressAtMs = ElapsedMs;
+                    }
+                    if (!attack && !holdingForMinClear && WantsExit(run) && !_walker.Next(run.Room, run.ExitSide.Value, out dirX, out dirY))
+                    {
+                        noExit = true;      // 房间地图没有这一侧出口的位置:没法走过去,这一步站着,走完这一步就停手
+                    }
+                    run.Update(CombatScript.StepMs, dirX, dirY, attack, false);
+                }
                 _debtMs -= CombatScript.StepMs;
                 beats++;
                 Check(run);
@@ -238,7 +287,66 @@ namespace Dnf.Play
                     Reason = HostedBotStop.NoExit;
                 }
             }
+            if (Reason != HostedBotStop.None)
+            {
+                ReleaseKeys(run);           // 这一帧里停了手:窗口里按住的键马上松开(不等下一帧;没设时间表时是空操作)
+            }
             return beats;
+        }
+
+        /// <summary>第 <paramref name="beat"/> 个心跳在不在按键时间表的接管窗口里(没设时间表恒为假)。</summary>
+        private bool InKeyWindow(int beat)
+        {
+            return _keyScript != null && beat >= _keyFirstBeat && beat <= _keyLastBeat;
+        }
+
+        /// <summary>
+        /// 窗口里的一个心跳:按心跳钟读时间表(<see cref="CombatScript.Poll(double, out int, out int, out bool, out SkillKeys)"/>,每一项的攻击、跳跃、技能边沿只给一次),
+        /// 先把此刻按住的键写进 <see cref="HostedRoomRun.SkillsHeld"/>,再用 6 参数的 <c>Update</c> 走一步(同一小步里放出技能时攻击键与跳跃键作废,是会话既有的语义)。不碰 <see cref="HostedRoomRun.CommandsEnabled"/>。
+        /// </summary>
+        private void StepWithKeys(HostedRoomRun run, int beat)
+        {
+            bool attack = _keyScript.Poll(beat * CombatScript.StepMs, out int dirX, out int dirY, out bool jump, out SkillKeys skills);
+            run.SkillsHeld = _keyScript.HeldSkills;
+            _keysHeld = true;
+            run.Update(CombatScript.StepMs, dirX, dirY, attack, jump, skills);
+        }
+
+        /// <summary>窗口里写过 <see cref="HostedRoomRun.SkillsHeld"/> 的话清成 <see cref="SkillKeys.None"/>(只清一次);没写过就什么也不碰。</summary>
+        private void ReleaseKeys(HostedRoomRun run)
+        {
+            if (_keysHeld)
+            {
+                run.SkillsHeld = SkillKeys.None;
+                _keysHeld = false;
+            }
+        }
+
+        /// <summary>
+        /// 第一个满足"心跳钟读数 <c>beat × StepMs</c> 不早于 <paramref name="ms"/>"的心跳序号(与 <see cref="CombatScript.Poll(double, out int, out int, out bool, out SkillKeys)"/> 判"到点了没有"同一个比较,
+        /// 浮点误差落在哪一边都一样):时间表的一项在这个心跳上被读到。0、负数与 NaN 以内的时刻在第 0 个心跳就到点,超出 <see cref="int.MaxValue"/> 个心跳的取上限。
+        /// </summary>
+        private static long BeatReaching(double ms)
+        {
+            if (!(ms > 0.0))
+            {
+                return 0;
+            }
+            double estimate = Math.Ceiling(ms / CombatScript.StepMs);
+            if (!(estimate < int.MaxValue))
+            {
+                return int.MaxValue;
+            }
+            long beat = (long)estimate;
+            while (beat > 0 && (beat - 1) * CombatScript.StepMs >= ms)
+            {
+                beat--;
+            }
+            while (beat * CombatScript.StepMs < ms)
+            {
+                beat++;
+            }
+            return beat;
         }
 
         /// <summary>

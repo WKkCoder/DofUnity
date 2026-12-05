@@ -44,6 +44,15 @@ namespace Dnf.Client
         /// <summary>选角界面停留秒数可设的最大值(S-5)。远小于服务端 300 秒一次的心跳间隔;外壳 60 秒的请求超时只管在途请求,空闲的选角页不触发它,所以停满 60 秒也碰不到。</summary>
         public const int MaxSelectSeconds = 60;
 
+        /// <summary>按键时间表文本的长度上限(字符,V2a;<c>-dnfonlineauto-keys</c>)。</summary>
+        public const int MaxKeyScriptLength = 512;
+
+        /// <summary>按键时间表的项数上限(V2a)。</summary>
+        public const int MaxKeyScriptItems = 64;
+
+        /// <summary>按键时间表里每一项时刻的上限(秒,V2a;下限 0)。</summary>
+        public const int MaxKeyScriptSeconds = 3600;
+
         private readonly SettlementChoice[] _settlementChoices;
 
         public OnlineAutoOptions(
@@ -59,7 +68,8 @@ namespace Dnf.Client
             bool townOnly = false,
             int? townSeconds = null,
             bool townReselect = false,
-            int? selectSeconds = null)
+            int? selectSeconds = null,
+            string keyScript = null)
         {
             if (characterSlot < 0)
             {
@@ -101,6 +111,17 @@ namespace Dnf.Client
             {
                 throw new ArgumentException("只进城不进副本,不能和击杀上限、只清起始房同用", nameof(townOnly));
             }
+            int keyItems = 0;
+            if (keyScript != null && !TryValidateKeyScript(keyScript, out keyItems))
+            {
+                throw new ArgumentException("按键时间表不合法(格式、动作、长度、项数或时刻越界)", nameof(keyScript));
+            }
+            if (townOnly && keyScript != null)
+            {
+                throw new ArgumentException("只进城不进副本,不能和按键时间表同用", nameof(townOnly));
+            }
+            KeyScriptText = keyScript;
+            KeyScriptItems = keyItems;
             CharacterSlot = characterSlot;
             DungeonId = dungeonId;
             DungeonMode = dungeonMode;
@@ -177,6 +198,73 @@ namespace Dnf.Client
         /// <summary>选角界面的停留时长(毫秒);没给时为 0(不停留)。</summary>
         public long SelectDwellMs => (SelectSeconds ?? 0) * 1000L;
 
+        /// <summary>
+        /// 按键时间表的文本(V2a;<c>-dnfonlineauto-keys</c>);null = 没给(缺省关,机器人的行为与日志一字不变)。语法就是 <see cref="CombatScript"/> 的("秒:动作,秒:动作",例如
+        /// <c>5:none,5.2:a,6.4:jump,6.7:attack,8:none</c>),动作限 none、left、right、up、down、attack、jump、技能键 a s d f g h、按住 holda holds holdd holdf holdg holdh、按住攻击键 holdx(用 + 连起来);出招指令的键 z、buff、holdz 不收。
+        /// 文本只在这里存着、供进副本时每个机器人解析一份新的(<see cref="CombatScript"/> 读键带状态,一份只能给一个机器人用一局);<see cref="ToString"/> 与回执都不回显它,只给项数。
+        /// </summary>
+        public string KeyScriptText { get; }
+
+        /// <summary>按键时间表的项数(V2a);没给时为 0。回执 <c>DNF_ONLINE_AUTO keys items=&lt;n&gt;</c> 写的就是它。</summary>
+        public int KeyScriptItems { get; }
+
+        /// <summary>有没有给按键时间表(V2a)。</summary>
+        public bool HasKeyScript => KeyScriptText != null;
+
+        /// <summary>为一个新的房间机器人解析一份按键时间表(V2a);没给时间表返回 null。每次调用都是新的一份(读键的"已按过"标记各自独立)。</summary>
+        public CombatScript CreateKeyScript()
+        {
+            return KeyScriptText == null ? null : CombatScript.Parse(KeyScriptText);
+        }
+
+        /// <summary>
+        /// 按键时间表的合法性(V2a):非空、长度 ≤ <see cref="MaxKeyScriptLength"/>、<see cref="CombatScript.Parse"/> 通得过(动作词都认识)、
+        /// 没有出招指令的键(z、buff、holdz:先自己按 + 拆词挡在 Parse 之前)、项数在 1..<see cref="MaxKeyScriptItems"/>、每一项时刻在 0..<see cref="MaxKeyScriptSeconds"/> 秒
+        /// (NaN 与无穷大都算越界)。holdx 会让时间表的 <see cref="CombatScript.UsesCommands"/> 为真,但机器人从不打开出招指令,所以不因此拒绝。
+        /// </summary>
+        private static bool TryValidateKeyScript(string text, out int items)
+        {
+            items = 0;
+            if (string.IsNullOrWhiteSpace(text) || text.Length > MaxKeyScriptLength)
+            {
+                return false;
+            }
+            foreach (string item in text.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int colon = item.IndexOf(':');
+                if (colon < 0)
+                {
+                    continue;      // 格式不对,交给 Parse 去拒
+                }
+                foreach (string word in item.Substring(colon + 1).Split('+'))
+                {
+                    if (word == "z" || word == "buff" || word == "holdz")
+                    {
+                        return false;
+                    }
+                }
+            }
+            CombatScript script;
+            try
+            {
+                script = CombatScript.Parse(text);
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+            if (script.Count < 1 || script.Count > MaxKeyScriptItems)
+            {
+                return false;
+            }
+            if (!(script.FirstMs >= 0.0) || !(script.LastMs <= MaxKeyScriptSeconds * 1000.0))
+            {
+                return false;
+            }
+            items = script.Count;
+            return true;
+        }
+
         public override string ToString()
         {
             string text = "OnlineAutoOptions(char=" + CharacterSlot
@@ -216,6 +304,10 @@ namespace Dnf.Client
             {
                 text += ",selectSec=" + SelectSeconds.Value.ToString(CultureInfo.InvariantCulture);
             }
+            if (HasKeyScript)
+            {
+                text += ",keyItems=" + KeyScriptItems.ToString(CultureInfo.InvariantCulture);      // 只写项数,不回显时间表的内容
+            }
             return text + ")";
         }
 
@@ -254,6 +346,7 @@ namespace Dnf.Client
             int? townSeconds = null;
             bool townReselect = false;
             int? selectSeconds = null;
+            string keyScript = null;
 
             for (int i = 0; i < args.Count; i++)
             {
@@ -354,12 +447,22 @@ namespace Dnf.Client
                         selectSeconds = dwell;
                         i++;
                         break;
+                    case "-dnfonlineauto-keys":
+                        // V2a 按键时间表:缺参数、空串、格式不对、含出招指令的键、过长、项数或时刻越界都是 BadKeys(不能悄悄当没写)
+                        if (next == null || !TryValidateKeyScript(next, out _))
+                        {
+                            error = "BadKeys";
+                            return false;
+                        }
+                        keyScript = next;
+                        i++;
+                        break;
                 }
             }
 
-            // 组合冲突(S-2 只进城):停留秒数与回选角只在只进城里有意义;只进城不进副本,不能和击杀上限、只清起始房同用。
+            // 组合冲突(S-2 只进城):停留秒数与回选角只在只进城里有意义;只进城不进副本,不能和击杀上限、只清起始房、按键时间表同用。
             // 与别的安全开关一样不分是否联网、有没有 -dnfonlineauto 都当错误(不能悄悄当没写)。
-            if ((!townOnly && (townSeconds.HasValue || townReselect)) || (townOnly && (killLimit.HasValue || startRoomOnly)))
+            if ((!townOnly && (townSeconds.HasValue || townReselect)) || (townOnly && (killLimit.HasValue || startRoomOnly || keyScript != null)))
             {
                 error = "BadCombo";
                 return false;
@@ -376,7 +479,7 @@ namespace Dnf.Client
             }
 
             options = new OnlineAutoOptions(charSlot, dungeonId, dungeonMode, settleChoices, minClearSec, maxLevel, requireSlayer, killLimit, startRoomOnly,
-                townOnly, townSeconds, townReselect, selectSeconds);
+                townOnly, townSeconds, townReselect, selectSeconds, keyScript);
             return true;
         }
 
@@ -905,6 +1008,12 @@ namespace Dnf.Client
                 {
                     MinClearTimeMs = minClearMs,
                 };
+                if (_options.HasKeyScript)
+                {
+                    // V2a:按键时间表(缺省关)。每个房间的机器人各解析一份新的(读键带状态),时间表从该机器人的第 0 拍起算;回执只写项数,不写内容。
+                    _roomBot.KeyScript = _options.CreateKeyScript();
+                    _log?.Invoke("DNF_ONLINE_AUTO keys items=" + _options.KeyScriptItems.ToString(CultureInfo.InvariantCulture));
+                }
             }
             if (_bound != DungeonBound.None || (dungeonController != null && dungeonController.RequestedBound != DungeonBound.None))
             {
