@@ -66,7 +66,7 @@ namespace Dnf.Play
     /// 机器人自己的决策丢弃——但每个心跳照样做(<see cref="DungeonBot.NextInRoom"/>:它的内部计时、<see cref="Steps"/> 与停手判断照常走,窗口结束后它接着打)。
     /// 时间基准是机器人自己的<b>心跳钟</b>(进入这个心跳时已做过决策的心跳数 × <see cref="CombatScript.StepMs"/>,第一个心跳是 0),不是墙钟、帧累计或 <see cref="ElapsedMs"/>:同一时间表在同一局里确定地落在同一个心跳上。
     /// 窗口 = 读到第一项的那个心跳起、到读到最后一项的那个心跳止(含):每一项都会在窗口里生效一次。窗口内不走"去出口"的走位、不压制出手(最短清图时间),这些由时间表说了算;
-    /// 每个心跳让 <see cref="HostedRoomRun.SkillsHeld"/> 等于时间表此刻按住的键(<c>holda</c> 到 <c>holdh</c>、<c>holdx</c> 即攻击键按住),离开窗口或停手时清成 <see cref="SkillKeys.None"/>;
+    /// 每个心跳让 <see cref="HostedRoomRun.SkillsHeld"/> 等于时间表此刻按住的键(<c>holda</c> <c>holds</c> <c>holdd</c> <c>holdf</c> <c>holdg</c> <c>holdh</c>、<c>holdx</c> 即攻击键按住),离开窗口或停手时清成 <see cref="SkillKeys.None"/>;
     /// 出招指令的开关(<see cref="HostedRoomRun.CommandsEnabled"/>)一概不碰。停手之后不再发键。没设时间表(缺省)时 <see cref="Advance"/> 的代码路径、日志与以前一字不变。</item>
     /// </list>
     /// 一个实例只管一局(造房间的宿主每局新造一个);不是线程安全的,与房间会话一样只在宿主主线程用。它只是测试工具,不代表原版的 AI,也不绕过任何官方服务。
