@@ -24,7 +24,8 @@ import tempfile
 import time
 import traceback
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from types import SimpleNamespace
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 
 class _T:
@@ -94,6 +95,74 @@ def _wait_until(pred: Callable[[], bool], timeout: float = 30.0, step: float = 0
             return True
         time.sleep(step)
     return pred()
+
+
+@contextlib.contextmanager
+def _patched(obj, **replacements):
+    """临时换掉 obj(被测模块)上的名字,退出时一定还原,不泄漏到别的测试组。名字必须本来就存在(拼错了当场报错,不会悄悄新增一个)。"""
+    saved: Dict[str, object] = {}
+    try:
+        for name, value in replacements.items():
+            saved[name] = getattr(obj, name)
+            setattr(obj, name, value)
+        yield
+    finally:
+        for name, value in saved.items():
+            setattr(obj, name, value)
+
+
+class _FakePopen:
+    """替身 Popen:只有 pid、stdout(读完即空)、returncode 与 wait / poll,不起任何进程。pid 取合成值(超过 macOS 的 99999 与 Linux 的 4194304
+    两个上限,真实进程不可能用到),万一有代码对它们发信号也只会得到 ESRCH。"""
+
+    def __init__(self, pid: int, returncode: Optional[int] = 0, lines: Sequence[str] = ()) -> None:
+        self.pid = pid
+        self.returncode = returncode
+        self.stdout = io.StringIO("".join(line + "\n" for line in lines))
+        self.wait_raises = False
+
+    def wait(self, timeout=None):
+        if self.wait_raises:
+            raise subprocess.TimeoutExpired("player", timeout)
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+
+_FAKE_SERVER_PID = 4999001
+_FAKE_PLAYER_PID = 4999002
+
+
+class _ClockRunaway(Exception):
+    """假时钟走过了上限还没结束:被测的循环没有按预期收住。"""
+
+
+class _FakeClock:
+    """假时钟:sleep 只把读数往前拨、不真睡;拨过上限就抛 _ClockRunaway,让一个跑飞的循环在测试里也能收场。
+    换进被测模块时是整个替换它的 time 名字(模块级重新绑定),不是去改真正的 time 模块,所以不会影响进程里别的代码。"""
+
+    def __init__(self, ceiling: float, start: float = 1000.0, max_sleeps: int = 20000) -> None:
+        self.start = start
+        self.now = start
+        self.ceiling = ceiling
+        self.sleeps = 0
+        self.max_sleeps = max_sleeps
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps += 1
+        if self.sleeps > self.max_sleeps:  # 睡了零秒的空转循环(时钟不前进)也要能收场
+            raise _ClockRunaway()
+        self.now += seconds
+        if self.now - self.start > self.ceiling:
+            raise _ClockRunaway()
+
+    @property
+    def elapsed(self) -> float:
+        return self.now - self.start
 
 
 # --------------------------------------------------------------------------- 命令行解析
@@ -280,6 +349,12 @@ def _t_guard(t: _T, m) -> None:
         elsewhere.mkdir()
         t.check("开发根不在临时目录里被拒", flagged(argv, "系统临时目录", tmp_base=str(elsewhere)))
         t.check("开发根在指定的临时目录里则通过", chk(argv, tmp_base=str(base)) == [])
+        # "在之内"必须是真包含:目录不在自己之内、名字前缀相同的兄弟目录也不算在内
+        t.check("_inside(x, x) 为假:目录不在它自己之内", m._inside(str(base), str(base)) is False and m._inside(str(devroot), str(devroot)) is False)
+        t.check("_inside:真子目录为真,反过来为假", m._inside(str(devroot), str(base)) is True and m._inside(str(base), str(devroot)) is False)
+        t.check("_inside:只是名字前缀相同的兄弟目录不算在内", m._inside(str(base / "devroot2"), str(devroot)) is False)
+        t.check("开发根恰好就是临时目录本身:被拒,原因是'临时开发根不在系统临时目录之内'",
+                "临时开发根不在系统临时目录之内" in chk(argv, tmp_base=str(devroot)))
         t.check("开发根目录不存在被拒", flagged(argv[:argv.index("--netroot") + 1] + [str(base / "nope")] + argv[argv.index("--netroot") + 2:],
                                           "已存在的目录", root=base / "nope"))
         # 端口
@@ -297,6 +372,13 @@ def _t_guard(t: _T, m) -> None:
             t.check("-- 之前插入 %s 被拒" % bad, flagged(argv[:2] + [bad] + argv[2:], bad))
             t.check("%s=1 写法被拒" % bad, flagged(argv + [bad + "=1"], bad))
         t.check("角色闸门参数名都在禁止表里", all(w in m.FORBIDDEN_PASSTHRU for w in ("-dnfonlineauto-maxlevel", "-dnfonlineauto-requireslayer")))
+        # 上面的循环都是"对表里现有的每一项各测一遍":表缩小了,循环跟着缩小,少一项也发现不了。所以把表的内容字面钉在这里。
+        t.check("FORBIDDEN_LAUNCHER_OPTIONS 恰好是 --force、--charwrite、--live 三项(改禁止表要有意识地同步改这里)",
+                set(m.FORBIDDEN_LAUNCHER_OPTIONS) == {"--force", "--charwrite", "--live"})
+        t.check("FORBIDDEN_PASSTHRU 恰好是八项:角色闸门两个、联网目标四个(-dnfnetroot、-dnfnetport、-dnfdirport、-dnfdir)、允许写角色、日志重定向"
+                "(改禁止表要有意识地同步改这里)",
+                set(m.FORBIDDEN_PASSTHRU) == {"-dnfonlineauto-maxlevel", "-dnfonlineauto-requireslayer", "-dnfnetroot", "-dnfnetport",
+                                              "-dnfdirport", "-dnfdir", "-dnfallowcharwrite", "-logFile"})
         # 命令本身
         t.check("换了启动器路径被拒", flagged(argv[:1] + [str(repo / "tools" / "other.sh")] + argv[2:], "play-online-mac.sh"))
         t.check("不是 bash 被拒", flagged(["sh"] + argv[1:], "play-online-mac.sh"))
@@ -824,6 +906,431 @@ def _t_groups(t: _T, m) -> None:
     t.check("leader_exited:不在进程表里算已退出", m.leader_exited(child_like, procs[2:]) is True)
 
 
+# --------------------------------------------------------------------------- 临时目录前缀、清理顺序(替身,不起真进程)
+
+
+def _t_tmp_hygiene(t: _T, m) -> None:
+    """临时目录的前缀、权限与位置。前缀是本脚本专属的 dnf-gloop-;别的线的测试用 dnf-gunner-test-<GUID> 这类临时根,
+    2026-12-05 的事故就是有人按 dnf-gunner-* 通配清扫系统临时目录、连带删了别人正在用的目录。前缀不能撞,清理也只能删自己记下的那一个。"""
+    session = m.Session(snapshot_fn=lambda: [])
+    tmp = ""
+    try:
+        tmp = session.make_tmp()
+        name = os.path.basename(tmp)
+        t.check("make_tmp:目录名以 dnf-gloop- 开头", name.startswith("dnf-gloop-"))
+        t.check("make_tmp:目录名不以 dnf-gunner- 开头(那是别线测试临时根的前缀,撞了前缀就会被别人的通配清扫误伤)", not name.startswith("dnf-gunner-"))
+        t.check("make_tmp:权限恰好 0700", (os.stat(tmp).st_mode & 0o777) == 0o700)
+        t.check("make_tmp:直接建在系统临时目录之内", os.path.dirname(tmp) == os.path.realpath(tempfile.gettempdir())
+                and m._inside(tmp, tempfile.gettempdir()))
+        t.check("make_tmp:是已存在的目录", os.path.isdir(tmp))
+    finally:
+        problems = session.cleanup()
+    t.check("make_tmp 建的目录被 cleanup 删掉、没有问题", problems == [] and tmp != "" and not os.path.exists(tmp))
+
+    # cleanup 只删自己记下的那一个目录:把"系统临时目录"指到一个私有目录(tempfile.tempdir),里面放几个别人的目录当诱饵,
+    # 清理之后它们必须原封不动——不管是别线测试的 dnf-gunner-test-<GUID>、同前缀的另一个会话,还是不相干的目录。
+    with _tmpdir() as base:
+        saved_tempdir = tempfile.tempdir
+        tempfile.tempdir = str(base)
+        try:
+            decoys = [base / ("dnf-gunner-test-" + "0123456789abcdef"), base / "dnf-gunner-other", base / "dnf-gloop-another-session", base / "unrelated"]
+            for d in decoys:
+                d.mkdir()
+                (d / "keep.txt").write_text("keep")
+            first = m.Session(snapshot_fn=lambda: [])
+            second = m.Session(snapshot_fn=lambda: [])
+            tmp1, tmp2 = first.make_tmp(), second.make_tmp()
+            (Path(tmp2) / "marker.txt").write_text("marker")
+            t.check("两个会话各建各的临时目录(都在私有的'系统临时目录'里)", tmp1 != tmp2 and os.path.dirname(tmp1) == os.path.dirname(tmp2) == os.path.realpath(str(base)))
+            problems = first.cleanup()
+            t.check("cleanup:自己的临时目录被删、没有问题", problems == [] and not os.path.exists(tmp1), str(problems))
+            def kept(path: Path, text: str) -> bool:  # 被删了就是 False,不抛异常(让失败落在这条检查上)
+                try:
+                    return path.read_text() == text
+                except OSError:
+                    return False
+
+            t.check("cleanup:别线的 dnf-gunner-* 目录、同前缀的另一个会话目录、不相干的目录原封不动", all(kept(d / "keep.txt", "keep") for d in decoys))
+            t.check("cleanup:同时存在的另一个 Session 实例的目录与里面的文件原封不动", kept(Path(tmp2, "marker.txt"), "marker"))
+            t.check("另一个会话自己清理也正常", second.cleanup() == [] and not os.path.exists(tmp2) and all(d.is_dir() for d in decoys))
+        finally:
+            tempfile.tempdir = saved_tempdir
+    t.check("tempfile.tempdir 已还原", tempfile.tempdir == saved_tempdir)
+
+
+def _t_cleanup_order(t: _T, m) -> None:
+    """Session.cleanup 的处理顺序与容错:把 kill_group 换成记录用的替身(不发任何真信号),看它先处理谁。"""
+    real_kill_group = m.kill_group
+    handled: List[Tuple[str, Optional[float]]] = []
+
+    def recording(child, snapshot_fn=None, grace=None, **kw):
+        handled.append((child.label, grace))
+        return True
+
+    def raising_on_player(child, snapshot_fn=None, grace=None, **kw):
+        handled.append((child.label, grace))
+        if child.label == "播放器":
+            raise RuntimeError("SYNTHETIC-DETAIL")
+        return True
+
+    def one_round(stub) -> Tuple[List[str], str, Optional[BaseException]]:
+        session = m.Session(snapshot_fn=lambda: [])  # 进程表恒为空:就算真的 kill_group 被调用,也发不出任何信号
+        tmp = ""
+        problems: List[str] = []
+        leaked: Optional[BaseException] = None
+        try:
+            with _patched(m, kill_group=stub):
+                tmp = session.make_tmp()
+                session.track(m.Child("假服", _FakePopen(_FAKE_SERVER_PID)), m.GRACE_SERVER_SECONDS)  # 先起的假服
+                session.track(m.Child("播放器", _FakePopen(_FAKE_PLAYER_PID)), m.GRACE_PLAYER_SECONDS)  # 后起的播放器
+                try:
+                    problems = session.cleanup()
+                except Exception as exc:  # cleanup 不该把清理中的异常往外抛;抛了就记下来,让失败落在检查上
+                    leaked = exc
+        finally:
+            session.cleanup()  # 保险:幂等,抛了也把临时目录收拾掉
+        return problems, tmp, leaked
+
+    problems, tmp, leaked = one_round(recording)
+    t.check("替身已还原:m.kill_group 又是原来的函数", m.kill_group is real_kill_group)
+    t.check("清理处理了两个进程组、各一次", sorted(h[0] for h in handled) == ["假服", "播放器"] and len(handled) == 2, str([h[0] for h in handled]))
+    t.check("清理顺序:先播放器、后假服(播放器连着假服,先停假服会让播放器弹出连接错误)", [h[0] for h in handled] == ["播放器", "假服"],
+            str([h[0] for h in handled]))
+    t.check("各用各的宽限期:播放器 GRACE_PLAYER_SECONDS、假服 GRACE_SERVER_SECONDS",
+            dict(handled) == {"播放器": m.GRACE_PLAYER_SECONDS, "假服": m.GRACE_SERVER_SECONDS}, str(handled))
+    t.check("两个组都处理完之后临时目录被删、没有问题", problems == [] and tmp != "" and not os.path.exists(tmp), str(problems))
+
+    handled.clear()
+    problems, tmp, leaked = one_round(raising_on_player)
+    t.check("清理没有把 kill_group 的异常往外抛(cleanup 自己兜住并报告)", leaked is None, type(leaked).__name__)
+    t.check("先处理的播放器清理时抛了异常:假服照样被处理", [h[0] for h in handled] == ["播放器", "假服"], str([h[0] for h in handled]))
+    t.check("……临时目录照样被删", tmp != "" and not os.path.exists(tmp))
+    t.check("……异常如实报告成'清理时出错',只带异常类型名、不带异常消息",
+            any("播放器" in p and "清理时出错" in p and "RuntimeError" in p for p in problems) and not any("SYNTHETIC-DETAIL" in p for p in problems),
+            str(problems))
+    t.check("替身已还原(异常那一轮之后)", m.kill_group is real_kill_group)
+
+
+# --------------------------------------------------------------------------- 监督与看门狗(假时钟、假进程表)
+
+
+def _supervise_case(m, args: Sequence[str], *, ceiling: float, player_gone_at: Optional[float] = None,
+                    server_gone_at: Optional[float] = None, player_rc: Optional[int] = 0, wait_raises: bool = False):
+    """用假时钟与假进程表跑一次 supervise:两个进程在 *_gone_at 秒(假时钟)之后从进程表里消失,None = 一直都在。
+    返回 (supervise 的结果, 假时钟, 假时钟是否走过上限仍没结束)。不起任何进程、不真睡。"""
+    cfg = m.parse_cli(list(args))
+    clock = _FakeClock(ceiling)
+    player = m.Child("播放器", _FakePopen(_FAKE_PLAYER_PID, player_rc))
+    player.popen.wait_raises = wait_raises
+    server = m.Child("假服", _FakePopen(_FAKE_SERVER_PID))
+
+    looks = [0]
+
+    def table() -> List:
+        looks[0] += 1
+        if looks[0] > 50000:  # 不再睡觉也不推进时钟的空转循环:读进程表的次数超限就收场
+            raise _ClockRunaway()
+        now = clock.elapsed
+        rows = []
+        if player_gone_at is None or now < player_gone_at:
+            rows.append(m.Proc(player.pid, 1, player.pgid, "S", "00:01", "launcher"))
+        if server_gone_at is None or now < server_gone_at:
+            rows.append(m.Proc(server.pid, 1, server.pgid, "S", "00:01", "server"))
+        return rows
+
+    session = m.Session(snapshot_fn=table)
+    result = None
+    runaway = False
+    with _patched(m, time=clock):  # 只换被测模块里的 time 名字,不碰真正的 time 模块
+        try:
+            result = m.supervise(cfg, session, player, server)
+        except _ClockRunaway:
+            runaway = True
+    return result, clock, runaway
+
+
+def _t_supervise(t: _T, m) -> None:
+    real_time = m.time
+    # auto:到点(--quit-after + 120 秒)被脚本结束,绝不会无限等;绝对上限 180 + 120 = 300 秒,远小于 600
+    for quit_after in (60, 100, 180):
+        deadline = quit_after + 120
+        result, clock, runaway = _supervise_case(m, ["--mode", "auto", "--quit-after", str(quit_after)], ceiling=600.0)
+        t.check("auto 看门狗(--quit-after %d):约 %d 秒时返回'超时被脚本结束'" % (quit_after, deadline),
+                not runaway and result == ("超时被脚本结束", None) and deadline <= clock.elapsed <= deadline + 2,
+                "返回 %r、假时钟走了 %.0f 秒、跑飞=%s" % (result, clock.elapsed, runaway))
+        t.check("auto 看门狗(--quit-after %d):没有走到 600 秒" % quit_after, clock.elapsed < 600.0)
+    # manual:没有看门狗(人在窗口里玩,想玩多久玩多久):假时钟走过 600 秒也不超时,播放器自己退出才结束
+    result, clock, runaway = _supervise_case(m, ["--mode", "manual"], ceiling=5000.0, player_gone_at=1500.0)
+    t.check("manual 没有看门狗:假时钟走过 600 秒也不超时,播放器自己退出才结束",
+            not runaway and result == ("播放器自己退出", 0) and 1500.0 <= clock.elapsed <= 1502.0,
+            "返回 %r、假时钟走了 %.0f 秒、跑飞=%s" % (result, clock.elapsed, runaway))
+    t.check("manual 的进程表每秒看一次(没有被跳过)", clock.sleeps >= 1490, "sleep %d 次" % clock.sleeps)
+    # 时限之前的几种自然结束:结束方式与退出码原样带出,不被看门狗抢走
+    result, clock, runaway = _supervise_case(m, ["--mode", "auto"], ceiling=600.0, player_gone_at=30.0, player_rc=7)
+    t.check("auto:播放器在时限之前自己退出 → '播放器自己退出' 与它的退出码", not runaway and result == ("播放器自己退出", 7)
+            and 30.0 <= clock.elapsed <= 32.0, "返回 %r、假时钟走了 %.0f 秒" % (result, clock.elapsed))
+    result, clock, runaway = _supervise_case(m, ["--mode", "auto"], ceiling=600.0, server_gone_at=20.0)
+    t.check("auto:假服先退出 → '假服提前退出'、没有退出码", not runaway and result == ("假服提前退出", None)
+            and 20.0 <= clock.elapsed <= 22.0, "返回 %r、假时钟走了 %.0f 秒" % (result, clock.elapsed))
+    result, _, runaway = _supervise_case(m, ["--mode", "auto"], ceiling=600.0, player_gone_at=10.0, server_gone_at=10.0)
+    t.check("两个同时退出:先认播放器(它是主角)", not runaway and result == ("播放器自己退出", 0), repr(result))
+    result, _, runaway = _supervise_case(m, ["--mode", "auto"], ceiling=600.0, player_gone_at=10.0, wait_raises=True)
+    t.check("播放器领头进程已不在、但 wait 超时:退出码记为无(None),结束方式仍是'播放器自己退出'",
+            not runaway and result == ("播放器自己退出", None), repr(result))
+    t.check("假时钟已还原:m.time 又是真正的 time 模块", m.time is real_time and m.time is time)
+
+
+# --------------------------------------------------------------------------- run() 的编排(协作者换成替身,不起真进程)
+
+
+def _run_rig(m, base: Path, case: str, args: Sequence[str] = (), *, guard: Sequence[int] = (0, 0), public_listener: bool = False,
+             supervise_result: Tuple[str, Optional[int]] = ("播放器自己退出", 0), supervise_exc: Optional[BaseException] = None,
+             pick_exc: Optional[BaseException] = None, cleanup_extra: Sequence[str] = (), platform: str = "darwin"):
+    """在进程内跑一次真正的 run():它的协作者(构建、挑夹具、起假服、lsof、进程复查、监督、保存产物、kill_group)换成记录调用的替身,
+    共享一份调用日志 log;播放器用的 subprocess.Popen 也换成替身(所以 guarded_launch 与 start_player 都是真的,只是不起进程)。
+    临时目录是真的(真 Session 建、真 cleanup 删),用来核对"不管怎么结束都被删掉"。所有替身在 finally 里还原。
+    返回一个记录对象:rc、out、log(阶段名顺序)、tmps、kill_order、guarded、popen_calls、supervised、saved、signals ……"""
+    sub = base / case
+    sub.mkdir()
+    repo, _ = _fake_repo(sub)
+    app = sub / "ok.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    cfg = m.parse_cli(list(args) + ["--app", str(app)])
+    log: List[str] = []
+    rec = SimpleNamespace(log=log, tmps=[], kill_order=[], envs={}, popen_calls=[], guarded=[], supervised=[], saved=[], signals=[],
+                          verify_calls=[], devroot="", repo=repo, app=str(app), rc=None, out="", leaked="", case=case)
+    script = list(guard)
+    real_session, real_guarded, real_verify = m.Session, m.guarded_launch, m.verify_loopback
+
+    class RecordingSession(real_session):  # type: ignore[misc, valid-type]
+        def make_tmp(self):
+            log.append("make_tmp")
+            path = super().make_tmp()
+            rec.tmps.append(path)
+            return path
+
+        def cleanup(self):
+            log.append("cleanup")
+            return super().cleanup() + list(cleanup_extra)
+
+    def stub_build(cfg_, repo_, tmp, env, dotnet):
+        log.append("build_projects")
+        rec.envs["build"] = env
+
+    def stub_pick(cfg_, repo_, tmp, env, dotnet):
+        log.append("pick_fixture")
+        rec.envs["pick"] = env
+        if pick_exc is not None:
+            raise pick_exc
+        return ["--job", "2", "--equip", "1=1", "--skill", "0=1:1"]  # 合成的夹具参数
+
+    def stub_server(cfg_, repo_, tmp, tokens, env, dotnet, session):
+        log.append("start_fake_server")
+        rec.envs["server"] = env
+        devroot = os.path.join(tmp, "devroot")
+        os.mkdir(devroot)
+        rec.devroot = devroot
+        child = session.track(m.Child("假服", _FakePopen(_FAKE_SERVER_PID)), m.GRACE_SERVER_SECONDS)
+        return child, {"channel_port": 41001, "dir_port": 41002}, devroot
+
+    def stub_lsof(pid):
+        log.append("lsof_listeners")
+        return [("0.0.0.0" if public_listener else "127.0.0.1", 41001), ("127.0.0.1", 41002)]
+
+    def spy_verify(listeners, expected):
+        log.append("verify_loopback")
+        rec.verify_calls.append((list(listeners), list(expected)))
+        return real_verify(listeners, expected)
+
+    def stub_guard(deps_):
+        log.append("process_guard")
+        return script.pop(0) if script else 0
+
+    def spy_guarded(argv, devroot, netport, dirport, repo_, spawn_fn, tmp_base=None):
+        log.append("guarded_launch")
+        rec.guarded.append((list(argv), devroot, netport, dirport))
+        return real_guarded(argv, devroot, netport, dirport, repo_, spawn_fn, tmp_base)
+
+    def stub_supervise(cfg_, session, player, server):
+        log.append("supervise")
+        rec.supervised.append(SimpleNamespace(player=player, server=server, labels=[c.label for c in session.children],
+                                              grace=dict(session.grace), tmp_exists=os.path.isdir(session.tmp or "")))
+        if supervise_exc is not None:
+            raise supervise_exc
+        return supervise_result
+
+    def stub_save(save_dir, log_, shots, tmp, launcher_lines, summary):
+        log.append("save_artifacts")
+        rec.saved.append(SimpleNamespace(save_dir=save_dir, tmp_exists=os.path.isdir(tmp)))
+
+    def stub_kill_group(child, snapshot_fn=None, grace=None, **kw):
+        rec.kill_order.append(child.label)
+        return True
+
+    def fake_popen(argv, **kw):
+        rec.popen_calls.append(SimpleNamespace(argv=list(argv), kw=kw))
+        return _FakePopen(_FAKE_PLAYER_PID)
+
+    def spy_kill(pid, sig):  # 安全网:这一轮里谁要发真信号都被记下、不会真发
+        rec.signals.append(("kill", pid, sig))
+
+    def spy_killpg(pgid, sig):
+        rec.signals.append(("killpg", pgid, sig))
+
+    sentinels = {"GLOOP_SELFTEST_FAKE_TOKEN": "x", "CURSOR_GLOOP_SELFTEST": "x", "T3_GLOOP_SELFTEST": "x", "GLOOP_SELFTEST_PLAIN": "keep"}
+    before_env = {k: os.environ.get(k) for k in sentinels}
+    os.environ.update(sentinels)
+    try:
+        with _patched(m, Session=RecordingSession, build_projects=stub_build, pick_fixture=stub_pick, start_fake_server=stub_server,
+                      lsof_listeners=stub_lsof, verify_loopback=spy_verify, process_guard=stub_guard, guarded_launch=spy_guarded,
+                      supervise=stub_supervise, save_artifacts=stub_save, kill_group=stub_kill_group):
+            with _patched(subprocess, Popen=fake_popen), _patched(os, kill=spy_kill, killpg=spy_killpg):
+                try:
+                    rec.rc, rec.out = _capture(lambda: m.run(cfg, repo, _deps(m, platform=platform)))
+                except Exception as exc:  # run() 不该把异常抛给调用者;抛了就记下类型,让失败落在检查上(rc 留 None)
+                    rec.leaked = type(exc).__name__
+    finally:
+        for key, old in before_env.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+    return rec
+
+
+def _t_run(t: _T, m) -> None:
+    saved_names = {n: getattr(m, n) for n in ("Session", "build_projects", "pick_fixture", "start_fake_server", "lsof_listeners", "verify_loopback",
+                                               "process_guard", "guarded_launch", "supervise", "save_artifacts", "kill_group")}
+    real_popen, real_os_kill, real_os_killpg = subprocess.Popen, os.kill, os.killpg
+
+    def at(log: List[str], name: str, nth: int = 0) -> int:
+        hits = [i for i, n in enumerate(log) if n == name]
+        return hits[nth] if len(hits) > nth else -1
+
+    def tmp_gone(rec) -> bool:
+        return len(rec.tmps) == 1 and not os.path.exists(rec.tmps[0])
+
+    recs: List = []
+
+    with _tmpdir() as base:
+        def run_case(*a, **k):
+            rec = _run_rig(m, base, *a, **k)
+            recs.append(rec)
+            return rec
+
+        # --- 正常的一轮(无人值守、指定 --app):顺序、次数、传给播放器的东西
+        ok = run_case("ok", ["--mode", "auto"])
+        expect = ["process_guard", "make_tmp", "build_projects", "pick_fixture", "start_fake_server", "lsof_listeners", "verify_loopback",
+                  "process_guard", "guarded_launch", "supervise", "cleanup"]
+        t.check("正常一轮:退出码 0", ok.rc == 0, str(ok.rc))
+        t.check("正常一轮:预检→建临时目录→构建→挑夹具→起假服→查监听口→核对→复查进程→护栏启动→监督→清理,每段各一次", ok.log == expect, str(ok.log))
+        t.check("process_guard 恰好两次:预检一次、启动前复查一次", ok.log.count("process_guard") == 2)
+        t.check("启动前复查在监听口核对之后、guarded_launch 之前",
+                -1 < at(ok.log, "verify_loopback") < at(ok.log, "process_guard", 1) < at(ok.log, "guarded_launch"), str(ok.log))
+        t.check("guarded_launch 恰好一次;cleanup 恰好一次且排在最后", ok.log.count("guarded_launch") == 1 and ok.log.count("cleanup") == 1
+                and ok.log[-1:] == ["cleanup"], str(ok.log))
+        t.check("临时目录:只建一个、前缀 dnf-gloop-、监督期间在、结束后被删", len(ok.tmps) == 1 and os.path.basename(ok.tmps[0]).startswith("dnf-gloop-")
+                and ok.supervised[0].tmp_exists and tmp_gone(ok))
+        t.check("清理先播放器、后假服,两个都处理了", ok.kill_order == ["播放器", "假服"], str(ok.kill_order))
+        t.check("清理完成的提示、没有清理问题", "清理完成" in ok.out and "清理问题" not in ok.out)
+        t.check("这一轮没有发出任何真信号", ok.signals == [], str(ok.signals))
+        t.check("核对监听口时传的是假服的两个口(频道、目录)", ok.verify_calls and ok.verify_calls[0][1] == [41001, 41002], str(ok.verify_calls))
+        t.check("监督的结束方式写进了摘要", "结束方式: 播放器自己退出" in ok.out and "播放器退出码: 0" in ok.out)
+        gl = ok.guarded[0] if ok.guarded else ([], "", 0, 0)
+        argv = gl[0]
+
+        def opt(flag: str) -> str:
+            return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ""
+
+        t.check("护栏收到的是假服的临时开发根与两个端口", gl[1:] == (ok.devroot, 41001, 41002) and ok.devroot != "")  # 不带详情:里面有临时路径
+        t.check("播放器命令里 --netroot / --netport / --dirport / --app 就是假服的开发根、两个端口与指定的 .app",
+                opt("--netroot") == ok.devroot and opt("--netport") == "41001" and opt("--dirport") == "41002" and opt("--app") == ok.app)
+        t.check("无人值守模式带了 -dnfonlineauto", "-dnfonlineauto" in argv)
+        pc = ok.popen_calls[0] if len(ok.popen_calls) == 1 else None
+        t.check("播放器只起一次(Popen 一次)、命令正是通过护栏的那一条", pc is not None and pc.argv == argv)
+        kw = pc.kw if pc is not None else {}
+        t.check("播放器放在自己的会话/进程组里(start_new_session)——否则按组清理会杀到编排器自己", kw.get("start_new_session") is True)
+        t.check("播放器的工作目录是仓库根、stdin 接空、输出合并成一路", kw.get("cwd") == str(ok.repo) and kw.get("stdin") == subprocess.DEVNULL
+                and kw.get("stdout") == subprocess.PIPE and kw.get("stderr") == subprocess.STDOUT)
+        env_names = ("GLOOP_SELFTEST_FAKE_TOKEN", "CURSOR_GLOOP_SELFTEST", "T3_GLOOP_SELFTEST")
+        for who, env in (("构建", ok.envs.get("build")), ("挑夹具", ok.envs.get("pick")), ("假服", ok.envs.get("server")), ("播放器", kw.get("env"))):
+            clean = isinstance(env, dict) and not any(n in env for n in env_names) and env.get("GLOOP_SELFTEST_PLAIN") == "keep" and "DOTNET_ROOT" in env
+            t.check("给%s的环境:去掉了带凭据字样与 CURSOR_ / T3_ 前缀的变量、保留普通变量、设了 DOTNET_ROOT" % who, clean)
+        sup = ok.supervised[0]
+        t.check("监督的是(播放器, 假服),组号取自各自的进程", sup.player.label == "播放器" and sup.player.pgid == _FAKE_PLAYER_PID
+                and sup.server.label == "假服" and sup.server.pgid == _FAKE_SERVER_PID)
+        t.check("进程组按 假服、播放器 的先后记下,播放器的宽限期是 GRACE_PLAYER_SECONDS", sup.labels == ["假服", "播放器"]
+                and sup.grace.get(_FAKE_PLAYER_PID) == m.GRACE_PLAYER_SECONDS and sup.grace.get(_FAKE_SERVER_PID) == m.GRACE_SERVER_SECONDS)
+        t.check("没带 --save-dir 就不保存产物", "save_artifacts" not in ok.log and ok.saved == [])
+
+        # --- (a) 假服监听了非回环地址:退出码 1、绝不启动播放器、清理照做
+        pub = run_case("public", public_listener=True)
+        t.check("(a)非回环监听:退出码 1", pub.rc == 1, str(pub.rc))
+        t.check("(a)……guarded_launch 与播放器 Popen 一次都没有调用,也没进监督", "guarded_launch" not in pub.log and pub.popen_calls == [] and "supervise" not in pub.log,
+                str(pub.log))
+        t.check("(a)……没走到启动前复查(process_guard 只有预检那一次)", pub.log.count("process_guard") == 1)
+        t.check("(a)……报告了监听口自检不合格", "监听口自检不合格" in pub.out)
+        t.check("(a)……清理照做:cleanup 在最后、假服被处理、临时目录已删", pub.log[-1:] == ["cleanup"] and pub.kill_order == ["假服"] and tmp_gone(pub),
+                str(pub.log))
+
+        # --- (b) 启动前复查发现别的播放器:退出码 3、不启动播放器、清理照做
+        late = run_case("late", guard=(0, 3))
+        t.check("(b)启动前复查失败:退出码 3(原样用复查的退出码)", late.rc == 3, str(late.rc))
+        t.check("(b)……复查前后 process_guard 恰好两次、guarded_launch 没调用、播放器没起、没进监督",
+                late.log.count("process_guard") == 2 and "guarded_launch" not in late.log and late.popen_calls == [] and "supervise" not in late.log,
+                str(late.log))
+        t.check("(b)……清理照做:cleanup 在最后、假服被处理、临时目录已删", late.log[-1:] == ["cleanup"] and late.kill_order == ["假服"] and tmp_gone(late),
+                str(late.log))
+        first = run_case("first", guard=(3,))
+        t.check("预检就发现别的播放器:退出码 3、什么都没建没起", first.rc == 3 and first.log == ["process_guard"] and first.tmps == [], str(first.log))
+        other = run_case("linux", platform="linux")
+        t.check("非 macOS:退出码 2、同样什么都没建没起", other.rc == 2 and other.log == [] and other.tmps == [], str(other.rc))
+        # (b)的变体:复查失败并且清理也有问题——退出码仍是复查给的 3,不被改成 1
+        late2 = run_case("late2", guard=(0, 3), cleanup_extra=("合成的清理问题",))
+        t.check("复查失败又有清理问题:退出码保持 3(只有'本来是 0'才会被改成 1)", late2.rc == 3 and "清理问题: 合成的清理问题" in late2.out, str(late2.rc))
+
+        # --- (c) 监督结果 → 退出码
+        table = ((("播放器自己退出", 0), 0), (("播放器自己退出", 1), 1), (("播放器自己退出", None), 1), (("超时被脚本结束", None), 1),
+                 (("假服提前退出", None), 1), (("假服提前退出", 0), 1))
+        for i, (result, want) in enumerate(table):
+            r = run_case("sup%d" % i, supervise_result=result)
+            t.check("(c)监督结果 %s / 播放器退出码 %s → 退出码 %d" % (result[0], result[1], want), r.rc == want, str(r.rc))
+            t.check("(c)……摘要里写着'结束方式: %s'" % result[0], ("结束方式: " + result[0]) in r.out and tmp_gone(r))
+
+        # --- (d) 清理有问题:正常结束也要变成失败,并把问题打印出来
+        dirty = run_case("dirty", cleanup_extra=("合成的清理问题",))
+        t.check("(d)清理有问题:本来成功的一轮退出码变成 1", dirty.rc == 1, str(dirty.rc))
+        t.check("(d)……打印了'清理问题:'那一行、没有打印'清理完成'", "清理问题: 合成的清理问题" in dirty.out and "清理完成" not in dirty.out)
+
+        # --- 中断与意外
+        intr = run_case("intr", supervise_exc=KeyboardInterrupt())
+        t.check("Ctrl+C:退出码 130、提示正在清理、清理照做", intr.rc == m.EXIT_INTERRUPTED == 130 and "被中断" in intr.out and intr.log[-1:] == ["cleanup"]
+                and intr.kill_order == ["播放器", "假服"] and tmp_gone(intr), str(intr.rc))
+        term = run_case("term", supervise_exc=m.Interrupted(15))
+        t.check("收到终止信号(Interrupted):同样退出码 130、清理照做", term.rc == 130 and term.kill_order == ["播放器", "假服"] and tmp_gone(term))
+        boom = run_case("boom", pick_exc=RuntimeError("SYNTHETIC-DETAIL-424242"))
+        t.check("意外异常:退出码 1、只报类型名、不回显消息(消息里可能带夹具参数)", boom.rc == 1 and "内部错误: RuntimeError" in boom.out
+                and "SYNTHETIC-DETAIL" not in boom.out and "424242" not in boom.out, str(boom.rc))
+        t.check("……没起假服、没起播放器,清理照做", "start_fake_server" not in boom.log and boom.popen_calls == [] and boom.log[-1:] == ["cleanup"] and tmp_gone(boom))
+        runerr = run_case("runerr", pick_exc=m.RunError("合成的运行错误", 7))
+        t.check("RunError:退出码取它自带的(7)、原样报它的消息", runerr.rc == 7 and "错误: 合成的运行错误" in runerr.out and tmp_gone(runerr), str(runerr.rc))
+
+        # --- --save-dir:产物在清理之前保存
+        target = base / "saved-out"
+        sv = run_case("save", ["--save-dir", str(target)])
+        t.check("--save-dir:退出码 0、保存产物恰好一次、排在监督之后、清理之前", sv.rc == 0 and sv.log[-3:] == ["supervise", "save_artifacts", "cleanup"]
+                and sv.log.count("save_artifacts") == 1, str(sv.log))
+        t.check("--save-dir:保存时临时目录还在(假服日志在里面)、目标目录是指定的那个", len(sv.saved) == 1 and sv.saved[0].tmp_exists
+                and sv.saved[0].save_dir == str(target) and "产物已存到" in sv.out and tmp_gone(sv))
+
+    t.check("run() 在所有情形下都没有把异常抛给调用者(该报告的都在输出和退出码里报告了)", all(r.leaked == "" for r in recs) and len(recs) >= 18,
+            str([(r.case, r.leaked) for r in recs if r.leaked]))
+    # 所有替身都还原了(没泄漏到别的测试组)
+    t.check("run() 的替身全部还原", all(getattr(m, n) is v for n, v in saved_names.items()) and subprocess.Popen is real_popen
+            and os.kill is real_os_kill and os.killpg is real_os_killpg)
+    t.check("环境变量没有留下自测的合成变量", not any(k.startswith("GLOOP_SELFTEST") or k.endswith("_GLOOP_SELFTEST") for k in os.environ))
+
+
 # --------------------------------------------------------------------------- 干跑
 
 def _t_dry_run(t: _T, m) -> None:
@@ -931,10 +1438,67 @@ def _scan_open_secrets(text: str) -> List[str]:
     return re.findall(r"op" + r"en\([^)\n]*" + _SECRETS_WORD, text)
 
 
+# 临时目录的清扫纪律(2026-12-05 事故:有脚本按 dnf-gunner-* 通配清扫系统临时目录,删了别线测试正在用的目录)。
+# 这几个扫描只用在被测源码与包装脚本上;同样把词拆开写,免得本文件自己命中自己。
+_GLOB_WORDS = ("gl" + "ob", "i" + "gl" + "ob", "r" + "gl" + "ob", "fn" + "match")
+_RM = "r" + "m"
+
+
+def _scan_glob_sweeps(text: str) -> List[str]:
+    """通配清扫的写法:glob / iglob / rglob / fnmatch 这几个词(导入或调用)。"""
+    return re.findall(r"\b(?:%s)\b" % "|".join(_GLOB_WORDS), text)
+
+
+def _scan_shell_deletes(text: str) -> List[str]:
+    """批量删除命令:rm 带选项、xargs rm、find 的 -delete / -exec rm。"""
+    return re.findall(r"\b%s\s+-|\bxargs\s+%s\b|-delete\b|-exec\s+%s\b" % (_RM, _RM, _RM), text)
+
+
+def _scan_shell_exec(text: str) -> List[str]:
+    """会经 shell 展开通配符的执行方式:shell=True、os.system、os.popen。"""
+    return re.findall(r"shell\s*=\s*True|\bos\s*\.\s*(?:system|popen)\s*\(", text)
+
+
+def _scan_rmtree_targets(text: str) -> List[str]:
+    """每一处 rmtree( 调用的第一个参数(按括号配对,取到第一个顶层逗号或右括号为止)。"""
+    targets: List[str] = []
+    for hit in re.finditer(r"rmtree\(", text):
+        depth, i, arg = 1, hit.end(), []
+        while i < len(text):
+            ch = text[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif ch == "," and depth == 1:
+                break
+            arg.append(ch)
+            i += 1
+        targets.append("".join(arg).strip())
+    return targets
+
+
+def _scan_mkdtemp_calls(text: str) -> List[str]:
+    """每一处 mkdtemp( 调用的参数文本。"""
+    return [a.strip() for a in re.findall(r"mkdtemp\(([^)]*)\)", text)]
+
+
 def _t_sources(t: _T, m) -> None:
     t.check("扫描器有效:能发现按名字杀进程", _scan_kill_by_name(_NAME_KILLERS[0] + " -f foo") != [] and _scan_kill_by_name(_NAME_KILLERS[1] + " x") != [])
     t.check("扫描器有效:能发现读 secrets 文件", _scan_open_secrets("op" + "en('local." + _SECRETS_WORD + ".env')") != [])
     t.check("扫描器有效:普通文本不会误报", _scan_kill_by_name("kill -TERM 123") == [] and _scan_open_secrets("open('config.toml')") == [])
+    sweeps = (_RM + " -rf $TMPDIR/dnf-*", "find /tmp -name 'dnf-*' -delete", "ls | xargs " + _RM + " -r", "find x -exec " + _RM + " {} +")
+    t.check("扫描器有效:能发现通配清扫的写法", all(_scan_glob_sweeps(s) != [] for s in ("import " + _GLOB_WORDS[0], "for p in %s.%s(x):" % (_GLOB_WORDS[0], _GLOB_WORDS[2]),
+                                                                              "from %s import x" % _GLOB_WORDS[3])))
+    t.check("扫描器有效:能发现 shell 里的批量删除命令", all(_scan_shell_deletes(s) != [] for s in sweeps), str([_scan_shell_deletes(s) for s in sweeps]))
+    t.check("扫描器有效:能发现 shell=True 与 os.system / os.popen", all(_scan_shell_exec(s) != [] for s in ("run(x, shell=True)", "os.system('x')", "os.popen('x')")))
+    t.check("扫描器有效:能取出 rmtree 的目标与 mkdtemp 的参数", _scan_rmtree_targets("shutil.rmtree(self.tmp)") == ["self.tmp"]
+            and _scan_rmtree_targets("shutil.rmtree(os.path.dirname(p), ignore_errors=True)") == ["os.path.dirname(p)"]
+            and _scan_mkdtemp_calls('tempfile.mkdtemp(prefix="x-")') == ['prefix="x-"'])
+    t.check("扫描器有效:普通文本不会误报(global、iterdir、norm -x、rmdir、Popen)", _scan_glob_sweeps("global x; p.iterdir()") == []
+            and _scan_shell_deletes("norm -x; os." + _RM + "dir(p); " + _RM + "tree(p)") == [] and _scan_shell_exec("subprocess.Popen(argv)") == [])
     here = Path(__file__).resolve().parent
     files = [here / "gunner_loopback.py", here / "gunner_loopback_selftest.py", m.REPO_ROOT / "tools" / "play-gunner-loopback.sh"]
     for f in files:
@@ -945,7 +1509,20 @@ def _t_sources(t: _T, m) -> None:
         t.check("%s:没有按名字杀进程的命令" % f.name, _scan_kill_by_name(text) == [], str(_scan_kill_by_name(text)))
         t.check("%s:没有打开 secrets 文件的代码" % f.name, _scan_open_secrets(text) == [])
         t.check("%s:没有本机绝对路径" % f.name, re.search(r"/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+", text) is None)
-    wrapper = files[2]
+    prod, wrapper = files[0], files[2]
+    # 临时目录纪律:被测源码与包装脚本里没有通配清扫系统临时目录的写法;rmtree 只作用在 Session 自己记下的那一个路径上
+    for f in (prod, wrapper):
+        if not f.is_file():
+            continue  # 上面已经报过"源文件在位"
+        text = f.read_text(encoding="utf-8")
+        t.check("%s:没有 glob / fnmatch 一类的通配写法(不按前缀清扫系统临时目录)" % f.name, _scan_glob_sweeps(text) == [], str(_scan_glob_sweeps(text)))
+        t.check("%s:没有 rm 带选项、find -delete、xargs rm 之类的批量删除命令" % f.name, _scan_shell_deletes(text) == [], str(_scan_shell_deletes(text)))
+        t.check("%s:没有 shell=True / os.system / os.popen(通配符会经 shell 展开)" % f.name, _scan_shell_exec(text) == [], str(_scan_shell_exec(text)))
+    if prod.is_file():
+        text = prod.read_text(encoding="utf-8")
+        t.check("gunner_loopback.py:rmtree 只有一处,只作用在 self.tmp(Session 自己记下的那一个路径)", _scan_rmtree_targets(text) == ["self.tmp"],
+                str(_scan_rmtree_targets(text)))
+        t.check("gunner_loopback.py:mkdtemp 只有一处,前缀是 dnf-gloop-", _scan_mkdtemp_calls(text) == ['prefix="dnf-gloop-"'], str(_scan_mkdtemp_calls(text)))
     if wrapper.is_file():
         rc, _ = m.run_capture(["bash", "-n", str(wrapper)], 30.0)
         text = wrapper.read_text(encoding="utf-8")
@@ -968,6 +1545,10 @@ def run_selftest(m) -> int:
         ("击杀数摘要", _t_kills),
         ("读取预检(真实子进程)", _t_probe),
         ("进程组清理(真实子进程)", _t_groups),
+        ("临时目录前缀与权限", _t_tmp_hygiene),
+        ("清理顺序与容错(替身)", _t_cleanup_order),
+        ("监督与看门狗(假时钟)", _t_supervise),
+        ("run() 的编排(替身协作者)", _t_run),
         ("干跑与产物保存", _t_dry_run),
         ("源码与包装脚本的静态检查", _t_sources),
     )
