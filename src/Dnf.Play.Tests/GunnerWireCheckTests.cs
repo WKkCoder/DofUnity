@@ -296,6 +296,53 @@ public sealed class GunnerWireCheckTests : IDisposable
         AssertFails(Consumption(With(trace, trace.Count - 1, S(trace[^1].Fired, Ammo - 1, false, 0, true))), "耗弹数又变了");
     }
 
+    // ---- 边界:轨迹里第一步就是关键一步(下标 0)、先站几步再开枪、同一步打光与摘掉
+
+    [Fact]
+    public void ATraceMayStartWithIdleStepsBeforeTheFirstShot()
+    {
+        // "开过枪没有"看整条轨迹(末尾的累计开枪数),不是只看第 0 步:先站几步再开枪的理想轨迹照样全过
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace();
+        trace.Insert(0, S(0, 0, true, Ammo, false));
+        trace.Insert(0, S(0, 0, true, Ammo, false));
+        AssertAllPass(Consumption(trace));
+    }
+
+    [Fact]
+    public void AHoldingEmptiedByTheVeryFirstShotIsJudgedLikeAnyOtherDepletion()
+    {
+        // 只有 1 发弹药:第一步开的第一枪就打光、同一步进淡出(打光的下标是 0,淡出标志亮的下标也是 0)
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace(startAmmo: 1);
+        Assert.Equal((1, 1, true, true), (trace[0].Fired, trace[0].Consumed, trace[0].Present, trace[0].Fading));        // 前提:第 0 步就打光、进淡出
+        AssertAllPass(Consumption(trace, startAmmo: 1));
+
+        // 打光之后的核对一项不少:淡出标志没亮、窗口长度不对、摘掉后没再开枪、摘掉后耗弹数又变
+        List<GunnerWireCheck.AmmoSample> noFlag = trace.Select(t => S(t.Fired, t.Consumed, t.Present, t.Ammo, false)).ToList();
+        AssertFails(Consumption(noFlag, startAmmo: 1), "淡出标志");
+        AssertFailsOnly(Consumption(trace, startAmmo: 1, fadeSteps: Fade * 2), "窗口长度对不上");
+        int removed = FirstIndex(trace, t => !t.Present);
+        AssertFailsOnly(Consumption(trace.Take(removed + 1).ToList(), startAmmo: 1), "没有再开枪");
+        AssertFails(Consumption(With(trace, trace.Count - 1, S(trace[^1].Fired, 0, false, 0, true)), startAmmo: 1), "耗弹数又变了");
+    }
+
+    [Fact]
+    public void AHoldingRemovedOnTheSameStepTheAmmoRunsOutIsAZeroLengthWindow()
+    {
+        // 打光与摘掉同一步(下标 0):窗口长度 0。要求窗口 0 步(容差内)才算对;要求 3 步就超出容差,不能因为"从打光后一步开始找摘掉的位置"而蒙混过关
+        var instant = new List<GunnerWireCheck.AmmoSample> { S(1, 1, false, 0, true), S(2, 1, false, 0, true), S(3, 1, false, 0, true) };
+        AssertAllPass(GunnerWireCheck.CheckConsumption(instant, 1, 0, true, "N"));
+        AssertFailsOnly(GunnerWireCheck.CheckConsumption(instant, 1, 3, true, "N"), "窗口长度对不上");
+    }
+
+    [Fact]
+    public void ABadSampleOnTheVeryStepOfRemovalIsNotExcusedByTheFrozenCheck()
+    {
+        // 摘掉那一步的耗弹数也要等于初始弹药(冻结核对从摘掉那一步起,不是从下一步起)
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace();
+        int removed = FirstIndex(trace, t => !t.Present);
+        AssertFails(Consumption(With(trace, removed, S(trace[removed].Fired, Ammo - 1, false, 0, true))), "耗弹数又变了");
+    }
+
     // ------------------------------------------------------------------ 子弹出身
 
     private static List<GunnerWireCheck.ShotOrigin> GoodShots(int count, int startAmmo, bool jump, int gun)
@@ -350,6 +397,14 @@ public sealed class GunnerWireCheckTests : IDisposable
         // 打光之后的子弹(序号 ≥ 初始弹药)还带着持有物
         AssertFailsOnly(Origins(WithShot(good, Ammo, new GunnerWireCheck.ShotOrigin(false, GunKinds.Revolver, 0, true, true))), "还带着持有物");
         AssertFailsOnly(Origins(WithShot(good, 4, new GunnerWireCheck.ShotOrigin(false, GunKinds.Revolver, 0, true, false))), "还带着持有物");
+    }
+
+    [Fact]
+    public void BeingTheLoadedHoldingDoesNotExcuseAMissingHolding()
+    {
+        // "带着持有物"与"带的是装载时那个"是两个独立的条件:只有后者为真(前者假)也不算带着
+        List<GunnerWireCheck.ShotOrigin> good = GoodShots(5, Ammo, false, GunKinds.Revolver);
+        AssertFailsOnly(Origins(WithShot(good, 1, new GunnerWireCheck.ShotOrigin(false, GunKinds.Revolver, 0, false, true))), "没有带装载时的持有物");
     }
 
     // ------------------------------------------------------------------ 成对对照
@@ -412,6 +467,13 @@ public sealed class GunnerWireCheckTests : IDisposable
         AssertFails(Pairs(GunnerWireCheck.Change.CritOnly, P(30, 29, true), P(40, 60, true)), "暴击命中比基线更小");
         AssertFailsOnly(Pairs(GunnerWireCheck.Change.CritOnly, P(10, 10), P(20, 20)), "没有暴击样本");
         AssertFailsOnly(Pairs(GunnerWireCheck.Change.CritOnly, P(10, 10), P(30, 30, true)), "没有一个比基线严格更大");
+    }
+
+    [Fact]
+    public void ACritOnlyExpectationRejectsANonCritPairThatGotSmallerJustLikeOneThatGotLarger()
+    {
+        // 非暴击的对要逐位相同:变小与变大都不行(不能只拦变大的)
+        AssertFailsOnly(Pairs(GunnerWireCheck.Change.CritOnly, P(10, 9), P(30, 45, true)), "非暴击命中应与基线逐位相同");
     }
 
     // ------------------------------------------------------------------ 期望表
@@ -610,6 +672,20 @@ public sealed class GunnerWireCheckTests : IDisposable
         Assert.NotEqual((1, 2), GunnerWireCheck.Candidates(rig, GunnerWireCheck.HitKind.AirBullet).First());
     }
 
+    [Fact]
+    public void MeleeStandsCloserThanGroundBulletsAndTheAirWaitStaysInsideOneJump()
+    {
+        var rig = new GunnerWireCheck.Rig();
+        (int Gap, int Wait)[] melee = GunnerWireCheck.Candidates(rig, GunnerWireCheck.HitKind.Melee).ToArray();
+        (int Gap, int Wait)[] ground = GunnerWireCheck.Candidates(rig, GunnerWireCheck.HitKind.GroundBullet).ToArray();
+        (int Gap, int Wait)[] air = GunnerWireCheck.Candidates(rig, GunnerWireCheck.HitKind.AirBullet).ToArray();
+        Assert.All(melee.Concat(ground).Concat(air), c => Assert.True(c.Gap > 0, "间距是正数"));
+        // 近战要贴身;地面子弹要站在近战够不到的地方(站得太近,近战挥击会先把怪打了,就打不出"地面子弹命中"):两张间距表不能串
+        Assert.True(melee.Max(c => c.Gap) < ground.Min(c => c.Gap), "近战的间距都小于地面子弹的间距");
+        // 空中:"起跳后再等"的步数落在一跳之内;间距与等待两列不能互换
+        Assert.All(air, c => Assert.InRange(c.Wait, 0, GunnerWireCheck.MaxJumpSteps - 1));
+    }
+
     // ------------------------------------------------------------------ 能不能成对
 
     private static GunnerWireCheck.WireRun Run(GunnerWireCheck.HitKind kind, bool ok = true, bool hit = true, bool consistent = true, HeroProjectile bullet = null,
@@ -701,6 +777,56 @@ public sealed class GunnerWireCheckTests : IDisposable
         Assert.True(s.HeroShotsFired > 0, "前提:地面按住攻击键确实开了枪");
         Assert.Equal(s.HeroShotsFired, spy.Shots.Count);
         Assert.All(spy.Shots, b => Assert.False(b.Origin.IsJumpShot));
+    }
+
+    /// <summary>"原来的瞄准":每个答案都由实参算出来,所以间谍转交时改了实参、问错了口子、没转交回调,都看得出来。</summary>
+    private sealed class EchoAim : IGroundShotAim, IAirShotAim
+    {
+        public List<HeroProjectile> GroundShots { get; } = new();
+        public List<HeroProjectile> AirShots { get; } = new();
+
+        public GroundStanceChoice ChooseStance(TownHero hero, int dirX, int dirY, bool finisher)
+            => new(finisher ? GroundStance.Down : GroundStance.Up, dirX * 10 + 1, dirY * 10 + 2);
+
+        void IGroundShotAim.AfterFire(TownHero hero, GroundShotRelease release, HeroProjectile shot) => GroundShots.Add(shot);
+
+        public double PitchCorrectionDegrees(TownHero hero, AirShotRelease release) => release.Number + 0.25;
+
+        public double YawCorrectionDegrees(TownHero hero, AirShotRelease release) => release.Hand + 0.5;
+
+        void IAirShotAim.AfterFire(TownHero hero, AirShotRelease release, HeroProjectile shot) => AirShots.Add(shot);
+    }
+
+    [Fact]
+    public void TheBulletSpyPassesEveryQuestionAndEveryFiringCallbackOnToTheAimItWrappedAndAnswersWithItsAnswers()
+    {
+        // 间谍只是旁观:被它包住的原来的瞄准照样被问到、照样收到每一次开火后回调,答案原样交回。
+        // 缺省的瞄准对实参不敏感(答案恒定),看不出转交有没有错,所以这里换一个"答案由实参算出来"的瞄准再包。
+        RoomCombatSession s = _worlds.Session(MaleJob, 0, 420);
+        var inner = new EchoAim();
+        s.GroundShotAim = inner;
+        s.AirShotAim = inner;
+        var spy = new GunnerWireCheck.BulletSpy(s);
+
+        // 选姿势:实参原样交下去、答案原样交回来(连发与终结弹各一遍:终结弹标志不能被改)
+        GroundStanceChoice burst = spy.ChooseStance(s.Hero, 3, -2, false);
+        Assert.Equal((GroundStance.Up, 31, -18), (burst.Stance, burst.YawCorrection, burst.PitchCorrection));
+        GroundStanceChoice finisher = spy.ChooseStance(s.Hero, 3, -2, true);
+        Assert.Equal((GroundStance.Down, 31, -18), (finisher.Stance, finisher.YawCorrection, finisher.PitchCorrection));
+
+        // 空中的两个修正:各问各的口子(俯仰问俯仰、偏航问偏航)
+        var air = new AirShotRelease(2, 7, 3, 1.5, -2.5, 3.5);
+        Assert.Equal(7.25, spy.PitchCorrectionDegrees(s.Hero, air));
+        Assert.Equal(2.5, spy.YawCorrectionDegrees(s.Hero, air));
+
+        // 开火后回调:间谍记下,同时把同一颗子弹转交给原来的瞄准
+        HeroProjectile groundShot = Bullet(Physical());
+        HeroProjectile airShot = Bullet(Physical());
+        ((IGroundShotAim)spy).AfterFire(s.Hero, new GroundShotRelease(GroundShotStep.Burst, GroundStance.Up, 4, 2, 5, 6), groundShot);
+        ((IAirShotAim)spy).AfterFire(s.Hero, air, airShot);
+        Assert.Equal(new[] { groundShot, airShot }, spy.Shots.ToArray());
+        Assert.Equal(new[] { groundShot }, inner.GroundShots.ToArray());
+        Assert.Equal(new[] { airShot }, inner.AirShots.ToArray());
     }
 
     // ------------------------------------------------------------------ 小零件

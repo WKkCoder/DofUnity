@@ -4,6 +4,7 @@ using Dnf.Cli;
 using Dnf.Cli.Analysis;
 using Dnf.Game;
 using Dnf.Render.Tests;
+using TestData = Dnf.Data.Tests.TestData;
 
 namespace Dnf.Play.Tests;
 
@@ -133,5 +134,78 @@ public sealed class GunnerWireCheckRunTests
         (int routedCode, string[] routed) = Capture(() => GunnerCheck.Run(Location(fx.Root), new Options(), new[] { "wire" }));
         Assert.Equal(code, routedCode);
         Assert.Equal(lines.Take(lines.Length - 2), routed.Take(routed.Length - 2));
+    }
+
+    // ------------------------------------------------------------------ 读不到数据时每一种情形各记各的失败(变异补测)
+
+    private static string[] FailureTexts(string[] lines)
+    {
+        const string prefix = "  [失败] ";
+        return lines.Where(l => l.StartsWith(prefix, StringComparison.Ordinal)).Select(l => l.Substring(prefix.Length)).ToArray();
+    }
+
+    /// <summary>
+    /// 把夹具目录里的 Script.pvf 拆开重新打包(原有的项按原顺序,stringtable.bin 仍是第一项,所以数据目录照常打得开),末尾追加 <paramref name="extra"/>;
+    /// <paramref name="cutBytes"/> 大于 0 时再把文件末尾砍掉这么多字节:最后一项的数据被截断,读它时包层抛 <see cref="Dnf.Data.DnfFormatException"/>。
+    /// </summary>
+    private static void RepackPvf(string root, IEnumerable<TestData.PvfFileSpec> extra, int cutBytes)
+    {
+        string pvfPath = Path.Combine(root, "Script.pvf");
+        var files = new List<TestData.PvfFileSpec>();
+        using (Dnf.Data.PvfArchive archive = Dnf.Data.PvfArchive.Open(pvfPath))
+        {
+            foreach (Dnf.Data.PvfEntry entry in archive.Entries)
+            {
+                files.Add(new TestData.PvfFileSpec(entry.Path, archive.Read(entry), 0));
+            }
+        }
+        files.AddRange(extra);
+        (byte[] pvf, int _) = TestData.BuildPvf(files, validChecksums: true);
+        File.WriteAllBytes(pvfPath, cutBytes > 0 ? pvf.AsSpan(0, pvf.Length - cutBytes).ToArray() : pvf);
+    }
+
+    [Fact]
+    public void ARoomPoolWithoutRoomsAndAMissingGunTableAreEachRecordedAsTheirOwnFailure()
+    {
+        // 读得出(没有抛异常)却什么也没有:副本的房间池是空的、没有枪资料表(缺文件是空表)。两样都得各记一项失败,否则"什么也没核对"会以"全部通过"收场。
+        // 夹具里加一份只有脚本头的 map.lst:房间池读得出,但里面没有房间
+        using var fx = new AvatarFixture();
+        RepackPvf(fx.Root, new[] { new TestData.PvfFileSpec("map/map.lst", TestData.BuildTokenScript(Array.Empty<(byte, int)>()), 0) }, 0);
+        (int code, string[] lines) = Capture(() => GunnerWireCheck.Run(Location(fx.Root), new Options()));
+        Assert.Equal(1, code);
+        Assert.Equal(new[] { "副本的房间池里挑不出带怪的普通房间", "枪资料表读不到或没有行" }, FailureTexts(lines));
+        Match summary = SummaryLine.Match(lines[^2]);
+        Assert.True(summary.Success, lines[^2]);
+        Assert.Equal(("2", "2"), (summary.Groups[1].Value, summary.Groups[2].Value));            // 只有这两项核对,两项都失败:没有继续往下假装核对
+    }
+
+    [Fact]
+    public void ADataDirectoryWhoseRoomPoolAndGunTableCannotBeReadIsRecordedAsTwoFailuresInsteadOfEscapingFromTheCheck()
+    {
+        // 房间池的脚本缺失(夹具里没有 map.lst)与枪资料表的数据被截断:读它们时抛 DnfFormatException,核对命令各记一项失败,异常不能逃出入口
+        using var fx = new AvatarFixture();
+        RepackPvf(fx.Root, new[] { new TestData.PvfFileSpec(GunInfoTable.Path, new byte[64], 0) }, 16);
+        (int code, string[] lines) = Capture(() => GunnerWireCheck.Run(Location(fx.Root), new Options()));
+        Assert.Equal(1, code);
+        Assert.Equal(new[] { "副本的房间池读不出(DnfFormatException)", "枪资料表读不出(DnfFormatException)" }, FailureTexts(lines));
+    }
+
+    [Fact]
+    public void WithoutAJobFilterBothGunnerJobsAreCheckedAndWithOneOnlyThatJobIs()
+    {
+        Assert.Equal(new[] { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob }, GunnerWireCheck.SelectedJobs(-1));
+        Assert.Equal(new[] { JobCombatProfile.GunnerJob }, GunnerWireCheck.SelectedJobs(JobCombatProfile.GunnerJob));
+        Assert.Equal(new[] { JobCombatProfile.FemaleGunnerJob }, GunnerWireCheck.SelectedJobs(JobCombatProfile.FemaleGunnerJob));
+    }
+
+    [Fact]
+    public void TheHelpLineOfTheWireSubcommandNamesEveryOptionItUnderstands()
+    {
+        (int code, string[] lines) = Capture(() => CommandLine.Run(new[] { "help" }));
+        Assert.Equal(0, code);
+        string usage = Assert.Single(lines, l => l.StartsWith("  dnf gunner-check wire", StringComparison.Ordinal));
+        Assert.Contains("--only-job", usage);
+        Assert.Contains("--seed", usage);
+        Assert.Contains("--dungeon", usage);
     }
 }

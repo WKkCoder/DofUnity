@@ -1028,6 +1028,9 @@ internal static class GunnerWireCheck
 
     private static readonly int[] Jobs = { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob };
 
+    /// <summary>要核对的职业:命令行给了 <c>--only-job</c> 就只有那一个;没给(负数)就是两个枪手职业。</summary>
+    internal static IReadOnlyList<int> SelectedJobs(int filter) => Jobs.Where(job => filter < 0 || filter == job).ToList();
+
     /// <summary>三类命中的核对顺序。</summary>
     private static readonly HitKind[] Kinds = { HitKind.AirBullet, HitKind.GroundBullet, HitKind.Melee };
 
@@ -1107,12 +1110,9 @@ internal static class GunnerWireCheck
                 Console.WriteLine("枪的种类 " + table.Count + " 种;装备总数 " + gear.Count + ";房间:怪物 " + monsters + " 只;种子 "
                     + string.Join("、", Enumerable.Range(0, SeedCount).Select(i => (opts.Seed + i).ToString(CultureInfo.InvariantCulture)))
                     + ";主角固定取等级上限(魔法值才放得起各技能)");
-                foreach (int job in Jobs)
+                foreach (int job in SelectedJobs(opts.JobFilter))
                 {
-                    if (opts.JobFilter < 0 || opts.JobFilter == job)
-                    {
-                        WireJob(assets, data, table, gear, mapPath, sample.Value, job, opts, tally);
-                    }
+                    WireJob(assets, data, table, gear, mapPath, sample.Value, job, opts, tally);
                 }
             }
         }
