@@ -4,7 +4,7 @@ using Dnf.Game;
 
 // 神枪手线 M5a(枪手主动技能第一批,机制类 ③ 定点 / 身体命中):枪手系两个职业(神枪手、女神枪手)的普通配方登记。
 // 匿名号 S58(枪手系状态 0x1f:定点放一个带攻击框的被动对象,身体不打人)与 S33(枪手系状态 0x17:身体动画带攻击框,命中一次,无对象);
-// 第二优先的 S30(枪手系状态 0x14:同属身体命中,另有一段前冲这一版不做)等 S58、S33 全绿之后才登记。枪手系的状态号与剑魂的编号不是一套,别拿去对。
+// 第二优先的 S30(枪手系状态 0x14:同属身体命中,另有一段前冲这一版不做)在 S58、S33 的规则与测试全绿之后一并登记。枪手系的状态号与剑魂的编号不是一套,别拿去对。
 //
 // 这个文件与 SkillRecipes.Gunner.cs 一样,是仓库里仅有的出现真实 (职业, 技能号) 键与真实被动对象编号的地方(GunnerAttackKeys);
 // 每一条登记都带匿名号备注与机器可读的 Label 字段,别处(其他源码、测试、检查命令的输出)只用匿名号。
@@ -16,7 +16,7 @@ using Dnf.Game;
 //   · 眩晕几率/等级/持续、击退时间比率、敌人僵直时间比率:只落表(UnwiredColumns),命中侧没有消费者,怪物侧也没有眩晕机制;
 //   · 屏幕闪白;技能结束时挂的被动附加物(0x00bfcc90);
 //   · S58 放对象时的 [static data] 第 1、2 项(对象创建参数)与另一条分支;对象的运动与行为(对象类在受保护区,项目里只放不动的带攻击框的动画);
-//   · S30 的前冲位移(不滑行,按 slides:false 原地);
+//   · S30 的前冲位移(不滑行,按 slides:false 原地)、第 2 列的去向(原版存进一个没读通的字段,只落表,类别 ReservedColumn);
 //   · 把技能号写进 HeroShotOrigin.SkillId(射击链的子弹出身)——取消链放技能不改子弹出身;
 //   · 技能栏图标在链里亮起(界面仍按 TownHero.CanBeginSkill 变灰);音效、枪口火光与特效图层(S58 对象自己的动画照常播)。
 namespace Dnf.Play
@@ -65,6 +65,23 @@ namespace Dnf.Play
         /// <summary>S33 的"发动速度增加率"列(动画变速 = 1 + 列值 × 0.01)。</summary>
         public const int S33RateColumn = 1;
 
+        /// <summary>S30 的施放动作:[etc motion] 第 11 项。</summary>
+        public const int S30MotionIndex = 11;
+
+        /// <summary>S30 的攻击信息:[etc attack info] 第 1 项。</summary>
+        public const int S30AttackInfoIndex = 1;
+
+        /// <summary>S30 的伤害百分比列与固定值列。</summary>
+        public const int S30DamageRateColumn = 0;
+
+        public const int S30DamageFixedColumn = 3;
+
+        /// <summary>S30 的"发动速度增加率"列(动画变速 = 1 + 列值 × 0.01)。</summary>
+        public const int S30RateColumn = 1;
+
+        /// <summary>S30 的第 2 列:原版把它存进一个没读通的字段(只落表,不接线)。</summary>
+        public const int S30ReservedColumn = 2;
+
         /// <summary>
         /// S58 放的对象离地高度按性别取(状态码里的旗标:男 0、女非 0)。
         /// </summary>
@@ -107,6 +124,9 @@ namespace Dnf.Play
 
             // ---- 枪手系状态 0x17:身体命中 ----
             public const int S33 = 7;
+
+            // ---- 枪手系状态 0x14:身体命中(另有前冲,这一版不做) ----
+            public const int S30 = 4;
         }
 
         /// <summary>
@@ -122,6 +142,7 @@ namespace Dnf.Play
                 bool female = job == JobCombatProfile.FemaleGunnerJob;
                 recipes.Add(new JobRecipeEntry(job, GunnerAttackS58(GunnerAttackKeys.S58, GunnerAttackKeys.S58Object, female), "S58", GunnerShotCancelClass.Unconditional));
                 recipes.Add(new JobRecipeEntry(job, GunnerAttackS33(GunnerAttackKeys.S33), "S33", GunnerShotCancelClass.Unconditional));
+                recipes.Add(new JobRecipeEntry(job, GunnerAttackS30(GunnerAttackKeys.S30), "S30", GunnerShotCancelClass.Unconditional));
             }
             return baseRecipes.WithJobScoped(jobRecipes: recipes);
         }
@@ -183,6 +204,26 @@ namespace Dnf.Play
                     new UnwiredColumn(false, 3, UnwiredCategory.StunLevel),
                     new UnwiredColumn(false, 4, UnwiredCategory.StunDuration),
                     new UnwiredColumn(false, 5, UnwiredCategory.KnockbackRatio));
+        }
+
+        /// <summary>
+        /// S30(枪手系状态 0x14,单段身体命中):施放动作是 [etc motion] 第 11 项,攻击信息取 [etc attack info] 第 1 项,伤害取 [level info] 的百分比第 0 列与固定值第 3 列;
+        /// 身体动画自带攻击框,命中一次(同一目标只打一次);没有放出的对象、不滑行(原版有一段前冲,这一版不做)、不放特效。
+        /// 动画播放倍率 = 1 + [level info] 第 1 列 × 0.01(<see cref="SkillRateSource.FromLevelColumn"/>,同 S33)。没有 [static data]。
+        /// 未接线项:第 2 列(原版存进一个没读通的字段,<see cref="UnwiredCategory.ReservedColumn"/>);技能结束时的被动附加体也不做。
+        /// </summary>
+        public static SkillRecipe GunnerAttackS30(int skillId)
+        {
+            return new SkillRecipe(skillId,
+                    new[]
+                    {
+                        new SkillStageSpec(motionIndex: GunnerAttackRules.S30MotionIndex, attackInfoIndex: GunnerAttackRules.S30AttackInfoIndex,
+                            damageRateColumn: GunnerAttackRules.S30DamageRateColumn, damageFixedColumn: GunnerAttackRules.S30DamageFixedColumn,
+                            effectIndex: -1, effectFrame: 0, slides: false),
+                    },
+                    slideSpeedIndex: -1, slideAccelIndex: -1, forwardSpeedIndex: -1, forwardAccelIndex: -1, chainFromFrame: int.MaxValue, slideFollowsHeldDirection: false)
+                .WithRateSource(SkillRateSource.FromLevelColumn(GunnerAttackRules.S30RateColumn))
+                .WithUnwired(new UnwiredColumn(false, GunnerAttackRules.S30ReservedColumn, UnwiredCategory.ReservedColumn));
         }
     }
 }

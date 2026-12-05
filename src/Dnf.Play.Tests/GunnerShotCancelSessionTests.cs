@@ -4,8 +4,8 @@ using Dnf.Render;
 namespace Dnf.Play.Tests;
 
 /// <summary>
-/// 射击链"无条件取消"(神枪手线 M5a)在战斗会话里的整条路:联网枪手(职业 2、5)按着攻击键打出地面 5 步链,链里按 S58 的键 A 或 S33 的键 S,
-/// 登记为"无条件取消"的这两个技能直接放出来(链作废、耗蓝一次、进冷却,在飞的子弹照飞),别的类别、冷却中、蓝不够、没学的一律不动链。
+/// 射击链"无条件取消"(神枪手线 M5a)在战斗会话里的整条路:联网枪手(职业 2、5)按着攻击键打出地面 5 步链,链里按 S58 的键 A、S33 的键 S 或 S30 的键 F,
+/// 登记为"无条件取消"的这三个技能直接放出来(链作废、耗蓝一次、进冷却,在飞的子弹照飞),别的类别、冷却中、蓝不够、没学的一律不动链。
 /// 用的是生产装配(<see cref="AttackRig"/>):闸门与方案探针是会话在装子弹数据时挂上的,技能槽的取消类别取自默认登记表,所以测的是真登记。
 /// <para>
 /// 链的节拍手算底稿(合成枪 0、攻速千分 1000,第 0 步按下并一直按着攻击键;与 <c>GroundShotSessionTests</c> 同一张表,这里再测量一遍):
@@ -20,13 +20,31 @@ public class GunnerShotCancelSessionTests
         GroundShotStep.Swing1, GroundShotStep.Burst, GroundShotStep.Swing2, GroundShotStep.Finisher, GroundShotStep.Reload,
     };
 
+    /// <summary>登记为"无条件取消"的三个技能(测试参数用,公开是为了让 xUnit 能序列化)。</summary>
+    public enum Member
+    {
+        S58,
+        S33,
+        S30,
+    }
+
+    private static readonly Member[] Members = { Member.S58, Member.S33, Member.S30 };
+
+    private static HeroSkillSlot SlotOf(AttackRig rig, Member m) => m == Member.S58 ? rig.Slot58 : m == Member.S33 ? rig.Slot33 : rig.Slot30;
+
+    private static SkillKeys KeyOf(Member m) => m == Member.S58 ? SkillKeys.A : m == Member.S33 ? SkillKeys.S : SkillKeys.F;
+
+    private static int CostOf(Member m) => m == Member.S58 ? AttackSkillData.S58Mp : m == Member.S33 ? AttackSkillData.S33Mp : AttackSkillData.S30Mp;
+
+    private static double CooldownOf(Member m) => m == Member.S58 ? AttackSkillData.S58CoolMs : m == Member.S33 ? AttackSkillData.S33CoolMs : AttackSkillData.S30CoolMs;
+
     /// <summary>
     /// 起一轮链(第 0 步按下并一直按着攻击键),走到链进入 <paramref name="step"/> 那一步为止,再多走 <paramref name="extra"/> 步;
     /// 返回时链仍在这一步里,下一步就是放技能的那一步。
     /// </summary>
     private static AttackRig InChain(int job, GroundShotStep step, int extra = 0, int[] monsterXs = null, bool learnBuff = false, bool learn = true)
     {
-        AttackRig rig = AttackRig.Create(job, 0, monsterXs, learnBuff: learnBuff, learn: learn);
+        AttackRig rig = AttackRig.Create(job, 0, monsterXs, learnBuff: learnBuff, learn: learn, learnS30: learn);
         try
         {
             rig.Tick(press: true, held: true);
@@ -62,13 +80,13 @@ public class GunnerShotCancelSessionTests
     {
         foreach (int job in new[] { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob })
         {
-            foreach (bool s58 in new[] { true, false })
+            foreach (Member member in Members)
             {
                 foreach (GroundShotStep step in ChainSteps)
                 {
                     foreach (int extra in new[] { 0, 3 })
                     {
-                        yield return new object[] { job, s58, step, extra };
+                        yield return new object[] { job, member, step, extra };
                     }
                 }
             }
@@ -98,16 +116,16 @@ public class GunnerShotCancelSessionTests
 
     [Theory]
     [MemberData(nameof(MemberCases))]
-    public void AnUnconditionalSkillStartsFromEveryStepOfTheChainAndTheChainIsVoid(int job, bool s58, GroundShotStep step, int extra)
+    public void AnUnconditionalSkillStartsFromEveryStepOfTheChainAndTheChainIsVoid(int job, Member member, GroundShotStep step, int extra)
     {
         using AttackRig rig = InChain(job, step, extra);
-        HeroSkillSlot slot = s58 ? rig.Slot58 : rig.Slot33;
-        int cost = s58 ? AttackSkillData.S58Mp : AttackSkillData.S33Mp;
-        double cooldown = s58 ? AttackSkillData.S58CoolMs : AttackSkillData.S33CoolMs;
+        HeroSkillSlot slot = SlotOf(rig, member);
+        int cost = CostOf(member);
+        double cooldown = CooldownOf(member);
         int fired = rig.S.HeroShotsFired;
         long releases = rig.Hero.GroundShotReleases;
 
-        rig.Tick(cast: s58 ? SkillKeys.A : SkillKeys.S, held: true);
+        rig.Tick(cast: KeyOf(member), held: true);
 
         Assert.Equal(SkillCastResult.Cast, rig.S.Skills.LastCastResult);
         Assert.Equal(HeroMotion.Skill, rig.Hero.Motion);
@@ -161,14 +179,17 @@ public class GunnerShotCancelSessionTests
         }
     }
 
-    [Fact]
-    public void ACancelFromTheChainWithTheDirectionKeyHeldDoesNotTurnOrMoveTheHero()
+    [Theory]
+    [InlineData(Member.S58)]
+    [InlineData(Member.S33)]
+    [InlineData(Member.S30)]
+    public void ACancelFromTheChainWithTheDirectionKeyHeldDoesNotTurnOrMoveTheHero(Member member)
     {
-        // 链里方向键无效(朝向锁定);取消放技能时按着反方向键,主角仍朝右、不挪位置(S58、S33 都不滑行)。
+        // 链里方向键无效(朝向锁定);取消放技能时按着反方向键,主角仍朝右、不挪位置(三个技能都不滑行)。
         using AttackRig rig = InChain(JobCombatProfile.GunnerJob, GroundShotStep.Swing2, 3);
         double x = rig.Hero.X;
         Assert.False(rig.Hero.FacingLeft);
-        rig.Tick(cast: SkillKeys.A, held: true, dirX: -1);
+        rig.Tick(cast: KeyOf(member), held: true, dirX: -1);
         Assert.Equal(SkillCastResult.Cast, rig.S.Skills.LastCastResult);
         Assert.False(rig.Hero.FacingLeft);
         Assert.Equal(x, rig.Hero.X);
@@ -276,16 +297,17 @@ public class GunnerShotCancelSessionTests
     // ------------------------------------------------------------------ 登记了、但冷却中或蓝不够:不取消
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AMemberHeldBackByItsCooldownLeavesTheChainAlone(bool s58)
+    [InlineData(Member.S58)]
+    [InlineData(Member.S33)]
+    [InlineData(Member.S30)]
+    public void AMemberHeldBackByItsCooldownLeavesTheChainAlone(Member member)
     {
         using AttackRig rig = InChain(JobCombatProfile.GunnerJob, GroundShotStep.Swing2, 3);
         using AttackRig control = InChain(JobCombatProfile.GunnerJob, GroundShotStep.Swing2, 3);
-        HeroSkillSlot slot = s58 ? rig.Slot58 : rig.Slot33;
+        HeroSkillSlot slot = SlotOf(rig, member);
         slot.CooldownLeftMs = 2000.0;
 
-        rig.Tick(cast: s58 ? SkillKeys.A : SkillKeys.S, held: true);
+        rig.Tick(cast: KeyOf(member), held: true);
         control.Tick(held: true);
 
         Assert.Equal(SkillCastResult.Cooldown, rig.S.Skills.LastCastResult);
@@ -300,19 +322,21 @@ public class GunnerShotCancelSessionTests
     }
 
     [Theory]
-    [InlineData(true, 6)]       // S58 耗蓝 7:剩 6 放不出
-    [InlineData(true, 0)]
-    [InlineData(false, 10)]     // S33 耗蓝 11:剩 10 放不出
-    [InlineData(false, 1)]
-    public void AMemberWithTooLittleMpLeavesTheChainAlone(bool s58, int mpLeft)
+    [InlineData(Member.S58, 6)]       // S58 耗蓝 7:剩 6 放不出
+    [InlineData(Member.S58, 0)]
+    [InlineData(Member.S33, 10)]      // S33 耗蓝 11:剩 10 放不出
+    [InlineData(Member.S33, 1)]
+    [InlineData(Member.S30, 8)]       // S30 耗蓝 9:剩 8 放不出
+    [InlineData(Member.S30, 2)]
+    public void AMemberWithTooLittleMpLeavesTheChainAlone(Member member, int mpLeft)
     {
         using AttackRig rig = InChain(JobCombatProfile.GunnerJob, GroundShotStep.Burst, 3);
         using AttackRig control = InChain(JobCombatProfile.GunnerJob, GroundShotStep.Burst, 3);
         Assert.True(rig.S.Vitals.TrySpendMp(AttackSkillData.HeroMp - mpLeft));
         Assert.True(control.S.Vitals.TrySpendMp(AttackSkillData.HeroMp - mpLeft));
-        HeroSkillSlot slot = s58 ? rig.Slot58 : rig.Slot33;
+        HeroSkillSlot slot = SlotOf(rig, member);
 
-        rig.Tick(cast: s58 ? SkillKeys.A : SkillKeys.S, held: true);
+        rig.Tick(cast: KeyOf(member), held: true);
         control.Tick(held: true);
 
         Assert.Equal(SkillCastResult.NoMp, rig.S.Skills.LastCastResult);
@@ -327,13 +351,14 @@ public class GunnerShotCancelSessionTests
     }
 
     [Theory]
-    [InlineData(true, 7)]       // 蓝恰好够:放得出,剩 0
-    [InlineData(false, 11)]
-    public void AMemberWithExactlyEnoughMpStillCancelsTheChain(bool s58, int mpLeft)
+    [InlineData(Member.S58, 7)]       // 蓝恰好够:放得出,剩 0
+    [InlineData(Member.S33, 11)]
+    [InlineData(Member.S30, 9)]
+    public void AMemberWithExactlyEnoughMpStillCancelsTheChain(Member member, int mpLeft)
     {
         using AttackRig rig = InChain(JobCombatProfile.GunnerJob, GroundShotStep.Burst, 3);
         Assert.True(rig.S.Vitals.TrySpendMp(AttackSkillData.HeroMp - mpLeft));
-        rig.Tick(cast: s58 ? SkillKeys.A : SkillKeys.S, held: true);
+        rig.Tick(cast: KeyOf(member), held: true);
         Assert.Equal(SkillCastResult.Cast, rig.S.Skills.LastCastResult);
         Assert.Equal(HeroMotion.Skill, rig.Hero.Motion);
         Assert.Equal(0, rig.Mp);
@@ -341,8 +366,10 @@ public class GunnerShotCancelSessionTests
 
     // ------------------------------------------------------------------ 只放宽了 BeginSkillMotion 这一个入口
 
-    [Fact]
-    public void ASkillAlreadyRunningStillCannotBeInterruptedByTheOtherOne()
+    [Theory]
+    [InlineData(Member.S33)]
+    [InlineData(Member.S30)]
+    public void ASkillAlreadyRunningStillCannotBeInterruptedByTheOtherOnes(Member other)
     {
         using AttackRig rig = InChain(JobCombatProfile.GunnerJob, GroundShotStep.Swing2, 3);
         using AttackRig control = InChain(JobCombatProfile.GunnerJob, GroundShotStep.Swing2, 3);
@@ -354,12 +381,12 @@ public class GunnerShotCancelSessionTests
             control.Tick(held: false);
         }
         Assert.Equal(HeroMotion.Skill, rig.Hero.Motion);
-        // 技能放着的时候按 S33:腾不出手(不在链里,闸门也不问),不耗蓝、不进冷却、S58 照常走完
-        rig.Tick(cast: SkillKeys.S, held: false);
+        // 技能放着的时候按 S33(或 S30):腾不出手(不在链里,闸门也不问),不耗蓝、不进冷却、S58 照常走完
+        rig.Tick(cast: KeyOf(other), held: false);
         control.Tick(held: false);
         Assert.Equal(SkillCastResult.Busy, rig.S.Skills.LastCastResult);
         Assert.Equal(AttackSkillData.HeroMp - AttackSkillData.S58Mp, rig.Mp);
-        Assert.Equal(0.0, rig.Slot33.CooldownLeftMs);
+        Assert.Equal(0.0, SlotOf(rig, other).CooldownLeftMs);
         for (int i = 0; i < 60; i++)
         {
             Assert.Equal(control.Hero.Motion, rig.Hero.Motion);
@@ -414,17 +441,18 @@ public class GunnerShotCancelSessionTests
     // ------------------------------------------------------------------ 链外:放技能与以前完全一样
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void OutsideTheChainTheSkillsCastFromStandingExactlyAsBefore(bool s58)
+    [InlineData(Member.S58)]
+    [InlineData(Member.S33)]
+    [InlineData(Member.S30)]
+    public void OutsideTheChainTheSkillsCastFromStandingExactlyAsBefore(Member member)
     {
-        using AttackRig rig = AttackRig.Create(JobCombatProfile.GunnerJob, 0);
+        using AttackRig rig = AttackRig.Create(JobCombatProfile.GunnerJob, 0, learnS30: true);
         rig.Idle(2);
         Assert.False(rig.Hero.GroundShotActive);
-        rig.Tick(cast: s58 ? SkillKeys.A : SkillKeys.S);
+        rig.Tick(cast: KeyOf(member));
         Assert.Equal(SkillCastResult.Cast, rig.S.Skills.LastCastResult);
         Assert.Equal(HeroMotion.Skill, rig.Hero.Motion);
-        Assert.Equal(AttackSkillData.HeroMp - (s58 ? AttackSkillData.S58Mp : AttackSkillData.S33Mp), rig.Mp);
+        Assert.Equal(AttackSkillData.HeroMp - CostOf(member), rig.Mp);
     }
 
     [Fact]
@@ -447,12 +475,13 @@ public class GunnerShotCancelSessionTests
     [Fact]
     public void TheGunnerSessionAttachesTheGateAndThePlanProbe()
     {
-        using AttackRig rig = AttackRig.Create(JobCombatProfile.GunnerJob, 0);
+        using AttackRig rig = AttackRig.Create(JobCombatProfile.GunnerJob, 0, learnS30: true);
         Assert.NotNull(rig.Hero.ShotCancelGate);
         Assert.NotNull(rig.S.Skills.ShotPlanProbe);
-        // 闸门按技能槽登记的类别回答:S58、S33 放行,没登记的(含不在技能簿里的编号)不放行
+        // 闸门按技能槽登记的类别回答:S58、S33、S30 放行,没登记的(含不在技能簿里的编号)不放行
         Assert.True(rig.Hero.ShotCancelGate(rig.Slot58.SkillId));
         Assert.True(rig.Hero.ShotCancelGate(rig.Slot33.SkillId));
+        Assert.True(rig.Hero.ShotCancelGate(rig.Slot30.SkillId));
         Assert.False(rig.Hero.ShotCancelGate(-12345));
         Assert.False(rig.Hero.ShotCancelGate(0));
         rig.Slot58.ShotCancel = GunnerShotCancelClass.None;

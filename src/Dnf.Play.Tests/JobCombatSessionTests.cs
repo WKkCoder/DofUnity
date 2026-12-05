@@ -444,7 +444,7 @@ public sealed class JobCombatSessionTests
                 expected.Add(entry.Recipe.SkillId);
             }
         }
-        // 神枪手线 M5a:另加这个职业登记的普通主动技能配方(两条:S58 与 S33),同样按登记表取
+        // 神枪手线 M5a:另加这个职业登记的普通主动技能配方(三条:S58、S33 与 S30),同样按登记表取
         int attackSkills = 0;
         foreach (JobRecipeEntry entry in SkillRecipes.Default.AllJobRecipes)
         {
@@ -463,8 +463,8 @@ public sealed class JobCombatSessionTests
             }
         }
 
-        Assert.Equal(2, attackSkills);                      // 新登记恰好两条(数量钉死:多登一条或漏一条这里都变红)
-        Assert.Equal(5 + 9 + 2, expected.Count);            // 号不撞:五条共享 + 九条增益 + 两条主动技能,各不相同
+        Assert.Equal(3, attackSkills);                      // 新登记恰好三条(数量钉死:多登一条或漏一条这里都变红)
+        Assert.Equal(5 + 9 + 3, expected.Count);            // 号不撞:五条共享 + 九条增益 + 三条主动技能,各不相同
         Assert.Equal(expected, actual);
     }
 

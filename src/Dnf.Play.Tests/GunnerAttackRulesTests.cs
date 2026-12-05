@@ -367,6 +367,12 @@ public class GunnerAttackRulesTests
         Assert.Equal(6, GunnerAttackRules.S33DamageRateColumn);
         Assert.Equal(0, GunnerAttackRules.S33DamageFixedColumn);
         Assert.Equal(1, GunnerAttackRules.S33RateColumn);
+        Assert.Equal(11, GunnerAttackRules.S30MotionIndex);
+        Assert.Equal(1, GunnerAttackRules.S30AttackInfoIndex);
+        Assert.Equal(0, GunnerAttackRules.S30DamageRateColumn);
+        Assert.Equal(3, GunnerAttackRules.S30DamageFixedColumn);
+        Assert.Equal(1, GunnerAttackRules.S30RateColumn);
+        Assert.Equal(2, GunnerAttackRules.S30ReservedColumn);
     }
 
     [Fact]

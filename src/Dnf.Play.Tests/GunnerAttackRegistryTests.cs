@@ -21,16 +21,16 @@ public class GunnerAttackRegistryTests
     // ------------------------------------------------------------------ 登记集合
 
     [Fact]
-    public void TheDefaultRegistryHoldsExactlyS58AndS33ForEachGunnerJob()
+    public void TheDefaultRegistryHoldsExactlyS30S33AndS58ForEachGunnerJob()
     {
         var actual = Registry.AllJobRecipes.Select(e => (e.Job, e.Label)).OrderBy(x => x.Job).ThenBy(x => x.Label, StringComparer.Ordinal).ToArray();
         var expected = new[]
         {
-            (JobCombatProfile.GunnerJob, "S33"), (JobCombatProfile.GunnerJob, "S58"),
-            (JobCombatProfile.FemaleGunnerJob, "S33"), (JobCombatProfile.FemaleGunnerJob, "S58"),
+            (JobCombatProfile.GunnerJob, "S30"), (JobCombatProfile.GunnerJob, "S33"), (JobCombatProfile.GunnerJob, "S58"),
+            (JobCombatProfile.FemaleGunnerJob, "S30"), (JobCombatProfile.FemaleGunnerJob, "S33"), (JobCombatProfile.FemaleGunnerJob, "S58"),
         };
         Assert.Equal(expected, actual);
-        Assert.Equal(4, Registry.JobRecipeCount);
+        Assert.Equal(6, Registry.JobRecipeCount);
     }
 
     [Fact]
@@ -56,23 +56,27 @@ public class GunnerAttackRegistryTests
     [Fact]
     public void BothGunnerJobsShareTheLocalSkillIdsAndTheIdsDifferAcrossLabels()
     {
-        foreach (string label in new[] { "S58", "S33" })
+        foreach (string label in new[] { "S58", "S33", "S30" })
         {
             Assert.Equal(Entry(JobCombatProfile.GunnerJob, label).Recipe.SkillId, Entry(JobCombatProfile.FemaleGunnerJob, label).Recipe.SkillId);
         }
-        Assert.NotEqual(Entry(JobCombatProfile.GunnerJob, "S58").Recipe.SkillId, Entry(JobCombatProfile.GunnerJob, "S33").Recipe.SkillId);
+        int[] ids = { Entry(JobCombatProfile.GunnerJob, "S58").Recipe.SkillId, Entry(JobCombatProfile.GunnerJob, "S33").Recipe.SkillId, Entry(JobCombatProfile.GunnerJob, "S30").Recipe.SkillId };
+        Assert.Equal(3, ids.Distinct().Count());
     }
 
     [Fact]
-    public void TheTwoSkillsOfAJobCannotBeMistakenForEachOther()
+    public void TheThreeSkillsOfAJobCannotBeMistakenForEachOther()
     {
         foreach (int job in GunnerJobs)
         {
-            int s58 = Entry(job, "S58").Recipe.SkillId;
-            int s33 = Entry(job, "S33").Recipe.SkillId;
-            Assert.Same(Entry(job, "S58").Recipe, Registry.Find(job, s58));
-            Assert.Same(Entry(job, "S33").Recipe, Registry.Find(job, s33));
-            Assert.NotSame(Registry.Find(job, s58), Registry.Find(job, s33));
+            var recipes = new List<SkillRecipe>();
+            foreach (string label in new[] { "S58", "S33", "S30" })
+            {
+                SkillRecipe own = Entry(job, label).Recipe;
+                Assert.Same(own, Registry.Find(job, own.SkillId));
+                recipes.Add(Registry.Find(job, own.SkillId));
+            }
+            Assert.Equal(3, recipes.Distinct().Count());
         }
     }
 
@@ -244,6 +248,72 @@ public class GunnerAttackRegistryTests
             Assert.Equal((false, 5, UnwiredCategory.KnockbackRatio), (items[3].IsStatic, items[3].Index, items[3].Category));
         }
         Assert.Equal(Shape(Entry(JobCombatProfile.GunnerJob, "S33").Recipe, true), Shape(Entry(JobCombatProfile.FemaleGunnerJob, "S33").Recipe, true));
+    }
+
+    [Fact]
+    public void S30IsOneBodyHitStageLikeS33ButWithItsOwnIndicesAndColumns()
+    {
+        foreach (int job in GunnerJobs)
+        {
+            SkillRecipe r = Entry(job, "S30").Recipe;
+            SkillStageSpec stage = Assert.Single(r.Stages);
+            Assert.Equal(11, stage.MotionIndex);
+            Assert.Equal(1, stage.AttackInfoIndex);
+            Assert.Equal(0, stage.DamageRateColumn);
+            Assert.Equal(3, stage.DamageFixedColumn);
+            Assert.False(stage.Slides);                             // 原版有一段前冲,这一版不做
+            Assert.Equal(-1, stage.EffectIndex);
+            Assert.Empty(r.Objects);                                // 不放对象
+            Assert.Equal(int.MaxValue, r.ChainFromFrame);           // 再按自己的键不接段
+            Assert.Equal(-1, r.SlideSpeedIndex);
+            Assert.Equal(-1, r.SlideAccelIndex);
+            Assert.Equal(-1, r.ForwardSpeedIndex);
+            Assert.Equal(-1, r.ForwardAccelIndex);
+            Assert.Equal(SkillRateKind.LevelColumn, r.RateSource.Kind);
+            Assert.Equal(1, r.RateSource.Column);
+            Assert.True(r.BodyHit == null || r.BodyHit.Holds.Count == 0);
+        }
+    }
+
+    [Fact]
+    public void S30ListsExactlyTheOneReservedColumnAndBothJobsGetTheSameRecipeShape()
+    {
+        foreach (int job in GunnerJobs)
+        {
+            var items = Entry(job, "S30").Recipe.UnwiredColumns;
+            var only = Assert.Single(items);
+            Assert.Equal((false, 2, UnwiredCategory.ReservedColumn), (only.IsStatic, only.Index, only.Category));
+        }
+        Assert.Equal(Shape(Entry(JobCombatProfile.GunnerJob, "S30").Recipe, true), Shape(Entry(JobCombatProfile.FemaleGunnerJob, "S30").Recipe, true));
+    }
+
+    [Fact]
+    public void S30AndS33AreTwinsByConstructionButNeverTheSameRecipe()
+    {
+        // 同形(单段、身体命中、变速取第 1 列、无对象、不滑行),下标与列各自独立:换掉任何一个常量都会让这条红
+        foreach (int job in GunnerJobs)
+        {
+            SkillStageSpec a = Entry(job, "S30").Recipe.Stages[0];
+            SkillStageSpec b = Entry(job, "S33").Recipe.Stages[0];
+            Assert.NotEqual(a.MotionIndex, b.MotionIndex);
+            Assert.NotEqual(a.AttackInfoIndex, b.AttackInfoIndex);
+            Assert.NotEqual(a.DamageRateColumn, b.DamageRateColumn);
+            Assert.NotEqual(a.DamageFixedColumn, b.DamageFixedColumn);
+            Assert.Equal(Entry(job, "S33").Recipe.RateSource.Column, Entry(job, "S30").Recipe.RateSource.Column);
+            Assert.NotEqual(Entry(job, "S33").Recipe.SkillId, Entry(job, "S30").Recipe.SkillId);
+        }
+    }
+
+    [Fact]
+    public void S30FactoryPassesTheIdThroughAndUsesTheEngineConstants()
+    {
+        SkillRecipe r = SkillRecipes.GunnerAttackS30(900501);
+        Assert.Equal(900501, r.SkillId);
+        SkillStageSpec stage = Assert.Single(r.Stages);
+        Assert.Equal((GunnerAttackRules.S30MotionIndex, GunnerAttackRules.S30AttackInfoIndex, GunnerAttackRules.S30DamageRateColumn, GunnerAttackRules.S30DamageFixedColumn),
+            (stage.MotionIndex, stage.AttackInfoIndex, stage.DamageRateColumn, stage.DamageFixedColumn));
+        Assert.Equal(GunnerAttackRules.S30RateColumn, r.RateSource.Column);
+        Assert.Equal(GunnerAttackRules.S30ReservedColumn, r.UnwiredColumns[0].Index);
     }
 
     [Fact]

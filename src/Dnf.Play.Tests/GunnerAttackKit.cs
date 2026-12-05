@@ -39,16 +39,19 @@ internal sealed class AttackRig : IDisposable
 
     public HeroSkillSlot SlotBuff => S.Skills.SlotOfSkill(AttackSkillData.S21Id);
 
+    public HeroSkillSlot Slot30 => S.Skills.SlotOfSkill(AttackSkillData.S30Id);
+
     /// <param name="job">枪手系职业号(2 或 5)。</param>
     /// <param name="gun">合成枪的下标(<see cref="GunnerShapedFixture.ShotGuns"/>,0 到 4);负数不穿枪。</param>
     /// <param name="monsterXs">怪物的横坐标(站在主角同一深度 y = 100)。</param>
     /// <param name="learn">为假时不学这两个技能(技能栏是空的)。</param>
     /// <param name="learnBuff">为真时另学一个 M4 的限时增益 S21(键 D)。</param>
+    /// <param name="learnS30">为真时另学 S30(键 F),等级 <paramref name="level30"/>。</param>
     /// <param name="vitals">主角有没有生命魔法(MP 要有才测得出耗蓝);为假时没有。</param>
     /// <param name="spec">合成世界的规格,缺省 <see cref="GunShotSpec.WithAttackSkills"/>。</param>
     /// <param name="quickGun">为真时穿带攻速的快枪(要用 <see cref="GunShotSpec.WithAttackSkillsAndAttackSpeed"/> 的世界)。</param>
     public static AttackRig Create(int job, int gun = 0, int[] monsterXs = null, int level58 = 2, int level33 = 2, bool learn = true, bool vitals = true,
-        GunShotSpec spec = null, bool quickGun = false, bool learnBuff = false)
+        GunShotSpec spec = null, bool quickGun = false, bool learnBuff = false, bool learnS30 = false, int level30 = 2)
     {
         var world = new GunnerLookWorld(spec ?? GunShotSpec.WithAttackSkills, job);
         try
@@ -57,7 +60,7 @@ internal sealed class AttackRig : IDisposable
             HeroProgress progress = weapon == null ? world.NewHero() : world.NewHeroWearing(weapon);
             if (learn)
             {
-                OnlineSkillSyncReport report = progress.ApplyOnlineSkills(AttackSkillData.Sync(level58, level33, learnBuff));
+                OnlineSkillSyncReport report = progress.ApplyOnlineSkills(AttackSkillData.Sync(level58, level33, learnBuff, learnS30, level30));
                 Assert.True(report.Applied, "合成的技能同步数据没有落下");
             }
             RoomCombatSession session = world.CreateSession(progress, vitals, monsterXs ?? Array.Empty<int>());
