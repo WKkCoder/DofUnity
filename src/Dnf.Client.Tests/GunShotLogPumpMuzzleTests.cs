@@ -354,6 +354,44 @@ public sealed class GunShotLogPumpMuzzleTests
     }
 
     [Fact]
+    public void A_retired_session_that_had_placed_extras_takes_them_along_in_the_total()
+    {
+        // 上一个测试的镜像:烟尘世界的火枪先打 (0, 12, 6)(旧会话带着 extras 与 missing 退役),换成火光世界的火枪再打 (1, 0, 2) 到 (6, 0, 12):
+        // 总数 (1, 12, 8) 到 (6, 12, 18)。两个测试合起来,三个字段的"并入旧会话"各被一个非零的旧值检验过
+        using var smokeWorld = new GunnerLookWorld(GunShotSpec.WithMuzzleSmokeOnly, 2);
+        using var flashWorld = new GunnerLookWorld(GunShotSpec.WithMuzzleFlashOnly, 2);
+        RoomCombatSession first = Musket(smokeWorld);
+        RoomCombatSession second = Musket(flashWorld);
+        RoomCombatSession current = first;
+        var received = new List<string>();
+        var pump = new GunShotLogPump(() => current, received.Add, muzzleCounts: true);
+
+        for (int i = 0; i < Steps; i++)
+        {
+            Step(first, i);
+            pump.Pump();
+        }
+        Assert.Equal(Muzzle(0, 12, 6), MuzzleLines(received)[^1]);
+        received.Clear();
+
+        current = second;
+        pump.Pump();
+        Assert.Empty(MuzzleLines(received));
+
+        for (int i = 0; i < Steps; i++)
+        {
+            Step(second, i);
+            pump.Pump();
+        }
+        Assert.Equal(
+            new[]
+            {
+                Muzzle(1, 12, 8), Muzzle(2, 12, 10), Muzzle(3, 12, 12), Muzzle(4, 12, 14), Muzzle(5, 12, 16), Muzzle(6, 12, 18),
+            },
+            MuzzleLines(received));
+    }
+
+    [Fact]
     public void A_session_replaced_before_its_last_changes_were_seen_still_counts_in_full()
     {
         using var flashWorld = new GunnerLookWorld(GunShotSpec.WithMuzzleFlashOnly, 2);
