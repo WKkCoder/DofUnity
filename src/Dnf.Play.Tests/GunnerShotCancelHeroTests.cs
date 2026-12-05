@@ -419,4 +419,100 @@ public class GunnerShotCancelHeroTests : IDisposable
         // 变速系数在算结束时刻之前先落定:endFrame 2 在倍率 2 下是 ⌈100 ÷ 2⌉ = 50 毫秒
         Assert.Equal(5, SkillSteps(hero => hero.BeginSkillMotion(Skill, Etc, 0.0, 0.0, -1, 2, 0, null, null, 2.0)));
     }
+
+    // ------------------------------------------------------------------ ChainSkillMotion 新增的两个缺省参数(与 BeginSkillMotion 同一套规则)
+
+    /// <summary>从站立起放一个 S33 动作的技能,立刻接第二段(同一个动作),返回接段之后主角离开技能状态用了几步(10 毫秒一步;最多 200 步)。</summary>
+    private int ChainedSteps(Func<TownHero, bool> chain)
+    {
+        var h = new ChainHero(_w) { Held = false };
+        Assert.True(h.Hero.BeginSkillMotion(Skill, Etc, 0.0, 0.0));
+        Assert.True(chain(h.Hero));
+        Assert.Equal(1, h.Hero.SkillStage);
+        int steps = 0;
+        while (h.Hero.Motion == HeroMotion.Skill)
+        {
+            Assert.True(++steps <= 200);
+            h.Step();
+        }
+        return steps;
+    }
+
+    [Fact]
+    public void TheChainedStageDefaultsToRateOneAndNoEndInstant()
+    {
+        Assert.Equal(20, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0)));
+        Assert.Equal(20, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, rateScale: 1.0, endMs: -1.0)));
+    }
+
+    [Theory]
+    [InlineData(2.0, 10)]        // 倍率 2:⌈200 ÷ 2⌉ = 100 毫秒
+    [InlineData(0.5, 40)]
+    [InlineData(1.25, 16)]
+    [InlineData(4.0, 5)]
+    [InlineData(0.0, 20)]        // 不为正的变速系数当 1(与 BeginSkillMotion 一致)
+    [InlineData(-3.0, 20)]
+    [InlineData(double.NaN, 20)]
+    public void TheChainedStageRateScaleScalesTheAnimationAndNonPositiveMeansOne(double rateScale, int expectedSteps)
+    {
+        Assert.Equal(expectedSteps, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, rateScale: rateScale)));
+    }
+
+    [Theory]
+    [InlineData(50.0, 5)]
+    [InlineData(100.0, 10)]
+    [InlineData(10.0, 1)]
+    [InlineData(0.0, 1)]         // 0 也是"设了"
+    [InlineData(195.0, 20)]
+    [InlineData(5000.0, 20)]     // 晚于动画总时长:这一层没有"保持"挂钩,动画播完就结束
+    [InlineData(-1.0, 20)]       // 负数 = 不设
+    public void TheChainedStageEndMsTruncatesTheStateAtThatWallClockMilliseconds(double endMs, int expectedSteps)
+    {
+        Assert.Equal(expectedSteps, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, endMs: endMs)));
+        Assert.Equal(expectedSteps, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, -1, -1, null, 1.0, 0, null, null, endMs)));   // 同一个调用,位置参数的写法
+    }
+
+    [Fact]
+    public void TheChainedStageEndMsWinsOverTheEndFrameAndTheEndFrameStillWorksWithoutIt()
+    {
+        // endFrame 2:第 2 帧开头 = 100 毫秒;endMs 给了就取代它
+        Assert.Equal(10, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, -1, 2)));
+        Assert.Equal(5, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, -1, 2, null, 1.0, 0, null, null, 50.0)));
+        Assert.Equal(15, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, -1, 2, null, 1.0, 0, null, null, 150.0)));
+    }
+
+    [Fact]
+    public void TheChainedStageRateScaleAlsoMovesTheEndFrameInstant()
+    {
+        // 变速系数在算结束时刻之前先落定:endFrame 2 在倍率 2 下是 ⌈100 ÷ 2⌉ = 50 毫秒
+        Assert.Equal(5, ChainedSteps(hero => hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, -1, 2, null, 2.0)));
+    }
+
+    [Fact]
+    public void TheEndMsIsReplacedByEachChainedStageAndDoesNotLeakFromTheStageBefore()
+    {
+        var h = new ChainHero(_w) { Held = false };
+        Assert.True(h.Hero.BeginSkillMotion(Skill, Etc, 0.0, 0.0, endMs: 120.0));
+        Assert.Equal(120.0, h.Hero.SkillStateEndMs);
+        Assert.True(h.Hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0, endMs: 60.0));
+        Assert.Equal(60.0, h.Hero.SkillStateEndMs);            // 新一段自己的结束时刻
+        Assert.True(h.Hero.ChainSkillMotion(Skill, Etc, 0.0, 0.0));
+        Assert.Equal(-1.0, h.Hero.SkillStateEndMs);            // 第三段没给:不沿用前一段的
+    }
+
+    // ------------------------------------------------------------------ EtcFrameStartMs
+
+    [Fact]
+    public void TheEtcFrameStartIsTheSumOfTheEarlierFramesClampsOutOfRangeFramesAndIsZeroForAnUnreadableAnimation()
+    {
+        var h = new ChainHero(_w) { Held = false };
+        Assert.Equal(0, h.Hero.EtcFrameStartMs(Etc, 0));
+        Assert.Equal(50, h.Hero.EtcFrameStartMs(Etc, 1));
+        Assert.Equal(100, h.Hero.EtcFrameStartMs(Etc, 2));
+        Assert.Equal(150, h.Hero.EtcFrameStartMs(Etc, 3));
+        Assert.Equal(150, h.Hero.EtcFrameStartMs(Etc, 9));     // 越界夹在最后一帧
+        Assert.Equal(0, h.Hero.EtcFrameStartMs(Etc, -3));      // 负数夹在第 0 帧
+        Assert.Equal(0, h.Hero.EtcFrameStartMs(987654, 2));    // 读不到动画:0(不是 -1,也不抛)
+        Assert.Equal(0, h.Hero.EtcFrameStartMs(-1, 0));
+    }
 }

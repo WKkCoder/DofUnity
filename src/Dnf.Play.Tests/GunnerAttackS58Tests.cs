@@ -112,6 +112,30 @@ public class GunnerAttackS58Tests
     }
 
     [Fact]
+    public void TheProbeAnswersNothingOnceTheSessionLostItsShotDataAndTheTimelineGoesNeutralWithoutThrowing()
+    {
+        using var rig = AttackRig.Create(2, 2, new[] { 400 });        // 男枪 2 本来是 800 / 800(结束 312)
+        rig.Idle(2);
+        Assert.NotNull(rig.S.Skills.ShotPlanProbe(rig.Hero));
+        rig.S.UseHeroShots(null);                                     // 数据被撤掉,探针还挂着:回答"没有方案",不抛
+        Assert.Null(rig.S.Skills.ShotPlanProbe(rig.Hero));
+        SkillTimeline t = rig.Cast(SkillKeys.A);
+        Assert.Equal((250.0, 14, 24), (t.EndMs, t.SpawnStep, t.EndStep));
+    }
+
+    [Fact]
+    public void TheProbeAnswersNothingOnceTheSessionIsGivenANonGunnerProfileAndTheTimelineGoesNeutral()
+    {
+        using var rig = AttackRig.Create(2, 2, new[] { 400 });
+        rig.Idle(2);
+        Assert.NotNull(rig.S.Skills.ShotPlanProbe(rig.Hero));
+        rig.S.UseJobProfile(JobCombatProfile.For(0));                 // 档案换成非枪手(探针还挂着):不再有枪方案
+        Assert.Null(rig.S.Skills.ShotPlanProbe(rig.Hero));
+        SkillTimeline t = rig.Cast(SkillKeys.A);
+        Assert.Equal((250.0, 14, 24), (t.EndMs, t.SpawnStep, t.EndStep));
+    }
+
+    [Fact]
     public void TheAttackSpeedAlreadyInsideTheSwingPermilleIsNotCountedTwice()
     {
         // 快枪:攻速 S = 820、主角动画倍率 0.82、方案的挥击与收枪千分都是 820。系数 = (820 ÷ 1000) ÷ 0.82 = 1.0,有效倍率仍是 0.82:

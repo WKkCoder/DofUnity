@@ -139,10 +139,12 @@ public class GunnerAttackRegistryTests
             Assert.Equal(-1, stage.AttackInfoIndex);                // 身体不打人
             Assert.Equal(-1, stage.DamageRateColumn);
             Assert.Equal(-1, stage.DamageFixedColumn);
+            Assert.Equal(-1, stage.EffectIndex);                    // 特效这一版不做
             Assert.Equal(-1, r.SlideSpeedIndex);                    // 不滑行
             Assert.Equal(-1, r.SlideAccelIndex);
             Assert.Equal(-1, r.ForwardSpeedIndex);
             Assert.Equal(-1, r.ForwardAccelIndex);
+            Assert.False(r.SlideFollowsHeldDirection);              // 起滑不读按住的方向键(没有滑行数据,行为上无差别,这里钉的是登记值)
             Assert.Null(r.Hop);
             Assert.Null(r.Dive);
             Assert.Null(r.JumpAttack);
@@ -229,6 +231,7 @@ public class GunnerAttackRegistryTests
             Assert.Equal(int.MaxValue, r.ChainFromFrame);           // 再按自己的键不接段
             Assert.Equal(-1, r.SlideSpeedIndex);
             Assert.Equal(-1, r.ForwardSpeedIndex);
+            Assert.False(r.SlideFollowsHeldDirection);
             Assert.Equal(SkillRateKind.LevelColumn, r.RateSource.Kind);
             Assert.Equal(1, r.RateSource.Column);
             Assert.True(r.BodyHit == null || r.BodyHit.Holds.Count == 0);
@@ -269,6 +272,7 @@ public class GunnerAttackRegistryTests
             Assert.Equal(-1, r.SlideAccelIndex);
             Assert.Equal(-1, r.ForwardSpeedIndex);
             Assert.Equal(-1, r.ForwardAccelIndex);
+            Assert.False(r.SlideFollowsHeldDirection);
             Assert.Equal(SkillRateKind.LevelColumn, r.RateSource.Kind);
             Assert.Equal(1, r.RateSource.Column);
             Assert.True(r.BodyHit == null || r.BodyHit.Holds.Count == 0);
@@ -377,6 +381,53 @@ public class GunnerAttackRegistryTests
         Assert.Equal(GunnerShotCancelClass.None, grown.ShotCancelOf(0, 900301));
         Assert.Null(grown.Find(0, 900301));
         Assert.Null(grown.Find(3, 900301));
+    }
+
+    [Fact]
+    public void AJobScopedRegistrationOfTheFirstJobWinsOverTheBaseTableEntryOfTheSameSkill()
+    {
+        SkillRecipe baseRecipe = Registry.All.First();
+        JobRecipeEntry scoped = Fake(0, baseRecipe.SkillId, "X1", GunnerShotCancelClass.Unconditional);
+        SkillRecipes grown = Registry.WithJobScoped(jobRecipes: new[] { scoped });
+
+        Assert.Same(scoped.Recipe, grown.Find(0, baseRecipe.SkillId));      // 职业作用域的登记先于"首职业回退到基础表"的旧规则
+        Assert.Same(baseRecipe, grown.Find(baseRecipe.SkillId));            // 无职业的旧入口还是基础表
+        Assert.Same(baseRecipe, Registry.Find(0, baseRecipe.SkillId));      // 原表没动:首职业照旧回退到基础表
+        Assert.Null(grown.Find(2, baseRecipe.SkillId));                     // 别的职业只看自己的作用域登记
+    }
+
+    [Fact]
+    public void ARegistryBuiltWithoutJobScopedRecipesCountsNoneListsNoneAndOnlyFallsBackToTheBaseTable()
+    {
+        SkillRecipe plain = SkillRecipes.GunnerAttackS33(900501);
+        var bare = new SkillRecipes(new[] { plain });
+        Assert.Equal(0, bare.JobRecipeCount);
+        Assert.Empty(bare.AllJobRecipes);
+        Assert.Same(plain, bare.Find(0, 900501));                            // 首职业回退到基础表
+        Assert.Null(bare.Find(2, 900501));                                   // 别的职业没有作用域登记就什么也查不到
+        Assert.Equal(GunnerShotCancelClass.None, bare.ShotCancelOf(2, 900501));
+    }
+
+    [Fact]
+    public void EntriesRegisteredEarlierStayRegisteredAfterALaterRegistrationAddsMore()
+    {
+        JobRecipeEntry first = Fake(2, 900301, "X1", GunnerShotCancelClass.Unconditional);
+        JobRecipeEntry second = Fake(5, 900302, "X2", GunnerShotCancelClass.Dedicated);
+        SkillRecipes once = Registry.WithJobScoped(jobRecipes: new[] { first });
+        SkillRecipes twice = once.WithJobScoped(jobRecipes: new[] { second });
+
+        Assert.Equal(Registry.JobRecipeCount + 2, twice.JobRecipeCount);
+        Assert.Same(first.Recipe, twice.Find(2, 900301));
+        Assert.Same(second.Recipe, twice.Find(5, 900302));
+        Assert.Equal(GunnerShotCancelClass.Unconditional, twice.ShotCancelOf(2, 900301));
+        Assert.Equal(GunnerShotCancelClass.Dedicated, twice.ShotCancelOf(5, 900302));
+        foreach (JobRecipeEntry e in Registry.AllJobRecipes)                 // 默认表里的条目也都还在
+        {
+            Assert.Same(e.Recipe, twice.Find(e.Job, e.Recipe.SkillId));
+            Assert.Equal(GunnerShotCancelClass.Unconditional, twice.ShotCancelOf(e.Job, e.Recipe.SkillId));
+        }
+        Assert.Equal(Registry.JobRecipeCount + 1, once.JobRecipeCount);      // 第一次登记的结果没被第二次改动
+        Assert.Null(once.Find(5, 900302));
     }
 
     [Fact]
