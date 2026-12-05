@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Dnf.Net.Frame;
 using Dnf.Net.Session;
 using Dnf.Net.Tests;
@@ -15,6 +16,18 @@ namespace Dnf.Client.Tests;
 /// </summary>
 public sealed class OnlineQuitIntegrationTests
 {
+    /// <summary>
+    /// 协调器总上限(逻辑毫秒):不是在测上限的用例都取最大值,等于不设上限。总上限数的是逻辑时钟,而逻辑时钟每圈只前进 20 毫秒、前台每圈真睡约 2 毫秒:
+    /// 缺省的 15000 毫秒 = 750 圈 ≈ 1.5 秒真实时间;可控制器的后台链路(线程池上的停战斗任务、放独占收包、进图握手与回城串的真实窗口)只认真实时间,
+    /// 机器一忙就比 1.5 秒慢,协调器先报 TimedOut——那是用例自己"逻辑时钟对真实时间"的耦合,不是产品行为。
+    /// 缺省值本身与"上限先到就超时"的判法由 OnlineQuitCoordinatorTests 钉(缺省 15000、恰在上限那一刻回到空闲算完成);
+    /// 总上限先到的这种联动,由下面 The_cap_stops_the_wait_… 用小上限单独测。
+    /// </summary>
+    private const long UnreachableCapMs = long.MaxValue;
+
+    /// <summary>等后台链路走完的有界轮询都用这个真实时间上限(秒级,不是圈数):条件成立立刻返回,只有真走不完才会等满它再失败。</summary>
+    private static readonly TimeSpan RealLimit = TimeSpan.FromSeconds(30);
+
     private static OnlineDungeonCombatOptions GiveUpOptions(int giveUpTimeoutMs)
     {
         return new OnlineDungeonCombatOptions
@@ -29,6 +42,14 @@ public sealed class OnlineQuitIntegrationTests
     private static int GiveUpCommands(Rig rig)
     {
         return rig.Port.Commands.Count(c => c.Class == PacketClass.Cmd && c.PacketId == SessionLifecyclePayloads.GiveUpGamePacketId);
+    }
+
+    /// <summary>放弃命令(1/45)是后台任务写进假端口的:有界等到至少 <paramref name="count"/> 条(真实时间上限 <see cref="RealLimit"/>),并断言它真的到了。</summary>
+    private static void WaitForGiveUpCommands(Rig rig, int count)
+    {
+        Assert.True(
+            SpinWait.SpinUntil(() => GiveUpCommands(rig) >= count, RealLimit),
+            "放弃命令没在 " + (int)RealLimit.TotalSeconds + " 秒内送到假端口:" + GiveUpCommands(rig) + " 条");
     }
 
     /// <summary>逻辑时钟前进 20 毫秒,轮询流程与控制器一圈(<paramref name="pollFlow"/> 为假时只轮询控制器)。</summary>
@@ -49,11 +70,15 @@ public sealed class OnlineQuitIntegrationTests
         Thread.Sleep(2);
     }
 
-    /// <summary>宿主每帧一次的写法:先让协调器出一步,是终止步骤就停,否则前进一圈。返回每一圈出的步骤。</summary>
-    private static List<OnlineQuitStep> RunUntilTerminal(Rig rig, OnlineQuitCoordinator quit, bool pollFlow = true, int maxIterations = 4000)
+    /// <summary>
+    /// 宿主每帧一次的写法:先让协调器出一步,是终止步骤就停,否则前进一圈。返回每一圈出的步骤。
+    /// 有界等待按真实时间(<see cref="RealLimit"/>)而不是圈数:后台链路走的是真实时间,圈数换算不成秒数。
+    /// </summary>
+    private static List<OnlineQuitStep> RunUntilTerminal(Rig rig, OnlineQuitCoordinator quit, bool pollFlow = true)
     {
         var steps = new List<OnlineQuitStep>();
-        for (int i = 0; i < maxIterations; i++)
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < RealLimit)
         {
             OnlineQuitStep step = quit.Advance(rig.Ctrl, null, rig.NowMs);
             steps.Add(step);
@@ -63,11 +88,12 @@ public sealed class OnlineQuitIntegrationTests
             }
             StepRig(rig, pollFlow);
         }
-        Assert.Fail("退出收尾没在 " + maxIterations + " 圈内走完;phase=" + rig.Ctrl.Phase + " stage=" + rig.Flow.Stage);
+        Assert.Fail("退出收尾没在 " + (int)RealLimit.TotalSeconds + " 秒内走完;phase=" + rig.Ctrl.Phase + " stage=" + rig.Flow.Stage);
         return steps;
     }
 
-    private static Rig NewRig(int giveUpTimeoutMs = 5000)
+    /// <summary>放弃回城的真实窗口缺省取 30 秒:假服务端会回,窗口只是"等不到才收尾"的兜底;要测窗口到点的用例自己给小值。</summary>
+    private static Rig NewRig(int giveUpTimeoutMs = 30_000)
     {
         return new Rig(o =>
         {
@@ -85,7 +111,7 @@ public sealed class OnlineQuitIntegrationTests
         ServeRoomDungeon(rig, 2, _ => TownFrames());
         EnterDungeon(rig);
         Assert.Equal(GameStage.Dungeon, rig.Flow.Stage);
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
 
         OnlineQuitStep first = quit.Request(rig.Ctrl, null, rig.NowMs);
 
@@ -114,7 +140,7 @@ public sealed class OnlineQuitIntegrationTests
         using Rig rig = NewRig(giveUpTimeoutMs: 80);
         ServeRoomDungeon(rig, onGiveUp: SilentGiveUp);
         EnterDungeon(rig);
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
         Assert.Equal(OnlineQuitStep.GiveUp, quit.Request(rig.Ctrl, null, rig.NowMs));
 
         List<OnlineQuitStep> steps = RunUntilTerminal(rig, quit);
@@ -143,7 +169,7 @@ public sealed class OnlineQuitIntegrationTests
         Assert.Equal(OnlineQuitReason.Timeout, quit.Reason);
         Assert.Equal(400, quit.ElapsedMs);
         Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);   // 控制器还在等服务端
-        Assert.True(SpinWait.SpinUntil(() => GiveUpCommands(rig) >= 1, TimeSpan.FromSeconds(5)));
+        WaitForGiveUpCommands(rig, 1);
         Assert.Equal(1, GiveUpCommands(rig));
         Assert.DoesNotContain(OnlineQuitStep.GiveUp, steps);
     }
@@ -156,7 +182,7 @@ public sealed class OnlineQuitIntegrationTests
         EnterDungeon(rig);
         rig.Ctrl.RequestGiveUpDungeon();   // 玩家自己先放弃了
         Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
 
         OnlineQuitStep first = quit.Request(rig.Ctrl, null, rig.NowMs);
 
@@ -182,10 +208,11 @@ public sealed class OnlineQuitIntegrationTests
             return release.Task;
         };
         EnterDungeon(rig);
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
         Assert.Equal(OnlineQuitStep.GiveUp, quit.Request(rig.Ctrl, null, rig.NowMs));
 
-        for (int i = 0; i < 4000 && rig.Ctrl.Phase != OnlineDungeonFlowPhase.ReleasingExclusive; i++)
+        var watch = Stopwatch.StartNew();
+        while (rig.Ctrl.Phase != OnlineDungeonFlowPhase.ReleasingExclusive && watch.Elapsed < RealLimit)
         {
             quit.Advance(rig.Ctrl, null, rig.NowMs);
             StepRig(rig);
@@ -218,7 +245,7 @@ public sealed class OnlineQuitIntegrationTests
         rig.Start();
         rig.ConfirmSelected();
         Assert.Equal(OnlineDungeonFlowPhase.Entering, rig.Ctrl.Phase);
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
 
         OnlineQuitStep first = quit.Request(rig.Ctrl, null, rig.NowMs);
 
@@ -245,7 +272,7 @@ public sealed class OnlineQuitIntegrationTests
         rig.Start();
         rig.ConfirmSelected();
         Assert.Equal(OnlineDungeonFlowPhase.Entering, rig.Ctrl.Phase);
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
         Assert.Equal(OnlineQuitStep.Wait, quit.Request(rig.Ctrl, null, rig.NowMs));
 
         // 只轮询控制器:选择屏没被流程复位,再轮询流程会立刻重新进一次(场景台的已知特性,见放权失败那组测试)
@@ -267,7 +294,7 @@ public sealed class OnlineQuitIntegrationTests
         ServeRoomDungeon(rig, 2, _ => TownFrames());
         EnterDungeon(rig);
         rig.Port.IsDisconnected = true;
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
 
         OnlineQuitStep step = quit.Request(rig.Ctrl, null, rig.NowMs);
 
@@ -284,7 +311,7 @@ public sealed class OnlineQuitIntegrationTests
         // 联网城镇里:控制器空闲,没有任何要先放弃的东西
         using Rig rig = NewRig();
         rig.Start();
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
 
         OnlineQuitStep step = quit.Request(rig.Ctrl, null, rig.NowMs);
 
@@ -302,7 +329,7 @@ public sealed class OnlineQuitIntegrationTests
         using Rig rig = NewRig();
         ServeRoomDungeon(rig, 2, _ => TownFrames());
         EnterDungeon(rig);
-        var quit = new OnlineQuitCoordinator();
+        var quit = new OnlineQuitCoordinator(UnreachableCapMs);
         Assert.Equal(OnlineQuitStep.GiveUp, quit.Request(rig.Ctrl, null, rig.NowMs));
 
         OnlineQuitStep second = quit.Request(rig.Ctrl, null, rig.NowMs + 100);
@@ -311,7 +338,7 @@ public sealed class OnlineQuitIntegrationTests
         Assert.Equal(OnlineQuitReason.Forced, quit.Reason);
         Assert.False(quit.Active);
         Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
-        Assert.True(SpinWait.SpinUntil(() => GiveUpCommands(rig) >= 1, TimeSpan.FromSeconds(5)));
+        WaitForGiveUpCommands(rig, 1);
         Assert.Equal(1, GiveUpCommands(rig));
     }
 
@@ -364,14 +391,15 @@ public sealed class OnlineQuitIntegrationTests
 
     // ---------- 宿主粘合 OnlineQuitDriver 与真控制器 ----------
 
-    /// <summary>宿主的接法:快照读真控制器,放弃这一步交给真控制器,时钟用场景台的逻辑时钟。</summary>
+    /// <summary>宿主的接法:快照读真控制器,放弃这一步交给真控制器,时钟用场景台的逻辑时钟;总上限同协调器的用例,取够不着的值(见 <see cref="UnreachableCapMs"/>)。</summary>
     private static OnlineQuitDriver NewDriver(Rig rig, List<string> lines)
     {
         return new OnlineQuitDriver(
             () => OnlineQuitSnapshot.From(rig.Ctrl, null),
             step => OnlineQuitCoordinator.Execute(step, rig.Ctrl, null),
             () => rig.NowMs,
-            lines.Add);
+            lines.Add,
+            UnreachableCapMs);
     }
 
     [Fact]
@@ -386,7 +414,8 @@ public sealed class OnlineQuitIntegrationTests
         Assert.True(driver.TryBegin(OnlineQuitDriver.SourceMenu, 0));
         Assert.Equal(OnlineDungeonFlowPhase.GivingUp, rig.Ctrl.Phase);
         bool ended = false;
-        for (int i = 0; i < 4000 && !ended; i++)
+        var watch = Stopwatch.StartNew();
+        while (!ended && watch.Elapsed < RealLimit)
         {
             ended = driver.Pump();
             if (!ended)
@@ -430,7 +459,7 @@ public sealed class OnlineQuitIntegrationTests
         Assert.Equal(OnlineQuitReason.Forced, driver.Reason);
         Assert.False(driver.Active);
         Assert.True(driver.Finished);
-        Assert.True(SpinWait.SpinUntil(() => GiveUpCommands(rig) >= 1, TimeSpan.FromSeconds(5)));
+        WaitForGiveUpCommands(rig, 1);
         Assert.Equal(1, GiveUpCommands(rig));
         Assert.Equal("DNF_ONLINE stage=quit event=begin source=window phase=InDungeon", lines[0]);
         Assert.StartsWith("DNF_ONLINE stage=quit event=done reason=forced elapsedMs=", lines[lines.Count - 1]);
