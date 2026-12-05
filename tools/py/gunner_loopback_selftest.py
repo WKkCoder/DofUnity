@@ -1648,6 +1648,19 @@ def _scan_mkdtemp_calls(text: str) -> List[str]:
     return [a.strip() for a in re.findall(r"mkdtemp\(([^)]*)\)", text)]
 
 
+_STRICT_MODE = "set -euo pipefail"
+
+
+def _statements(text: str) -> List[str]:
+    """shell 脚本里去掉整行注释(含 shebang)与空行之后的各行(去掉首尾空白),按出现顺序。"""
+    return [s for s in (line.strip() for line in text.splitlines()) if s and not s.startswith("#")]
+
+
+def _scan_strict_off(text: str) -> List[str]:
+    """脚本里(非注释行)关掉严格模式的语句:以 set + 开头(set +e、set +u、set +o pipefail ……)。"""
+    return [s for s in _statements(text) if re.match(r"set\s+\+", s)]
+
+
 def _t_sources(t: _T, m) -> None:
     t.check("扫描器有效:能发现按名字杀进程", _scan_kill_by_name(_NAME_KILLERS[0] + " -f foo") != [] and _scan_kill_by_name(_NAME_KILLERS[1] + " x") != [])
     t.check("扫描器有效:能发现读 secrets 文件", _scan_open_secrets("op" + "en('local." + _SECRETS_WORD + ".env')") != [])
@@ -1662,6 +1675,18 @@ def _t_sources(t: _T, m) -> None:
             and _scan_mkdtemp_calls('tempfile.mkdtemp(prefix="x-")') == ['prefix="x-"'])
     t.check("扫描器有效:普通文本不会误报(global、iterdir、norm -x、rmdir、Popen)", _scan_glob_sweeps("global x; p.iterdir()") == []
             and _scan_shell_deletes("norm -x; os." + _RM + "dir(p); " + _RM + "tree(p)") == [] and _scan_shell_exec("subprocess.Popen(argv)") == [])
+    # 严格模式的扫描:取"去掉注释行与空行之后的第一条语句",而不是在全文里找子串;削弱的、挪后的、写成注释的写法都必须取不出 set -euo pipefail
+    t.check("扫描器有效:能取出语句(shebang、整行注释、空行都跳过;注释里写着的 set 行不算)",
+            _statements("#!/usr/bin/env bash\n# %s\n\n  %s  \ncd x\n" % (_STRICT_MODE, _STRICT_MODE)) == [_STRICT_MODE, "cd x"] and _statements("# a\n\n  # b\n") == [])
+    weakened = ("set -eo pipefail", "set -uo pipefail", "set -eu", "set -euo", "set -e", "set -o pipefail", "set -euo pipefail2",
+                "cd x\n" + _STRICT_MODE, "umask 077\n" + _STRICT_MODE, "# " + _STRICT_MODE + "\nset -eo pipefail", "#" + _STRICT_MODE)
+    t.check("扫描器有效:去掉 -e / -u / pipefail 任意一项、挪到别的语句之后、写成注释,都取不出第一条是 set -euo pipefail",
+            all(_statements("#!/usr/bin/env bash\n%s\n" % w)[:1] != [_STRICT_MODE] for w in weakened)
+            and _statements("#!/usr/bin/env bash\n%s\n" % _STRICT_MODE)[:1] == [_STRICT_MODE],
+            str([w for w in weakened if _statements("#!/usr/bin/env bash\n%s\n" % w)[:1] == [_STRICT_MODE]]))
+    t.check("扫描器有效:能发现后来又关掉严格模式的语句,注释与 set -x 之类不误报",
+            _scan_strict_off("set -euo pipefail\nset +u\n") == ["set +u"] and _scan_strict_off("set +o pipefail\n") != [] and _scan_strict_off("set  +e") != []
+            and _scan_strict_off("# set +u\nset -x\nset -euo pipefail\n") == [])
     here = Path(__file__).resolve().parent
     files = [here / "gunner_loopback.py", here / "gunner_loopback_selftest.py", m.REPO_ROOT / "tools" / "play-gunner-loopback.sh"]
     for f in files:
@@ -1692,6 +1717,11 @@ def _t_sources(t: _T, m) -> None:
         t.check("包装脚本语法检查通过", rc == 0)
         t.check("包装脚本不 source tools/env.sh、不提 secrets 文件", "env.sh" not in text and _SECRETS_WORD not in text)
         t.check("包装脚本设置了 DOTNET_ROOT 并 exec python3", "DOTNET_ROOT" in text and "exec python3 tools/py/gunner_loopback.py" in text)
+        # 严格模式是这类护栏脚本的约定:以后有人在脚本里加变量时,没有 -u 会把拼写错误悄悄吞掉;所以第一条语句必须恰好是 set -euo pipefail
+        statements = _statements(text)
+        t.check("包装脚本:去掉注释行与空行之后的第一条语句恰好是 %s(不能被削弱、也不能被挪到别的语句之后)" % _STRICT_MODE,
+                statements[:1] == [_STRICT_MODE], repr(statements[:1]))
+        t.check("包装脚本:没有后来又关掉严格模式的语句(set +e / set +u / set +o pipefail)", _scan_strict_off(text) == [], str(_scan_strict_off(text)))
 
 
 def run_selftest(m) -> int:
