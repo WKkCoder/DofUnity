@@ -172,9 +172,11 @@ internal static class GunnerWireKit
     /// <summary>
     /// 公式竞技场:迷你主角 10 级、面板物攻 50、魔攻 100,装备物攻 30、魔攻 20,装备暴击都压成 −1000(任何一击都不可能暴击:伤害与种子无关);
     /// 防御方 <paramref name="defenderLevel"/> 级、零防御(60 级没有额外命中,期望值干净:物理 45;1 级有额外命中,第一击 × 1.1)。怪物原地不动(frozen)、血量 1000。
+    /// <paramref name="chr"/> 与 <paramref name="skillsFactory"/> 原样交给竞技场(放被动对象的测试要带跳跃的角色脚本与自己排的技能槽)。
     /// <paramref name="job"/> 给了就装上这个职业的档案(枪手:走带上下文的伤害;鬼剑士 0:走旧路径;<see cref="JobCombatGate.None"/>:没有档案)。
     /// </summary>
-    public static RoomCombatTests.Arena Arena(int job, int monsterCount = 1, int defenderLevel = 60, bool boss = false, bool frozen = true)
+    public static RoomCombatTests.Arena Arena(int job, int monsterCount = 1, int defenderLevel = 60, bool boss = false, bool frozen = true, string chr = null,
+        Func<GameData, HeroSkills> skillsFactory = null)
     {
         var panel = new HeroPanel(10, 50, 100, new EquipmentStats(30, 20, -1000f, -1000f));
         var spawns = new List<(int X, int Y)>();
@@ -182,8 +184,8 @@ internal static class GunnerWireKit
         {
             spawns.Add((340, 100));
         }
-        var arena = new RoomCombatTests.Arena(spawns, new[] { Physical(), Physical(), Physical() }, hp: 1000, frozen: frozen, heroPanel: panel, damageConstants: Constants(),
-            defense: new DefenderPanel { Level = defenderLevel }, monsterLevel: defenderLevel, monsterBoss: boss);
+        var arena = new RoomCombatTests.Arena(spawns, new[] { Physical(), Physical(), Physical() }, hp: 1000, frozen: frozen, chr: chr, heroPanel: panel, damageConstants: Constants(),
+            defense: new DefenderPanel { Level = defenderLevel }, monsterLevel: defenderLevel, monsterBoss: boss, skillsFactory: skillsFactory);
         if (job != JobCombatGate.None)
         {
             arena.Session.UseJobProfile(JobCombatProfile.For(job));
