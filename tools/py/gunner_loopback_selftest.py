@@ -1018,19 +1018,25 @@ def _t_cleanup_order(t: _T, m) -> None:
 
 @contextlib.contextmanager
 def _cleanup_rig(m, rows: Sequence = (), *, raises: Optional[BaseException] = None, kill_result: bool = True,
-                 with_tmp: bool = True, with_children: bool = True):
+                 with_tmp: bool = True, with_children: bool = True, popen_factory: Callable = _FakePopen,
+                 on_call: Optional[Callable[[str], None]] = None):
     """Session.cleanup 的替身级装置(不起真进程、不发真信号):模块级 kill_group 换成固定返回 kill_result 的替身,Session 的 snapshot_fn
     换成返回合成进程表 rows(或抛 raises)的替身。两个替身把调用依次记进同一份事件日志 events("kill:<标签>:<组号>" 与 "look"),
-    所以既能数次数、也能看先后。先 make_tmp,再 track 假服与播放器(合成 pid,不对应任何真实进程)。
+    所以既能数次数、也能看先后。先 make_tmp,再 track 假服与播放器(合成 pid,不对应任何真实进程;popen 替身由 popen_factory(pid) 造)。
+    on_call(tag) 在每次 kill_group 替身("kill")与进程表替身("look")被调用的那一刻回调,测试用它记下当时的现场(例如信号处理器)。
     退出时保险再清理一次(进程表换成空表,只为收拾临时目录),替身一定还原。yield (session, events)。"""
     events: List[str] = []
 
     def stub(child, snapshot_fn=None, grace=None, **kw):
         events.append("kill:%s:%d" % (child.label, child.pgid))
+        if on_call is not None:
+            on_call("kill")
         return kill_result
 
     def table() -> List:
         events.append("look")
+        if on_call is not None:
+            on_call("look")
         if raises is not None:
             raise raises
         return list(rows)
@@ -1041,8 +1047,8 @@ def _cleanup_rig(m, rows: Sequence = (), *, raises: Optional[BaseException] = No
             if with_tmp:
                 session.make_tmp()
             if with_children:
-                session.track(m.Child("假服", _FakePopen(_FAKE_SERVER_PID)), m.GRACE_SERVER_SECONDS)  # 先起的假服
-                session.track(m.Child("播放器", _FakePopen(_FAKE_PLAYER_PID)), m.GRACE_PLAYER_SECONDS)  # 后起的播放器
+                session.track(m.Child("假服", popen_factory(_FAKE_SERVER_PID)), m.GRACE_SERVER_SECONDS)  # 先起的假服
+                session.track(m.Child("播放器", popen_factory(_FAKE_PLAYER_PID)), m.GRACE_PLAYER_SECONDS)  # 后起的播放器
             yield session, events
         finally:
             session.snapshot_fn = lambda: []
@@ -1055,6 +1061,21 @@ def _kills(events: Sequence[str]) -> List[str]:
 
 def _labels(children: Sequence) -> List[str]:
     return [c.label for c in children]  # 失败明细里只写标签,不打印对象的内存地址
+
+
+class _WaitRecorder(_FakePopen):
+    """收尸用的 popen 替身:记下每次 wait 带的 timeout;fail 不为空时 wait 抛它(cleanup 要兜住,不能让它从里面漏出去)。"""
+
+    def __init__(self, pid: int, fail: Optional[BaseException] = None) -> None:
+        super().__init__(pid)
+        self.waits: List[object] = []
+        self.fail = fail
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if self.fail is not None:
+            raise self.fail
+        return self.returncode
 
 
 def _t_cleanup_twice(t: _T, m) -> None:
@@ -1175,6 +1196,68 @@ def _t_cleanup_review(t: _T, m) -> None:
     r = one((), kill_result=False)
     t.check("kill_group 一律说没清干净、进程表又是空的:各报一条'没有清干净'(带各自的组号),没有'还有成员'",
             sorted(r.problems) == sorted(["播放器进程组 %d 没有清干净" % P, "假服进程组 %d 没有清干净" % S]), str(r.problems))
+    t.check("替身已还原:m.kill_group 又是原来的函数", m.kill_group is real_kill_group)
+
+
+def _t_cleanup_guards(t: _T, m) -> None:
+    """Session.cleanup 里两处"清理不能被带停"的防御(以前没有测试钉住):
+    (1) 清理期间忽略 SIGINT / SIGTERM / SIGHUP——第二次 Ctrl+C 不能把清理打断,否则进程组会漏杀;
+    (2) 每个组杀完之后 popen.wait 带超时地收一次尸,等不到(超时、OSError ……)也只是继续,不能让异常从 cleanup 里漏出去、把后面的组与临时目录扔着不管。
+    替身级:不起真进程、不发真信号(信号这边只读处理器的状态)。"""
+    real_kill_group = m.kill_group
+
+    # (1) 信号。三个信号写死在这里(不读被测类自己的清单,清单被改短了也要被发现)。先把它们设成一个"不是忽略"的替身处理器,
+    # "清理期间是忽略"的结论才不会因为自测恰好跑在忽略 SIGINT 的环境(后台作业)里而空转;结束时无论如何都还原。
+    sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+    def handlers() -> Tuple[object, ...]:
+        return tuple(signal.getsignal(s) for s in sigs)
+
+    def sentinel(signum, frame) -> None:
+        return None
+
+    seen: List[Tuple[str, Tuple[object, ...]]] = []
+    saved = [(s, signal.getsignal(s)) for s in sigs]
+    try:
+        for s in sigs:
+            signal.signal(s, sentinel)
+        with _cleanup_rig(m, on_call=lambda tag: seen.append((tag, handlers()))) as (session, events):
+            before = handlers()
+            problems = session.cleanup()
+            after = handlers()
+    finally:
+        for s, h in saved:
+            if h is not None:
+                signal.signal(s, h)
+    shown = ["%s:%s" % (tag, "".join("i" if h == signal.SIG_IGN else "-" for h in hs)) for tag, hs in seen]  # i = 被忽略
+    t.check("信号:清理之前三个信号的处理器是一个不被忽略的替身(下面'忽略'的结论才不会空转)", before == (sentinel,) * 3)
+    t.check("信号:每次 kill_group、以及末尾复核看进程表的那一刻,SIGINT / SIGTERM / SIGHUP 都是被忽略的",
+            [tag for tag, _ in seen] == ["kill", "kill", "look"] and all(hs == (signal.SIG_IGN,) * 3 for _, hs in seen), str(shown))
+    t.check("信号:清理之后三个信号的处理器恢复成清理之前的样子(清理本身没有问题)", after == before and problems == [], "%s %s" % (shown, problems))
+
+    # (2) 收尸:popen.wait 抛什么都兜住,而且每个组都等一次、带有限的超时
+    S, P = _FAKE_SERVER_PID, _FAKE_PLAYER_PID
+    for fail in (None, subprocess.TimeoutExpired("player", 15), OSError("SYNTHETIC-DETAIL"), ValueError("SYNTHETIC-DETAIL")):
+        tag = "wait 正常" if fail is None else "wait 抛 %s" % type(fail).__name__
+        with _cleanup_rig(m, popen_factory=lambda pid, f=fail: _WaitRecorder(pid, f)) as (session, events):
+            tmp = session.tmp
+            popens = [c.popen for c in session.children]
+            leaked: Optional[BaseException] = None
+            problems = []
+            try:
+                problems = session.cleanup()
+            except Exception as exc:  # cleanup 不该把收尸时的异常往外抛;抛了就记下来,让失败落在检查上
+                leaked = exc
+            for p in popens:
+                p.fail = None  # 之后保险清理那一遍不再抛
+            waits = [list(p.waits) for p in popens]
+            t.check("[%s]收尸:cleanup 没有往外抛、报告里没有问题(等不到只是继续)" % tag, leaked is None and problems == [],
+                    "%s %s" % (type(leaked).__name__ if leaked is not None else None, problems))
+            t.check("[%s]收尸:每个组杀完之后各等一次、都带有限的超时" % tag,
+                    len(waits) == 2 and all(len(w) == 1 and isinstance(w[0], (int, float)) and 0 < w[0] <= 60 for w in waits), str(waits))
+            t.check("[%s]收尸等不到也照常做完:先播放器后假服各一次、children 清空、临时目录删了" % tag,
+                    _kills(events) == ["kill:播放器:%d" % P, "kill:假服:%d" % S] and session.children == [] and tmp is not None and not os.path.exists(tmp),
+                    str(events))
     t.check("替身已还原:m.kill_group 又是原来的函数", m.kill_group is real_kill_group)
 
 
@@ -1781,6 +1864,7 @@ def run_selftest(m) -> int:
         ("清理顺序与容错(替身)", _t_cleanup_order),
         ("清理的幂等(替身)", _t_cleanup_twice),
         ("清理末尾的复核与报告(替身)", _t_cleanup_review),
+        ("清理里的两处防御:忽略信号、收尸不被带停(替身)", _t_cleanup_guards),
         ("监督与看门狗(假时钟)", _t_supervise),
         ("run() 的编排(替身协作者)", _t_run),
         ("干跑与产物保存", _t_dry_run),
