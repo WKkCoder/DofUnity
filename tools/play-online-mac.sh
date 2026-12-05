@@ -15,7 +15,7 @@
 #   tools/play-online-mac.sh --shots-every N 在 --shots-auto 之外,每隔 N 秒(1..3600)再定时截一张:阶段截图拍在新阶段出现约 0.5 秒后,常常还停在加载界面,定时的用来拍加载完之后的城镇与副本画面
 #   tools/play-online-mac.sh --no-serverui   选服务器与选频道改用占位自动通过
 #   tools/play-online-mac.sh --hud           打开游戏内左上角的调试文字(主角坐标、战斗与音频计数、键位提示;联网下默认关闭,窗口里按 F1 随时开关)
-#   tools/play-online-mac.sh --no-jobcombat  关掉『联网神枪手/女枪手进副本按自己的职业档案打近战普攻』(默认开,给播放器传 -dnfjobcombat;其它职业不受影响;没有射击,手感是占位;关掉就回到按鬼剑士打)
+#   tools/play-online-mac.sh --no-jobcombat  关掉『联网神枪手/女枪手进副本按自己的职业档案战斗』(默认开,给播放器传 -dnfjobcombat;其它职业不受影响;战斗按原版规则开枪,没穿枪或子弹配方读不出时回到近战占位;关掉就回到按鬼剑士打)
 #   tools/play-online-mac.sh --frame-log     打开逐帧诊断日志(给播放器传 -dnfframelog,默认关):日志里多出 DNF_FRAME 行,每个收发的帧一行,只含方向、类号、包号、整帧长度、信封结果、毫秒数,没有载荷内容(每个会话最多 20000 行,超出只留一条 summary 行);--follow 不滚动它们,事后看日志文件
 #   tools/play-online-mac.sh --app <路径>    用另一份 .app(例如拷出来的快照,重新构建时不会覆盖它)
 #   tools/play-online-mac.sh --log <文件>    日志文件(默认 out/playtest/ 下按时间命名)
