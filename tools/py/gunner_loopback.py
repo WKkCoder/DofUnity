@@ -898,20 +898,48 @@ _RESULT_RE = re.compile(r"DNF_ONLINE result=([A-Za-z0-9_]+) stage=([A-Za-z0-9_]+
 _BOUND_RE = re.compile(r"DNF_ONLINE_AUTO bound=([A-Za-z0-9_.-]+)")
 _PROFILE_RE = re.compile(r"event=jobcombat job=([0-9]+) profile=(on|off)(?: reason=([A-Za-z0-9_.-]+))?")
 _SHOT_RE = re.compile(r"event=gunshot job=[0-9]+ gun=[0-9]+ hit=([01]) air=([01])")
-_KILLS_RE = re.compile(r"\bkills=([0-9]+)")
 _EXC_TYPE_RE = re.compile(r"\b([A-Za-z0-9_.]+Exception)\b")
+# 击杀数的真实来源(V1-b:前任曾去找日志里不存在的 kills= 行,摘要里恒为 0)。联网房间里一局的击杀是这几行:
+#   DNF_NET stage=combat begin monsters=<怪数>                                              一局战斗开始
+#   DNF_NET stage=combat event=KillSent|KillConfirmed local=<本地编号> sent=<n> confirmed=<n> total=<怪数>
+#   DNF_NET stage=combat done outcome=<词> phase=<词> monsters=<怪数> sent=<n> confirmed=<n> ...   一局战斗收尾
+#   DNF_ONLINE stage=dungeon event=leave reason=<词> reported=<n> dropped=<n> ...          离开副本(结算页的"击杀 N (未计 M)"就是它)
+# 注意 local= 是怪的本地编号,不是计数;DNF_HUD 行里的 skills=3 里含有 kills= 这四个字母,不能拿它当击杀数。
+_COMBAT_BEGIN_RE = re.compile(r"DNF_NET stage=combat begin monsters=([0-9]+)")
+_KILL_RE = re.compile(r"DNF_NET stage=combat event=Kill(?:Sent|Confirmed) local=[0-9]+ sent=([0-9]+) confirmed=([0-9]+) total=([0-9]+)")
+_COMBAT_DONE_RE = re.compile(
+    r"DNF_NET stage=combat done outcome=([A-Za-z0-9_.-]+) phase=[A-Za-z0-9_.-]+ monsters=([0-9]+) sent=([0-9]+) confirmed=([0-9]+)")
+_LEAVE_RE = re.compile(r"DNF_ONLINE stage=dungeon event=leave reason=([A-Za-z0-9_.-]+) reported=([0-9]+) dropped=([0-9]+)")
+
+
+def _new_run() -> Dict[str, object]:
+    """一局副本的击杀记录。reported / dropped / reason 要等到"离开副本"那一行才有(None = 还没走到离开)。"""
+    return {"monsters": 0, "sent": 0, "confirmed": 0, "reported": None, "dropped": 0, "reason": None, "outcome": None,
+            "closed": False}
+
+
+def _current_run(runs: List[Dict[str, object]]) -> Dict[str, object]:
+    """正在记的那一局;没有、或上一局已经走到"离开副本"了,就新开一局(日志从中间开始、或缺 combat begin 行时也不丢数)。"""
+    if not runs or runs[-1]["closed"]:
+        runs.append(_new_run())
+    return runs[-1]
+
+
+def run_kills(run: Dict[str, object]) -> int:
+    """一局的击杀数:走到"离开副本"的取 reported(= 结算页的"击杀 N");没走到的取已上报的 sent。"""
+    return int(run["reported"]) if run["reported"] is not None else int(run["sent"])
 
 
 def summarize_log(text: str) -> Dict[str, object]:
-    """从播放器日志里数:阶段先后、结局词、profile on/off 与原因词、枪弹条数(命中/地面连段/跳射)、击杀数最大值、
-    降级异常行数、结束原因词。只产出个数与枚举词。"""
+    """从播放器日志里数:阶段先后、结局词、profile on/off 与原因词、枪弹条数(命中/地面连段/跳射)、逐局击杀(上报数、
+    服务端确认数、怪数、未计数、离开原因词)、降级异常行数、结束原因词。只产出个数与枚举词。"""
     stages: List[str] = []
     result = None
     bound = None
     profile_on = profile_off = 0
     reasons: Dict[str, int] = {}
     shots = hits = ground = air = 0
-    kills = 0
+    runs: List[Dict[str, object]] = []
     exceptions = 0
     for line in text.splitlines():
         if _EXC_RE.search(line):
@@ -941,9 +969,34 @@ def summarize_log(text: str) -> Dict[str, object]:
                 air += 1
             else:
                 ground += 1
-        if line.startswith("DNF_") or " DNF_" in line:
-            for k in _KILLS_RE.findall(line):
-                kills = max(kills, int(k))
+        m = _COMBAT_BEGIN_RE.search(line)
+        if m:
+            run = _new_run()
+            run["monsters"] = int(m.group(1))
+            runs.append(run)
+            continue
+        m = _KILL_RE.search(line)
+        if m:
+            run = _current_run(runs)
+            run["sent"] = max(int(run["sent"]), int(m.group(1)))
+            run["confirmed"] = max(int(run["confirmed"]), int(m.group(2)))
+            run["monsters"] = int(m.group(3))
+            continue
+        m = _COMBAT_DONE_RE.search(line)
+        if m:
+            run = _current_run(runs)
+            run["outcome"] = m.group(1)
+            run["monsters"] = int(m.group(2))
+            run["sent"] = max(int(run["sent"]), int(m.group(3)))
+            run["confirmed"] = max(int(run["confirmed"]), int(m.group(4)))
+            continue
+        m = _LEAVE_RE.search(line)
+        if m:
+            run = _current_run(runs)
+            run["reason"] = m.group(1)
+            run["reported"] = int(m.group(2))
+            run["dropped"] = int(m.group(3))
+            run["closed"] = True
     return {
         "stages": stages,
         "result": result,
@@ -955,7 +1008,8 @@ def summarize_log(text: str) -> Dict[str, object]:
         "gunshot_hits": hits,
         "gunshot_ground": ground,
         "gunshot_air": air,
-        "kills_max": kills,
+        "runs": runs,
+        "kills_total": sum(run_kills(r) for r in runs),
         "exceptions": exceptions,
     }
 
@@ -967,6 +1021,26 @@ def count_exceptions(text: str) -> int:
 def exception_types(text: str, limit: int = 5) -> List[str]:
     """日志里出现的异常类型名(只取类型名,不回显消息:消息里可能带夹具参数)。"""
     return sorted(set(_EXC_TYPE_RE.findall(text)))[:limit]
+
+
+def format_kill_lines(info: Dict[str, object]) -> List[str]:
+    """逐局的击杀行。数取"上报给服务端的只数"(与结算页的『击杀 N』同源),括号里是怪数、服务端确认数、未计数与离开原因词;
+    没走到"离开副本"的局(被总时限截断)取已上报数并标出来。"""
+    runs = info.get("runs") or []
+    if not runs:
+        return ["  击杀: 日志里没有战斗行(没进副本,或日志不全)"]
+    parts: List[str] = []
+    for i, r in enumerate(runs, 1):
+        detail = "怪 %d、确认 %d" % (r["monsters"], r["confirmed"])
+        if r["reported"] is None:
+            detail += ";没走到离开副本,取已上报数"
+        else:
+            if r["dropped"]:
+                detail += "、未计 %d" % r["dropped"]
+            if r["reason"]:
+                detail += "、离开原因 %s" % r["reason"]
+        parts.append("第 %d 局 %d(%s)" % (i, run_kills(r), detail))
+    return ["  击杀(上报给服务端的只数,与结算页『击杀』同源;共 %d 局,合计 %d): %s" % (len(runs), info.get("kills_total", 0), ";".join(parts))]
 
 
 def format_summary(
@@ -994,7 +1068,7 @@ def format_summary(
         "  枪弹日志: 共 %d 条(命中 %d、地面连段 %d、跳射 %d)"
         % (info.get("gunshots", 0), info.get("gunshot_hits", 0), info.get("gunshot_ground", 0), info.get("gunshot_air", 0))
     )
-    lines.append("  击杀数(日志里出现的最大值): %d" % info.get("kills_max", 0))
+    lines.extend(format_kill_lines(info))
     lines.append("  降级异常(Exception at): %d 行" % info.get("exceptions", 0))
     if server_exceptions is not None:
         lines.append("  假服日志里的异常关键词: %d 行" % server_exceptions)

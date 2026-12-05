@@ -485,6 +485,7 @@ def _t_fixture_ready(t: _T, m) -> None:
 _LOG_SAMPLE = """\
 DNF_ONLINE stage=login
 DNF_ONLINE stage=town
+DNF_HUD town ready skills=3
 DNF_ONLINE stage=dungeon event=jobcombat job=2 profile=on
 DNF_ONLINE stage=dungeon event=jobcombat job=5 profile=off reason=NoProfile
 DNF_ONLINE stage=dungeon event=gunshot job=2 gun=7 hit=1 air=0
@@ -498,6 +499,34 @@ DNF_ONLINE result=ok stage=settle elapsedMs=1234
 DNF_ONLINE_AUTO bound=killlimit
 """
 
+# 联网房间击杀行的真实形状(逐字照真实日志的行格式,数字是虚构的):三局——第一局打完走了离开,第二局被总时限截断
+# (有未计数),第三局日志就停在半路(没有离开行)。local= 是怪的本地编号,不是计数。
+_KILL_LOG = """\
+DNF_NET stage=combat begin monsters=3 duplicateNumbers=0
+DNF_NET stage=combat event=KillSent local=2 sent=1 confirmed=0 total=3
+Dnf.Net.Session.OnlineDungeonCombat/<ReportKillAsync>d__147:MoveNext () (at x.cs:908)
+DNF_NET stage=combat event=KillConfirmed local=2 sent=1 confirmed=1 total=3
+DNF_NET stage=combat event=KillSent local=0 sent=2 confirmed=1 total=3
+DNF_NET stage=combat event=KillSent local=1 sent=3 confirmed=1 total=3
+DNF_NET stage=combat event=KillConfirmed local=0 sent=3 confirmed=2 total=3
+DNF_NET stage=combat event=KillConfirmed local=1 sent=3 confirmed=3 total=3
+DNF_NET stage=combat event=MapCleared sent=3 confirmed=3 total=3
+DNF_NET stage=combat done outcome=ReturnReady phase=Settled monsters=3 sent=3 confirmed=3 refused=0 blocked=0 outOfOrder=0 duplicate=0 unknownNumber=0 malformed=0 passthrough=0 heartbeats=0 envelopes=0/0 innerSkipped=0 frames=13 passIds=-
+DNF_ONLINE stage=dungeon event=leave reason=ReturnReady reported=3 dropped=0 rooms=1 result=Succeeded reward=Succeeded
+DNF_NET stage=combat begin monsters=2 duplicateNumbers=0
+DNF_NET stage=combat event=KillSent local=9 sent=1 confirmed=0 total=2
+DNF_NET stage=combat event=KillConfirmed local=9 sent=1 confirmed=1 total=2
+DNF_NET stage=combat done outcome=Timeout phase=Fighting monsters=2 sent=1 confirmed=1 refused=0
+DNF_ONLINE stage=dungeon event=leave reason=RunCap reported=1 dropped=1 rooms=1
+DNF_NET stage=combat begin monsters=4 duplicateNumbers=0
+DNF_NET stage=combat event=KillSent local=3 sent=1 confirmed=0 total=4
+DNF_NET stage=combat event=KillSent local=0 sent=2 confirmed=0 total=4
+"""
+
+
+def _run_tuple(r) -> tuple:
+    return (r["monsters"], r["sent"], r["confirmed"], r["reported"], r["dropped"], r["reason"], r["outcome"])
+
 
 def _t_logs(t: _T, m) -> None:
     info = m.summarize_log(_LOG_SAMPLE)
@@ -505,14 +534,18 @@ def _t_logs(t: _T, m) -> None:
     t.check("结局词与结束原因词", info["result"] == ("ok", "settle") and info["bound"] == "killlimit")
     t.check("profile on/off 与原因词", (info["profile_on"], info["profile_off"], info["profile_off_reasons"]) == (1, 1, {"NoProfile": 1}))
     t.check("枪弹条数", (info["gunshots"], info["gunshot_hits"], info["gunshot_ground"], info["gunshot_air"]) == (2, 1, 1, 1))
-    t.check("击杀数取日志里的最大值(只看 DNF_ 开头的行)", info["kills_max"] == 12)
+    t.check("kills= 字样不再当击杀数(V1-b 之前取它的最大值,真实日志里没有这种行,摘要恒为 0)",
+            info["runs"] == [] and info["kills_total"] == 0)
+    t.check("DNF_HUD 的 skills=3 里含 kills= 四个字母,不会被当成击杀", m.summarize_log("DNF_HUD town ready skills=3\n")["runs"] == [])
     t.check("降级异常只数 Foo.BarException at 这一行", info["exceptions"] == 1)
     empty = m.summarize_log("")
-    t.check("空日志全是零", (empty["stages"], empty["result"], empty["gunshots"], empty["kills_max"], empty["exceptions"]) == ([], None, 0, 0, 0))
+    t.check("空日志全是零", (empty["stages"], empty["result"], empty["gunshots"], empty["runs"], empty["kills_total"], empty["exceptions"])
+            == ([], None, 0, [], 0, 0))
     lines = m.format_summary(info, 47, 0, "播放器自己退出", 0)
     text = "\n".join(lines)
     t.check("摘要内容", "截图: 47 张" in text and "profile=on 1 次,profile=off 1 次(原因词 NoProfile×1)" in text
             and "共 2 条(命中 1、地面连段 1、跳射 1)" in text and "login → town → dungeon" in text and "result=ok stage=settle" in text)
+    t.check("没有战斗行时摘要明说", "击杀: 日志里没有战斗行" in text)
     t.check("摘要里没有路径", "/" not in text.replace("→", ""))
     t.check("异常类型只取类型名、不带消息", m.exception_types("System.InvalidOperationException: bad 12345678\nplain\n") == ["System.InvalidOperationException"])
     t.check("没有异常时是空表", m.exception_types("nothing here") == [])
@@ -533,6 +566,78 @@ def _t_logs(t: _T, m) -> None:
         (base / "d.txt").write_text("x")
         t.check("数截图只数 png", m.count_shots(base) == 3)
         t.check("截图目录不存在得 0", m.count_shots(base / "nope") == 0 and m.count_shots(None) == 0)
+
+
+# --------------------------------------------------------------------------- 击杀数摘要(V1-b:改读真实来源)
+
+
+def _t_kills(t: _T, m) -> None:
+    info = m.summarize_log(_KILL_LOG)
+    runs = info["runs"]
+    t.check("三局都认出来了", len(runs) == 3)
+    if len(runs) == 3:
+        t.check("第一局:打完离开,上报 3、确认 3、怪 3、未计 0、离开原因 ReturnReady",
+                _run_tuple(runs[0]) == (3, 3, 3, 3, 0, "ReturnReady", "ReturnReady"))
+        t.check("第二局:被截断,上报 1、未计 1;local=9 是怪的本地编号,不是计数",
+                _run_tuple(runs[1]) == (2, 1, 1, 1, 1, "RunCap", "Timeout"))
+        t.check("第三局:日志停在半路,没有离开行,reported 为 None、取已上报的 sent=2",
+                _run_tuple(runs[2]) == (4, 2, 0, None, 0, None, None) and m.run_kills(runs[2]) == 2)
+        t.check("合计 = 3 + 1 + 2", info["kills_total"] == 6)
+        t.check("击杀数不取 local= 的值(local=9 的那一局只有 1 个)", m.run_kills(runs[1]) == 1)
+    kill_lines = m.format_kill_lines(info)
+    text = "\n".join(kill_lines)
+    t.check("击杀摘要只有一行", len(kill_lines) == 1)
+    t.check("击杀摘要:共 3 局、合计 6", "共 3 局,合计 6" in text)
+    t.check("击杀摘要:第一局写法", "第 1 局 3(怪 3、确认 3、离开原因 ReturnReady)" in text)
+    t.check("击杀摘要:第二局写出未计数与离开原因", "第 2 局 1(怪 2、确认 1、未计 1、离开原因 RunCap)" in text)
+    t.check("击杀摘要:没走到离开的局明说", "第 3 局 2(怪 4、确认 0;没走到离开副本,取已上报数)" in text)
+    t.check("击杀摘要里没有路径", "/" not in text)
+    full = "\n".join(m.format_summary(info, 5, 0, "播放器自己退出", 0))
+    t.check("完整摘要里带着击杀行、旧的『日志里出现的最大值』写法没了", "击杀(上报给服务端的只数" in full and "最大值" not in full)
+
+    # 缺 combat begin(日志从中间开始):只有击杀行也要新开一局,不丢数
+    only = m.summarize_log("DNF_NET stage=combat event=KillSent local=4 sent=1 confirmed=0 total=10\n"
+                           "DNF_NET stage=combat event=KillConfirmed local=4 sent=1 confirmed=1 total=10\n")
+    t.check("没有 begin 行也记一局", len(only["runs"]) == 1 and _run_tuple(only["runs"][0]) == (10, 1, 1, None, 0, None, None))
+    # 只有离开行(没有任何战斗行):也是一局,数取 reported
+    leave_only = m.summarize_log("DNF_ONLINE stage=dungeon event=leave reason=Quit reported=0 dropped=0 rooms=1\n")
+    t.check("只有离开行也记一局(0 个击杀)", len(leave_only["runs"]) == 1 and m.run_kills(leave_only["runs"][0]) == 0
+            and leave_only["runs"][0]["reason"] == "Quit")
+    # 离开之后的新击杀行属于下一局,不会改写已经离开的那一局
+    after = m.summarize_log("DNF_NET stage=combat begin monsters=2\n"
+                            "DNF_NET stage=combat event=KillSent local=0 sent=2 confirmed=2 total=2\n"
+                            "DNF_ONLINE stage=dungeon event=leave reason=ReturnReady reported=2 dropped=0 rooms=1\n"
+                            "DNF_NET stage=combat event=KillSent local=1 sent=1 confirmed=0 total=2\n")
+    t.check("离开之后的击杀行另起一局", len(after["runs"]) == 2 and m.run_kills(after["runs"][0]) == 2 and m.run_kills(after["runs"][1]) == 1)
+    # 反例:形状不对的行不会被数进去、也不会让解析器出错
+    junk = m.summarize_log("DNF_NET stage=combat event=KillSent local=1 sent=x confirmed=0 total=2\n"
+                           "DNF_NET stage=combat event=KillSent local=1 sent=1 confirmed=0\n"
+                           "stage=combat event=KillSent sent=1 confirmed=0 total=2\n"
+                           "stage=combat event=KillSent local=1 sent=1 confirmed=0 total=2\n"
+                           "DNF_ONLINE stage=dungeon event=leave reason=X reported=-1 dropped=0\n"
+                           "DNF_NET stage=room bot state=stopped reason=x kills=7\n")
+    t.check("形状不对的行不记数", junk["runs"] == [] and junk["kills_total"] == 0)
+    # 一局里 sent / confirmed 只增不减(两条行到达的先后可能交错)
+    inter = m.summarize_log("DNF_NET stage=combat begin monsters=3\n"
+                            "DNF_NET stage=combat event=KillConfirmed local=1 sent=3 confirmed=3 total=3\n"
+                            "DNF_NET stage=combat event=KillSent local=0 sent=2 confirmed=2 total=3\n")
+    t.check("sent / confirmed 取各自的最大值(后到的行数字更小也不回退)", _run_tuple(inter["runs"][0])[:3] == (3, 3, 3))
+    # 走到离开的局取 reported(= 结算页的"击杀 N"),不取最后一条击杀行的 sent:这里 sent=3、reported=2、未计 1
+    pref = m.summarize_log("DNF_NET stage=combat begin monsters=3\n"
+                           "DNF_NET stage=combat event=KillSent local=0 sent=3 confirmed=1 total=3\n"
+                           "DNF_ONLINE stage=dungeon event=leave reason=RunCap reported=2 dropped=1 rooms=1\n")
+    t.check("走到离开的局取 reported,不取 sent", len(pref["runs"]) == 1 and m.run_kills(pref["runs"][0]) == 2 and pref["kills_total"] == 2)
+    # 缺离开行时,新的 begin 照样另起一局(不把两局的击杀混在一起)
+    cut = m.summarize_log("DNF_NET stage=combat begin monsters=3\n"
+                          "DNF_NET stage=combat event=KillSent local=0 sent=1 confirmed=0 total=3\n"
+                          "DNF_NET stage=combat begin monsters=5\n"
+                          "DNF_NET stage=combat event=KillSent local=2 sent=1 confirmed=0 total=5\n")
+    t.check("没有离开行时,新的 begin 也另起一局", [(r["monsters"], r["sent"]) for r in cut["runs"]] == [(3, 1), (5, 1)])
+    # 离开原因词只允许枚举字符(夹具参数之类不会混进摘要)
+    odd = m.summarize_log("DNF_ONLINE stage=dungeon event=leave reason=Re/turn reported=1 dropped=0\n")
+    t.check("离开原因里有斜杠的行不记数(摘要里不会出现路径形状)", odd["runs"] == [])
+    # 摘要写法对"没有战斗"与"有战斗"两侧对称:空表一行明说,有数据时不再出现那句话
+    t.check("没有战斗行的写法", m.format_kill_lines(m.summarize_log("")) == ["  击杀: 日志里没有战斗行(没进副本,或日志不全)"])
 
 
 # --------------------------------------------------------------------------- 读取预检(真实子进程)
@@ -860,6 +965,7 @@ def run_selftest(m) -> int:
         ("进程表与预检", _t_process_table),
         ("夹具参数、就绪文件、回环核对", _t_fixture_ready),
         ("日志摘要", _t_logs),
+        ("击杀数摘要", _t_kills),
         ("读取预检(真实子进程)", _t_probe),
         ("进程组清理(真实子进程)", _t_groups),
         ("干跑与产物保存", _t_dry_run),
