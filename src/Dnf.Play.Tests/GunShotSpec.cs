@@ -9,8 +9,11 @@ internal sealed class GunShotSpec
 {
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
         bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false,
-        bool formulaBullets = false, bool seedSensitive = false)
+        bool formulaBullets = false, bool seedSensitive = false, bool attackSkills = false, int attackRecoveryMs = AttackSkillData.S58RecoveryMs, int attackUnwiredFactor = 1)
     {
+        AttackUnwiredFactor = attackUnwiredFactor;
+        AttackRecoveryMs = attackRecoveryMs;
+        AttackSkills = attackSkills;
         SeedSensitive = seedSensitive;
         FormulaBullets = formulaBullets;
         AimMonsters = aimMonsters;
@@ -169,6 +172,50 @@ internal sealed class GunShotSpec
 
     /// <summary>M4W-F1:伤害对种子敏感(见 <see cref="WithSeedSensitiveDamage"/>)。</summary>
     public bool SeedSensitive { get; }
+
+    /// <summary>
+    /// M5a:地面链的世界(<see cref="WithGroundChain"/>)再加枪手主动技能第一批(定点放对象的 S58、身体命中的 S33)所需的合成数据,让"联网枪手 + 服务端技能树"的真实装配路径放得出这两个技能:
+    /// 战斗用的 PVF 里:角色脚本的 <c>[etc motion]</c> 追加到下标 35(两个技能各一段读得到的动画,其余下标是读不到的占位)、<c>[etc attack info]</c>(S33 用的第 3 项)、
+    /// S58 放的被动对象(攻击框是一块很高的板)、普通怪物基础属性表一行(迷你怪物皮实,打不死);联网主角进度读的内存游戏数据里:角色脚本的 <c>[initial value]</c>(生命与魔法)、
+    /// 两个职业各一份技能列表、两份 .skl(编号取自默认登记表,数值是编的)。别的规格不放这些,夹具的数据与追加之前逐字节相同。
+    /// </summary>
+    public static GunShotSpec WithAttackSkills { get; } = new GunShotSpec(true, groundChain: true, attackSkills: true);
+
+    /// <summary>M5a:同 <see cref="WithAttackSkills"/>,另有角色脚本的 <c>[attack speed]</c> 底数 <paramref name="baseValue"/> 与带 <c>[attack speed]</c> 的快枪(同 <see cref="WithAttackSpeed"/>):验"挥击倍率已含攻速、不乘两遍"。</summary>
+    public static GunShotSpec WithAttackSkillsAndAttackSpeed(int baseValue)
+    {
+        if (baseValue <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(baseValue), baseValue, "底数要是正数(不写这个标签用别的规格)");
+        }
+        return new GunShotSpec(true, attackSpeedBase: baseValue, quickGun: true, groundChain: true, attackSkills: true);
+    }
+
+    /// <summary>
+    /// M5a:同 <see cref="WithAttackSkills"/>,S58 的 <c>[static data]</c> 第 0 项(恢复毫秒)换成 <paramref name="recoveryMs"/>(可以是 0 或负数:验"负数当 0"的边界)。
+    /// </summary>
+    public static GunShotSpec WithAttackSkillsRecovery(int recoveryMs)
+    {
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, attackRecoveryMs: recoveryMs);
+    }
+
+    /// <summary>
+    /// M5a:同 <see cref="WithAttackSkills"/>,但"登记了没有消费者"的数据位(S58 的 [level info] 第 1 列、[static data] 第 1 与第 2 项与第 3 项的次数上限,
+    /// S33 的 [level info] 第 2 到 5 列)全乘以 <paramref name="factor"/>:用来证明这些位只落表、改它们不影响任何行为(0、1、大于 1 各一份世界逐项比对)。
+    /// </summary>
+    public static GunShotSpec WithAttackSkillsUnwired(int factor)
+    {
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, attackUnwiredFactor: factor);
+    }
+
+    /// <summary>M5a:是否放枪手主动技能第一批的合成数据(见 <see cref="WithAttackSkills"/>)。</summary>
+    public bool AttackSkills { get; }
+
+    /// <summary>M5a:未接线数据位的放大倍数,缺省 1(见 <see cref="WithAttackSkillsUnwired"/>)。</summary>
+    public int AttackUnwiredFactor { get; }
+
+    /// <summary>M5a:S58 的 <c>[static data]</c> 第 0 项(恢复毫秒),缺省 <see cref="AttackSkillData.S58RecoveryMs"/>。</summary>
+    public int AttackRecoveryMs { get; }
 
     /// <summary>M3a(B):是否放地面 5 步链的数据(五个 <c>[etc motion]</c> 动作、编的连发长度、上/下射 .ptl、门控缺一条的枪)。</summary>
     public bool GroundChain { get; }
