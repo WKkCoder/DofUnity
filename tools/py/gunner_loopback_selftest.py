@@ -1261,6 +1261,79 @@ def _t_cleanup_guards(t: _T, m) -> None:
     t.check("替身已还原:m.kill_group 又是原来的函数", m.kill_group is real_kill_group)
 
 
+class _RmtreeStub:
+    """shutil.rmtree 的替身:记下每次被调用的路径;exc 不为空就抛它(什么也没删),为空就悄悄返回(也什么都没删)。"""
+
+    def __init__(self, exc: Optional[BaseException] = None) -> None:
+        self.exc = exc
+        self.calls: List[str] = []
+
+    def __call__(self, path, *args, **kwargs) -> None:
+        self.calls.append(str(path))
+        if self.exc is not None:
+            raise self.exc
+
+
+def _t_cleanup_rmtree_failure(t: _T, m) -> None:
+    """Session.cleanup 里"删临时目录"那一步的失败处理(V1 验收的变异 N21 曾经存活:把"删完之后路径仍在就报'临时目录仍然存在'"那个判断改成 if False,
+    自测照样全绿——没有任何一条让 rmtree 失败的测试)。注入:被测模块里的 shutil 这个名字临时换成只有 rmtree 的替身(真正的 shutil 模块不动),
+    替身抛 PermissionError / 另一种 OSError、或悄悄什么也不删;try/finally 还原。要看的:
+    (1) 删不掉(抛异常):第一次 cleanup 的问题清单里恰好有"临时目录没删掉(<异常类型名>)"与"临时目录仍然存在"两条(只带类型名、不带异常消息),
+        目录还在、session.tmp 仍然记着同一个路径(留给下一次重试);还原真的 rmtree 之后第二次 cleanup 返回 [],目录没了、session.tmp 变 None,第三次仍是 []、不再删;
+    (2) 悄悄没删(不抛异常):只有"临时目录仍然存在"一条(各条消息各自单独被钉住),tmp 仍记着,还原之后第二次 cleanup 清干净;
+    (3) 成功的一侧:清单里一条都没有,目录没了、tmp 为 None。替身级:不起真进程、不发真信号。"""
+    gone, kept = "临时目录没删掉", "临时目录仍然存在"
+    real_shutil = m.shutil
+
+    def first_cleanup(stub: _RmtreeStub, rig_kw: Optional[dict] = None):
+        """在注入了 stub 的模块里跑第一次 cleanup,再在还原之后跑第二次与第三次;返回现场记录。"""
+        with _cleanup_rig(m, **(rig_kw or {})) as (session, events):
+            tmp = session.tmp
+            with _patched(m, shutil=SimpleNamespace(rmtree=stub)):
+                first = session.cleanup()
+                after_first = SimpleNamespace(tmp=session.tmp, exists=tmp is not None and os.path.isdir(tmp), calls=len(stub.calls))
+            restored = m.shutil is real_shutil
+            second = session.cleanup()
+            after_second = SimpleNamespace(tmp=session.tmp, exists=tmp is not None and os.path.exists(tmp))
+            third = session.cleanup()
+            return SimpleNamespace(tmp=tmp, first=first, after_first=after_first, second=second, after_second=after_second, third=third,
+                                   restored=restored, calls=list(stub.calls), kills=len(_kills(events)))
+
+    for exc, type_name in ((PermissionError(errno.EACCES, "SYNTHETIC-DETAIL"), "PermissionError"),
+                           (OSError(errno.ENOTEMPTY, "SYNTHETIC-DETAIL"), "OSError")):
+        stub = _RmtreeStub(exc)
+        r = first_cleanup(stub)
+        tag = "rmtree 抛 %s" % type_name
+        t.check("[%s]第一次清理的问题清单里同时有'%s(%s)'与'%s',恰好这两条" % (tag, gone, type_name, kept),
+                sorted(r.first) == sorted(["%s(%s)" % (gone, type_name), kept]), str(r.first))
+        t.check("[%s]……异常消息没有被回显(只带异常类型名)" % tag, not any("SYNTHETIC-DETAIL" in p for p in r.first), str(r.first))
+        t.check("[%s]……rmtree 恰好只被调用一次、对象就是 Session 记下的那个临时目录" % tag, r.tmp is not None and r.calls == [r.tmp] and r.after_first.calls == 1,
+                "%s" % (r.calls,))
+        t.check("[%s]……目录还在、session.tmp 仍然记着同一个路径(留给下一次重试)" % tag, r.after_first.exists and r.after_first.tmp == r.tmp and r.tmp is not None)
+        t.check("[%s]替身已还原:被测模块里的 shutil 又是真的那个模块" % tag, r.restored and m.shutil is real_shutil)
+        t.check("[%s]还原之后第二次清理返回 []、目录删掉了、session.tmp 变 None" % tag,
+                r.second == [] and not r.after_second.exists and r.after_second.tmp is None, "%s %s" % (r.second, r.after_second.tmp))
+        t.check("[%s]第三次清理仍是 []、没有再去删(替身只被调用过那一次)、没有对进程组再发信号(两个组一共只处理过第一次那两个)" % tag,
+                r.third == [] and r.calls == [r.tmp] and r.kills == 2, "%s %d" % (r.third, r.kills))
+
+    # (2) 不抛异常、悄悄什么也没删:只有"仍然存在"一条;没有"没删掉"(那一条只在 rmtree 抛 OSError 时才有)
+    silent = _RmtreeStub()
+    r = first_cleanup(silent)
+    t.check("[rmtree 悄悄没删]第一次清理只有'%s'一条、没有'%s'" % (kept, gone), r.first == [kept], str(r.first))
+    t.check("[rmtree 悄悄没删]……目录还在、session.tmp 仍然记着、rmtree 被调用过一次", r.after_first.exists and r.after_first.tmp == r.tmp and r.calls == [r.tmp])
+    t.check("[rmtree 悄悄没删]还原之后第二次清理返回 []、目录没了、session.tmp 变 None",
+            r.second == [] and not r.after_second.exists and r.after_second.tmp is None and r.third == [], "%s %s" % (r.second, r.third))
+
+    # (3) 成功的一侧:真 rmtree(不注入)——清单里没有这两条消息,目录没了、tmp 为 None
+    with _cleanup_rig(m) as (session, events):
+        tmp = session.tmp
+        existed = tmp is not None and os.path.isdir(tmp)
+        problems = session.cleanup()
+        t.check("[rmtree 成功]清单是空的:既没有'%s'、也没有'%s'" % (gone, kept), existed and problems == [], str(problems))
+        t.check("[rmtree 成功]目录没了、session.tmp 变 None", tmp is not None and not os.path.exists(tmp) and session.tmp is None)
+    t.check("被测模块里的 shutil 没被换掉:仍是真的那个模块", m.shutil is real_shutil)
+
+
 # --------------------------------------------------------------------------- 监督与看门狗(假时钟、假进程表)
 
 
@@ -1865,6 +1938,7 @@ def run_selftest(m) -> int:
         ("清理的幂等(替身)", _t_cleanup_twice),
         ("清理末尾的复核与报告(替身)", _t_cleanup_review),
         ("清理里的两处防御:忽略信号、收尸不被带停(替身)", _t_cleanup_guards),
+        ("清理:临时目录删不掉时的报告与重试(注入 rmtree 失败)", _t_cleanup_rmtree_failure),
         ("监督与看门狗(假时钟)", _t_supervise),
         ("run() 的编排(替身协作者)", _t_run),
         ("干跑与产物保存", _t_dry_run),
