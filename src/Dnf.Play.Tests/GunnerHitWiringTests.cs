@@ -262,6 +262,31 @@ public sealed class GunnerHitWiringTests : IDisposable
         Assert.True(context.TargetTypeMatches);                         // 普通活怪物符合
     }
 
+    public static IEnumerable<object[]> JobsAndWornGuns()
+    {
+        foreach (int job in new[] { MaleJob, FemaleJob })
+        {
+            for (int gun = 0; gun < 5; gun++)
+            {
+                yield return new object[] { job, gun };
+            }
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(JobsAndWornGuns))]
+    public void TheDefaultOriginTakesTheGunKindFromTheRowOfTheWornGunWhileABulletsOwnKindWins(int job, int gun)
+    {
+        // 有枪资料表的世界:缺省出身(近战挥击、被动对象)没给枪种 → 取穿着的枪在表里那一行的 [sub type](第 gun 把标准枪的 [sub type] 就是 gun),
+        // 所以穿左轮时近战挥击也算"手持左轮";子弹自己的出身给了枪种就照子弹的,不看身上穿的枪
+        RoomCombatSession s = _worlds.Session(job, gun, 420);
+        MonsterActor m = s.Monsters[0];
+        int other = (gun + 1) % 5;
+
+        Assert.Equal(gun, s.ShotContextOf(default, m).GunKind);                         // 缺省出身:身上穿的那把枪的种类
+        Assert.Equal(other, s.ShotContextOf(Origin(gun: other), m).GunKind);            // 子弹出身给了种类:照子弹的(与穿的那把不同)
+    }
+
     // ------------------------------------------------------------------ 出身 + 怪物 → 射击上下文:唯一的折法
 
     [Fact]

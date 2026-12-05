@@ -1,4 +1,5 @@
 using Dnf.Game;
+using Dnf.Render;
 using Dnf.Script;
 using static Dnf.Play.Tests.GunnerWireKit;
 
@@ -10,7 +11,8 @@ namespace Dnf.Play.Tests;
 /// (2) 最后一发扣完立刻起淡出倒计时(1200 毫秒),窗口里持有物仍在场但不再扣弹,倒计时走完失效、之后一发也不扣;
 /// (3) 没有持有物、没穿枪、枪读不到配方时一发也不扣;
 /// (4) 子弹的出身(<see cref="HeroShotOrigin"/>)四个字段:跳射与否、枪种(穿的那把枪在资料表里的行的 [sub type])、技能号(普攻放的都是 0)、扣的是哪个持有物(没扣是 null);
-/// (5) 装不装持有物,子弹的位置、角度、散布、枪声、枪口火光与开火后回调一步不差(接线不多抽、不改抽随机数)。
+/// (5) 装不装持有物,子弹的位置、角度、散布、枪声、枪口火光与开火后回调一步不差(接线不多抽、不改抽随机数);
+/// (6) 开火后回调被调用的那一刻,这颗子弹的出身已经写好、这一发弹药已经扣掉(出身与耗弹登记在回调之前)。
 /// 世界是合成的(<see cref="GunShotSpec.WithFormulaBullets"/> 等);期望的步号来自 <see cref="GroundShotSessionTests"/> 手算过的时间线(男性枪 0:第 23、33、43 步放三发普通弹、第 103 步放终结弹)。
 /// </summary>
 public sealed class GunnerReleaseWiringTests : IDisposable
@@ -457,5 +459,88 @@ public sealed class GunnerReleaseWiringTests : IDisposable
             Assert.Equal(4, s.HoldingShotsConsumed);                    // 前提:这个持有物真的被用上了(否则上面的对比是空的)
         }
         return lines;
+    }
+
+    // ------------------------------------------------------------------ (6) 出身与耗弹在"开火后"回调之前就位
+
+    /// <summary>
+    /// 包住会话当前的地面与空中两个换件口:每次"开火后"回调被调用的那一刻,记下这颗子弹带着的出身与会话已经扣掉的弹药总数,再原样转交给被包住的那一个。
+    /// 要在造 <see cref="GunnerAimKit.JumpRig"/> 与 <see cref="GunnerAimKit.GroundRig"/> 之前装上(台子的间谍包的是会话此刻的口)。
+    /// </summary>
+    private sealed class AtFireCallbackProbe : IGroundShotAim, IAirShotAim
+    {
+        private readonly RoomCombatSession _session;
+        private readonly IGroundShotAim _ground;
+        private readonly IAirShotAim _air;
+
+        public AtFireCallbackProbe(RoomCombatSession session)
+        {
+            _session = session;
+            _ground = session.GroundShotAim;
+            _air = session.AirShotAim;
+            session.GroundShotAim = this;
+            session.AirShotAim = this;
+        }
+
+        /// <summary>按先后:回调那一刻子弹带着的出身,与会话已经扣掉的弹药总数。</summary>
+        public List<(HeroShotOrigin Origin, int Consumed)> Seen { get; } = new List<(HeroShotOrigin, int)>();
+
+        public GroundStanceChoice ChooseStance(TownHero hero, int dirX, int dirY, bool finisher)
+        {
+            return _ground.ChooseStance(hero, dirX, dirY, finisher);
+        }
+
+        public void AfterFire(TownHero hero, GroundShotRelease release, HeroProjectile shot)
+        {
+            Seen.Add((shot.Origin, _session.HoldingShotsConsumed));
+            _ground.AfterFire(hero, release, shot);
+        }
+
+        public double PitchCorrectionDegrees(TownHero hero, AirShotRelease release)
+        {
+            return _air.PitchCorrectionDegrees(hero, release);
+        }
+
+        public double YawCorrectionDegrees(TownHero hero, AirShotRelease release)
+        {
+            return _air.YawCorrectionDegrees(hero, release);
+        }
+
+        public void AfterFire(TownHero hero, AirShotRelease release, HeroProjectile shot)
+        {
+            Seen.Add((shot.Origin, _session.HoldingShotsConsumed));
+            _air.AfterFire(hero, release, shot);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(JobsAndChains))]
+    public void TheFiringCallbackSeesEveryBulletWithItsOriginAlreadyWrittenAndItsRoundAlreadyTaken(int job, bool air)
+    {
+        // "开火后"回调是"这一枪放完了"的信号:被调用时,这颗子弹的出身已经写好(持有物、跳射标志、枪种),这一发弹药已经扣掉——第 k 次回调时会话总共扣了 k 发。
+        // 出身与耗弹登记在回调之前:以后谁在回调里读子弹的出身或会话的耗弹数,拿到的是这颗子弹自己的,不是上一颗的、更不是空的
+        RoomCombatSession s = _worlds.Session(job, 0);
+        GunnerHolding holding = Holding(ammo: 50, columnA: 10);
+        s.Buffs.LoadHolding(holding);
+        var probe = new AtFireCallbackProbe(s);
+
+        if (air)
+        {
+            new GunnerAimKit.JumpRig(s).Run(70);                        // 与第 (1) 节同一套:第 0 步起跳,70 步之内空中序列放完、主角还没落地
+        }
+        else
+        {
+            new GunnerAimKit.GroundRig(s).Run(250);                     // 站着按住攻击键 2.5 秒:至少放完第一轮连发
+        }
+
+        Assert.True(probe.Seen.Count >= 3, "前提:回调至少来了三次");
+        for (int k = 0; k < probe.Seen.Count; k++)
+        {
+            (HeroShotOrigin origin, int consumed) = probe.Seen[k];
+            Assert.Same(holding, origin.Holding);                       // 出身里已经记着持有物(回调之前就写好了)
+            Assert.Equal(air, origin.IsJumpShot);                       // 跳射标志:空中序列真、地面链假
+            Assert.Equal(0, origin.GunKind);                            // 枪种:这个世界穿的是第 0 把标准枪,它的 [sub type] 就是 0
+            Assert.Equal(k + 1, consumed);                              // 第 k + 1 次回调时已经扣了 k + 1 发:这一颗的那一发在回调之前就扣了
+        }
     }
 }
