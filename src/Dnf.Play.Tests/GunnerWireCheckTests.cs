@@ -343,6 +343,181 @@ public sealed class GunnerWireCheckTests : IDisposable
         AssertFails(Consumption(With(trace, removed, S(trace[removed].Fired, Ammo - 1, false, 0, true))), "耗弹数又变了");
     }
 
+    // ---- M4W-F1(补修一):判据的两侧都要有会变红的样例(较多 / 较少、早 / 晚、边界内 / 边界外)。
+    //      下面每一条对应"只拦一侧"的变异体(比较符改成只认一侧、边界下标挪一格、整个子条件换成恒真 / 恒假):它们必须变红。
+
+    private static void AssertFailureSays(IEnumerable<(bool Ok, string What)> checks, string fragment)
+    {
+        Assert.Contains(Failed(checks), f => f.Contains(fragment, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ARemainingAmmoBelowStartMinusConsumedIsCaughtJustLikeOneAboveIt()
+    {
+        // 弹药数对账两侧都拦:比账上"该剩的"多(扣了账、弹药没少,上面已有用例)与比它少(弹药多扣了、账没记)
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace();
+        int i = FirstIndex(trace, t => t.Fired == 1);                                  // 第一枪那一步:账上扣 1 发,该剩 Ammo - 1
+        AssertFailsOnly(Consumption(With(trace, i, S(1, 1, true, Ammo - 2, false))), "剩余弹药不等于");        // 少 1 发
+        AssertFailsOnly(Consumption(With(trace, i, S(1, 1, true, -5, false))), "剩余弹药不等于");              // 少得多(负数)
+        // 打光那一步该剩 0:少 1 发(-1)与多 1 发(1)都红
+        int depleted = FirstIndex(trace, t => t.Consumed == Ammo);
+        AssertFailsOnly(Consumption(With(trace, depleted, S(trace[depleted].Fired, Ammo, true, -1, true))), "剩余弹药不等于");
+        AssertFailsOnly(Consumption(With(trace, depleted, S(trace[depleted].Fired, Ammo, true, 1, true))), "剩余弹药不等于");
+        // 淡出窗口里(持有物仍在场):同样两侧
+        int fading = FirstIndex(trace, t => t.Fading && t.Present && t.Fired > trace[depleted].Fired);
+        AssertFailsOnly(Consumption(With(trace, fading, S(trace[fading].Fired, Ammo, true, -2, true))), "剩余弹药不等于");
+        AssertFailsOnly(Consumption(With(trace, fading, S(trace[fading].Fired, Ammo, true, 2, true))), "剩余弹药不等于");
+    }
+
+    [Fact]
+    public void AOneSampleTraceIsEnoughAndAShotInTheLastSampleCountsAsFired()
+    {
+        // 轨迹只有一个采样点、且这一步开了第一枪(开枪数恰好是 1):不要求打光时可以全过("有没有轨迹""开过枪没有"的边界)
+        AssertAllPass(Consumption(new List<GunnerWireCheck.AmmoSample> { S(1, 1, true, 9, false) }, requireDepletion: false, startAmmo: 10));
+        // 第一枪出现在最后一个采样点(前面全是空闲步):照样算开过枪("开过枪没有"看的是最后一个采样点)
+        AssertAllPass(Consumption(new List<GunnerWireCheck.AmmoSample> { S(0, 0, true, 10, false), S(1, 1, true, 9, false) }, requireDepletion: false, startAmmo: 10));
+        // 开枪数不是正数(含不可能的负数)一律是"一枪也没开出来"
+        AssertFails(Consumption(new List<GunnerWireCheck.AmmoSample> { S(-1, 0, true, 10, false) }, requireDepletion: false, startAmmo: 10), "一枪也没开出来");
+    }
+
+    [Fact]
+    public void EitherCounterGoingBackwardsIsCaughtEvenBetweenTheFirstTwoSamples()
+    {
+        // 倒退核对从第 1 个采样点起(与第 0 个比):开枪数单独回退(耗弹数不变)、耗弹数单独回退(开枪数不变),各自都红
+        var firedBack = new List<GunnerWireCheck.AmmoSample> { S(2, 2, true, 8, false), S(1, 2, true, 8, false) };
+        AssertFailureSays(Consumption(firedBack, requireDepletion: false, startAmmo: 10), "中途倒退了 1 次");
+        var consumedBack = new List<GunnerWireCheck.AmmoSample> { S(2, 2, true, 8, false), S(2, 1, true, 9, false) };
+        AssertFailureSays(Consumption(consumedBack, requireDepletion: false, startAmmo: 10), "中途倒退了 1 次");
+        // 对照:同样两步、没有倒退的不红
+        AssertAllPass(Consumption(new List<GunnerWireCheck.AmmoSample> { S(2, 2, true, 8, false), S(3, 3, true, 7, false) }, requireDepletion: false, startAmmo: 10));
+    }
+
+    [Fact]
+    public void EachFailureMessageCountsTheOffendingStepsExactlyOneAndTwo()
+    {
+        // 失败信息里的步数 / 次数就是出错的步数(1 步与 2 步各验一遍):计数多记或少记都看得出来
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace();
+        // 耗弹数不等于 min(开枪数, 初始弹药):第 1 步(只这一步)、第 0 与第 1 步
+        AssertFailureSays(Consumption(With(trace, 1, S(1, 0, true, Ammo, false))), "有 1 步的耗弹数不等于");
+        AssertFailureSays(Consumption(With(With(trace, 1, S(1, 0, true, Ammo, false)), 0, S(1, 0, true, Ammo, false))), "有 2 步的耗弹数不等于");
+        // 剩余弹药不等于 初始弹药 − 耗弹数
+        AssertFailureSays(Consumption(With(trace, 1, S(1, 1, true, Ammo, false))), "有 1 步的剩余弹药不等于");
+        AssertFailureSays(Consumption(With(With(trace, 1, S(1, 1, true, Ammo, false)), 0, S(1, 1, true, Ammo, false))), "有 2 步的剩余弹药不等于");
+        // 耗弹数超过开枪数
+        AssertFailureSays(Consumption(With(trace, 1, S(1, 2, true, Ammo - 2, false))), "有 1 步的耗弹数超过了");
+        AssertFailureSays(Consumption(With(With(trace, 1, S(1, 2, true, Ammo - 2, false)), 0, S(1, 2, true, Ammo - 2, false))), "有 2 步的耗弹数超过了");
+        // 倒退:一处回退(第 3 步退回第 1 枪的状态)、两处回退(再加第 5 步)
+        AssertFailureSays(Consumption(With(trace, 3, S(1, 1, true, Ammo - 1, false))), "中途倒退了 1 次");
+        AssertFailureSays(Consumption(With(With(trace, 3, S(1, 1, true, Ammo - 1, false)), 5, S(2, 2, true, Ammo - 2, true))), "中途倒退了 2 次");
+    }
+
+    [Fact]
+    public void WhenTheVeryFirstShotEmptiesTheHoldingTheFadeFlagMustLightOnThatFirstSampleNotOneLater()
+    {
+        // 只有 1 发弹药、第 0 步就打光(打光的下标是 0,不是从下一个采样点起找):淡出标志在第 0 步亮 → 过;晚一步才亮 → 红
+        var onTime = new List<GunnerWireCheck.AmmoSample> { S(1, 1, true, 0, true), S(2, 1, true, 0, false), S(3, 1, true, 0, false) };
+        AssertAllPass(Consumption(onTime, requireDepletion: false, startAmmo: 1));
+        var oneLate = new List<GunnerWireCheck.AmmoSample> { S(1, 1, true, 0, false), S(2, 1, true, 0, true), S(3, 1, true, 0, true) };
+        AssertFailsOnly(Consumption(oneLate, requireDepletion: false, startAmmo: 1), "淡出标志");
+    }
+
+    [Fact]
+    public void ACounterThatJumpsOverTheStartingAmmoIsReportedAsAnOvershootNotAsNeverDepleted()
+    {
+        // 耗弹数从 Ammo - 1 一步跳到 Ammo + 1(中间没有"恰好等于初始弹药"的那一步):报"超出",不再另报"没有打光"(越过去的也算打光了)
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace();
+        int depleted = FirstIndex(trace, t => t.Consumed == Ammo);
+        List<GunnerWireCheck.AmmoSample> jumped = trace.Select((t, k) => k < depleted ? t : S(t.Fired, Ammo + 1, t.Present, t.Ammo, t.Fading)).ToList();
+        Assert.DoesNotContain(jumped, t => t.Consumed == Ammo);                         // 前提:耗弹数从没等于过初始弹药
+        string[] failed = Failed(Consumption(jumped));
+        Assert.Contains(failed, f => f.Contains("超过了开枪数或初始弹药", StringComparison.Ordinal));
+        Assert.DoesNotContain(failed, f => f.Contains("没有打光", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WithoutAnyFadeFlagOnlyTheFlagIsReportedBecauseTheWindowHasNoStart()
+    {
+        // 淡出标志一直没亮:窗口没有起点,不再去量窗口长度、也不再核对"摘掉之后"(再开枪、冻结),只报标志这一项
+        List<GunnerWireCheck.AmmoSample> never = IdealTrace().Select(t => S(t.Fired, t.Consumed, t.Present, t.Ammo, false)).ToList();
+        Assert.Contains(never, t => !t.Present);                                        // 前提:持有物确实被摘掉了
+        AssertFailsOnly(Consumption(never), "淡出标志");
+    }
+
+    [Fact]
+    public void ASingleShotAfterTheRemovalIsEnoughAndAFiringCounterThatFallsAfterItIsNotFiringEither()
+    {
+        // 摘掉之后只开了一枪、而且就在最后一个采样点:够了("摘掉之后再开了枪"看的是最后一个采样点)
+        AssertAllPass(Consumption(IdealTrace(tail: 1)));
+        // 摘掉之后开枪数反而回退:既是倒退,也谈不上"摘掉之后又开了枪"
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace();
+        int removed = FirstIndex(trace, t => !t.Present);
+        List<GunnerWireCheck.AmmoSample> fell = With(trace, trace.Count - 1, S(trace[removed].Fired - 1, Ammo, false, 0, true));
+        AssertFailureSays(Consumption(fell), "中途倒退");
+        AssertFailureSays(Consumption(fell), "没有再开枪");
+    }
+
+    [Fact]
+    public void AConsumptionCountThatChangesAfterTheRemovalIsCaughtWhetherItFallsOrRises()
+    {
+        // 摘掉那一步与最后一步:耗弹数比初始弹药少 1(上面已有)与多 1(新增)都算"又变了"
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace();
+        int removed = FirstIndex(trace, t => !t.Present);
+        AssertFailureSays(Consumption(With(trace, trace.Count - 1, S(trace[^1].Fired, Ammo + 1, false, 0, true))), "耗弹数又变了");
+        AssertFailureSays(Consumption(With(trace, removed, S(trace[removed].Fired, Ammo + 1, false, 0, true))), "耗弹数又变了");
+    }
+
+    [Fact]
+    public void ARemovedHoldingWithNoShotAfterItIsFineWhenDepletionIsNotRequired()
+    {
+        // "摘掉之后再开了枪"只在要求打光(地面链)时才是要求:不要求打光(空中)时,一次腾空的发数正好打光、淡出走完摘掉、轨迹就在摘掉那一步结束,照样全过;
+        // 要求打光时同一条轨迹只红在"没有再开枪"上
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace(tail: 0);
+        Assert.False(trace[^1].Present);                                                // 前提:轨迹结束在摘掉那一步(摘掉之后一枪也没再开)
+        AssertAllPass(Consumption(trace, requireDepletion: false));
+        AssertFailsOnly(Consumption(trace, requireDepletion: true), "没有再开枪");
+    }
+
+    [Fact]
+    public void FiringIsJudgedByTheFiredCounterAndDepletionByTheConsumedCounter()
+    {
+        // "一枪也没开出来"看开枪数:最后一个采样点开枪数是正数、耗弹数是 0(开了枪没扣弹)时不该报它,只红在账上
+        string[] firedNothingConsumed = Failed(Consumption(new List<GunnerWireCheck.AmmoSample> { S(1, 0, true, 10, false) }, requireDepletion: false, startAmmo: 10));
+        Assert.Contains(firedNothingConsumed, f => f.Contains("耗弹数不等于", StringComparison.Ordinal));
+        Assert.DoesNotContain(firedNothingConsumed, f => f.Contains("一枪也没开出来", StringComparison.Ordinal));
+        // 反过来:开枪数是 0、耗弹数是正数(没开枪却扣了弹)时照样报"一枪也没开出来"
+        AssertFailureSays(Consumption(new List<GunnerWireCheck.AmmoSample> { S(0, 1, true, 9, false) }, requireDepletion: false, startAmmo: 10), "一枪也没开出来");
+        // "打光"看耗弹数:开枪数到了初始弹药、耗弹数没到(账上还有弹药),不能当成打光
+        var firedAllButConsumedLess = new List<GunnerWireCheck.AmmoSample> { S(1, 1, true, 2, false), S(2, 1, true, 2, false), S(3, 2, true, 1, false) };
+        AssertFailureSays(Consumption(firedAllButConsumedLess), "没有打光");
+        // 反过来:耗弹数到了初始弹药、开枪数没到(不可能的账),耗弹数越过了就是打光了,不再另报"没有打光"
+        var consumedAllButFiredLess = new List<GunnerWireCheck.AmmoSample> { S(1, 1, true, 2, false), S(1, 2, true, 1, false), S(1, 3, true, 0, true) };
+        Assert.DoesNotContain(Failed(Consumption(consumedAllButFiredLess)), f => f.Contains("没有打光", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheWindowLengthIsMeasuredFromTheStepTheFlagActuallyLitNotFromTheDepletionStep()
+    {
+        // 淡出标志晚了 3 步才亮,摘掉恰好在亮灯后 Fade 步:标志那一项红(晚了),窗口长度那一项不红(从亮灯那一步量起;从打光那一步量就成了 Fade + 3 步,超出容差)
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace(fadeSteps: Fade + 3);
+        int depleted = FirstIndex(trace, t => t.Consumed == Ammo);
+        List<GunnerWireCheck.AmmoSample> lateFlag = trace.Select((t, k) => k < depleted + 3 ? S(t.Fired, t.Consumed, t.Present, t.Ammo, false) : t).ToList();
+        AssertFailsOnly(Consumption(lateFlag), "淡出标志");
+    }
+
+    [Fact]
+    public void SamplesBeforeTheDepletionStepTakeNoPartInTheFadeAndRemovalJudgement()
+    {
+        // 淡出窗口与摘掉都从打光那一步起往后找:打光之前提前一步亮灯(灯一直亮到摘掉),标志与窗口长度照样过(窗口从打光那一步量起)
+        List<GunnerWireCheck.AmmoSample> trace = IdealTrace();
+        int depleted = FirstIndex(trace, t => t.Consumed == Ammo);
+        GunnerWireCheck.AmmoSample before = trace[depleted - 1];
+        AssertAllPass(Consumption(With(trace, depleted - 1, S(before.Fired, before.Consumed, true, before.Ammo, true))));
+        // 打光之前的一个空闲采样点里持有物"不在场"(装载之前)不算摘掉:窗口长度、摘掉之后的核对都照常
+        List<GunnerWireCheck.AmmoSample> withLeadingGap = IdealTrace();
+        withLeadingGap.Insert(0, S(0, 0, false, 0, false));
+        AssertAllPass(Consumption(withLeadingGap));
+    }
+
     // ------------------------------------------------------------------ 子弹出身
 
     private static List<GunnerWireCheck.ShotOrigin> GoodShots(int count, int startAmmo, bool jump, int gun)
@@ -405,6 +580,40 @@ public sealed class GunnerWireCheckTests : IDisposable
         // "带着持有物"与"带的是装载时那个"是两个独立的条件:只有后者为真(前者假)也不算带着
         List<GunnerWireCheck.ShotOrigin> good = GoodShots(5, Ammo, false, GunKinds.Revolver);
         AssertFailsOnly(Origins(WithShot(good, 1, new GunnerWireCheck.ShotOrigin(false, GunKinds.Revolver, 0, false, true))), "没有带装载时的持有物");
+    }
+
+    [Fact]
+    public void OneBulletIsEnoughToJudgeTheOriginAndTheMessagesCountTheOffendingBulletsExactly()
+    {
+        // 只有 1 颗子弹:照样核对,全对就全过
+        AssertAllPass(Origins(GoodShots(1, Ammo, false, GunKinds.Revolver)));
+        // 失败信息里的颗数就是出错的子弹数(1 颗与 2 颗各验一遍):下标 0 到 2 是弹药还没打光时放的(带持有物),3 起是打光之后放的
+        List<GunnerWireCheck.ShotOrigin> good = GoodShots(6, Ammo, false, GunKinds.Revolver);
+        GunnerWireCheck.ShotOrigin wrongJump = new(true, GunKinds.Revolver, 0, true, true);
+        AssertFailureSays(Origins(WithShot(good, 1, wrongJump)), "有 1 颗子弹的跳射标志");
+        AssertFailureSays(Origins(WithShot(WithShot(good, 1, wrongJump), 2, wrongJump)), "有 2 颗子弹的跳射标志");
+        GunnerWireCheck.ShotOrigin wrongGun = new(false, GunKinds.Auto, 0, true, true);
+        AssertFailureSays(Origins(WithShot(good, 1, wrongGun)), "有 1 颗子弹的枪种");
+        AssertFailureSays(Origins(WithShot(WithShot(good, 1, wrongGun), 2, wrongGun)), "有 2 颗子弹的枪种");
+        GunnerWireCheck.ShotOrigin wrongSkill = new(false, GunKinds.Revolver, 7, true, true);
+        AssertFailureSays(Origins(WithShot(good, 1, wrongSkill)), "有 1 颗子弹的技能号");
+        AssertFailureSays(Origins(WithShot(WithShot(good, 1, wrongSkill), 2, wrongSkill)), "有 2 颗子弹的技能号");
+        GunnerWireCheck.ShotOrigin bare = new(false, GunKinds.Revolver, 0, false, false);
+        AssertFailureSays(Origins(WithShot(good, 0, bare)), "有 1 颗弹药还没打光时");
+        AssertFailureSays(Origins(WithShot(WithShot(good, 0, bare), 1, bare)), "有 2 颗弹药还没打光时");
+        GunnerWireCheck.ShotOrigin stray = new(false, GunKinds.Revolver, 0, true, true);
+        AssertFailureSays(Origins(WithShot(good, 4, stray)), "有 1 颗打光之后放出的子弹");
+        AssertFailureSays(Origins(WithShot(WithShot(good, 3, stray), 4, stray)), "有 2 颗打光之后放出的子弹");
+    }
+
+    [Fact]
+    public void AWrongGunKindIsCaughtWhetherItIsAboveOrBelowTheExpectedOneAndASkillIdWhetherItIsAboveOrBelowZero()
+    {
+        // 枪种比场景里的号大(上面已有:期望左轮、子弹标成自动)与比它小(期望自动、子弹标成左轮;期望左轮、子弹没给枪种)都红
+        AssertFailsOnly(Origins(WithShot(GoodShots(5, Ammo, false, GunKinds.Auto), 1, new GunnerWireCheck.ShotOrigin(false, GunKinds.Revolver, 0, true, true)), gun: GunKinds.Auto), "枪种");
+        AssertFailsOnly(Origins(WithShot(GoodShots(5, Ammo, false, GunKinds.Revolver), 1, new GunnerWireCheck.ShotOrigin(false, GunKinds.Unknown, 0, true, true))), "枪种");
+        // 技能号:比 0 大(上面已有)与比 0 小(不可能出现的负数)都不是普攻
+        AssertFailsOnly(Origins(WithShot(GoodShots(5, Ammo, false, GunKinds.Revolver), 1, new GunnerWireCheck.ShotOrigin(false, GunKinds.Revolver, -1, true, true))), "技能号");
     }
 
     // ------------------------------------------------------------------ 成对对照
@@ -474,6 +683,38 @@ public sealed class GunnerWireCheckTests : IDisposable
     {
         // 非暴击的对要逐位相同:变小与变大都不行(不能只拦变大的)
         AssertFailsOnly(Pairs(GunnerWireCheck.Change.CritOnly, P(10, 9), P(30, 45, true)), "非暴击命中应与基线逐位相同");
+    }
+
+    [Fact]
+    public void MorePairsThanTheMinimumStillGetEveryCheck()
+    {
+        // 样本比最低要求(2 对)多:后面的对账一项不少(不能因为"不是恰好够数"就收尾),每种期望下第三对是坏的都照样红
+        AssertFailsOnly(Pairs(GunnerWireCheck.Change.Unchanged, P(10, 10), P(20, 20), P(30, 31)), "逐位相同");
+        AssertFails(Pairs(GunnerWireCheck.Change.Raised, P(10, 15), P(20, 20), P(30, 25)), "比基线更小");
+        AssertFails(Pairs(GunnerWireCheck.Change.CritOnly, P(10, 10), P(30, 45, true), P(40, 41)), "非暴击命中应与基线逐位相同");
+    }
+
+    [Fact]
+    public void ARaisedExpectationReportsAllThreeFailuresWhenOnlyLowerPairsExist()
+    {
+        // 只有变小的对(没有一对更大、合计也变小):三项都要红——"有对不相等"不能当成"有更大的",合计"变小"也不能当成"变了"
+        IEnumerable<(bool Ok, string What)> lowerOnly = Pairs(GunnerWireCheck.Change.Raised, P(10, 5), P(20, 15));
+        AssertFailureSays(lowerOnly, "比基线更小");
+        AssertFailureSays(lowerOnly, "没有一对比基线严格更大");
+        AssertFailureSays(lowerOnly, "合计没有大于");
+    }
+
+    [Fact]
+    public void ACritOnlyExpectationWantsAStrictlyHigherCritSampleNotJustAnyHigherOrDifferentPair()
+    {
+        // 暴击样本全变小:除了"更小",还要报"没有一个比基线严格更大"
+        IEnumerable<(bool Ok, string What)> critsLower = Pairs(GunnerWireCheck.Change.CritOnly, P(30, 29, true), P(40, 39, true));
+        AssertFailureSays(critsLower, "暴击命中比基线更小");
+        AssertFailureSays(critsLower, "没有一个比基线严格更大");
+        // 只有非暴击的对变大、暴击的对都没变:非暴击的变大不能算"暴击命中严格更大"
+        IEnumerable<(bool Ok, string What)> nonCritHigher = Pairs(GunnerWireCheck.Change.CritOnly, P(10, 11), P(30, 30, true));
+        AssertFailureSays(nonCritHigher, "没有一个比基线严格更大");
+        AssertFailureSays(nonCritHigher, "非暴击命中应与基线逐位相同");
     }
 
     // ------------------------------------------------------------------ 期望表
@@ -624,6 +865,59 @@ public sealed class GunnerWireCheckTests : IDisposable
         Assert.True(touched > 20, "前提:组合里确实有不少会改动命中的(不是两边都全中性)");
     }
 
+    [Fact]
+    public void ACriticalDamageEntryOnlyEverChangesTheCriticalHitsOfAnyKindOfHitMagicalOnesIncluded()
+    {
+        // 暴击伤害项(属性号 50)对任何命中、物理的或魔法的,都只改暴击的那一击;魔法命中不会因为它而"整体变大"
+        GunnerWireCheck.Entry crit = E(BuffStatIds.PhysicalCriticalDamage, BuffValueMode.Sum, BuffCondition.None, 10);
+        foreach (GunnerWireCheck.HitKind kind in Enum.GetValues<GunnerWireCheck.HitKind>())
+        {
+            Assert.Equal(GunnerWireCheck.Change.CritOnly, Expect(kind, GunKinds.Auto, true, crit));
+            Assert.Equal(GunnerWireCheck.Change.CritOnly, Expect(kind, GunKinds.Auto, false, crit));
+        }
+    }
+
+    [Fact]
+    public void AnEntryValueJustAboveZeroCountsLikeAnyOtherPositiveOneAndZeroOrBelowDoesNot()
+    {
+        // 数值"是不是正数"的边界两侧:比 0 大一点点、小于 1、恰好 1、大于 1 都算(数值是"整数 × 显示倍率",可以是小数);0 与负数(含小于 -1 与 -1 到 0 之间)都不算
+        foreach (double value in new[] { 0.001, 0.5, 1.0, 1.5 })
+        {
+            Assert.Equal(GunnerWireCheck.Change.Raised, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, E(BuffStatIds.PhysicalAttackPercent, BuffValueMode.Percent, BuffCondition.None, value)));
+            Assert.Equal(GunnerWireCheck.Change.CritOnly, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, E(BuffStatIds.PhysicalCriticalDamage, BuffValueMode.Sum, BuffCondition.None, value)));
+        }
+        foreach (double value in new[] { 0.0, -0.001, -0.5, -1.0, -1.5 })
+        {
+            Assert.Equal(GunnerWireCheck.Change.Unchanged, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, E(BuffStatIds.PhysicalAttackPercent, BuffValueMode.Percent, BuffCondition.None, value)));
+            Assert.Equal(GunnerWireCheck.Change.Unchanged, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, E(BuffStatIds.PhysicalCriticalDamage, BuffValueMode.Sum, BuffCondition.None, value)));
+        }
+    }
+
+    [Fact]
+    public void AnEntryThatDoesNotCountDoesNotHideTheOnesAfterIt()
+    {
+        // 登记表是逐项看的:排在前面的一项不算数(没有消费者、数值不是正数)只是跳过它,后面算数的照样算(不是"遇到不算数的就收工")
+        GunnerWireCheck.Entry unconsumed = E(BuffStatIds.CastSpeed, BuffValueMode.Percent, BuffCondition.None, 50);
+        GunnerWireCheck.Entry zero = E(BuffStatIds.PhysicalAttackPercent, BuffValueMode.Percent, BuffCondition.None, 0);
+        GunnerWireCheck.Entry raise = E(BuffStatIds.PhysicalAttackPercent, BuffValueMode.Percent, BuffCondition.None, 10);
+        GunnerWireCheck.Entry crit = E(BuffStatIds.PhysicalCriticalDamage, BuffValueMode.Sum, BuffCondition.None, 10);
+        Assert.Equal(GunnerWireCheck.Change.Raised, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, unconsumed, raise));
+        Assert.Equal(GunnerWireCheck.Change.Raised, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, zero, raise));
+        Assert.Equal(GunnerWireCheck.Change.CritOnly, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, unconsumed, crit));
+        Assert.Equal(GunnerWireCheck.Change.CritOnly, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, zero, unconsumed, crit));
+    }
+
+    [Fact]
+    public void ANumberOutsideTheEnumerationIsNeitherTheSumModeNorAnAirBullet()
+    {
+        // 枚举之外的号(不可能从登记或探测里来)不是任何一个成员:"加和"只认加和这一个成员(才不看条件),"空中子弹"只认空中子弹这一个(不是"不低于它")
+        BuffValueMode belowSum = (BuffValueMode)(-1);
+        Assert.Equal(GunnerWireCheck.Change.Unchanged, Expect(GunnerWireCheck.HitKind.Melee, GunKinds.Auto, false, E(BuffStatIds.PhysicalAttack, belowSum, BuffCondition.JumpShotOnly, 8)));
+        GunnerWireCheck.HitKind aboveAirBullet = (GunnerWireCheck.HitKind)3;
+        Assert.False(GunnerWireCheck.ConditionHolds(BuffCondition.JumpShotOnly, aboveAirBullet, GunKinds.Auto));
+        Assert.Equal(GunnerWireCheck.Change.Unchanged, Expect(aboveAirBullet, GunKinds.Auto, false, E(BuffStatIds.PhysicalAttackPercent, BuffValueMode.Percent, BuffCondition.JumpShotOnly, 8)));
+    }
+
     // ------------------------------------------------------------------ 位置候选
 
     [Fact]
@@ -733,6 +1027,60 @@ public sealed class GunnerWireCheckTests : IDisposable
             Run(air, bullet: Bullet(new HeroStrikeInfo(0, 0, false, 100, 9, source: Physical().Input))), air));                  // 技能的固定值不同
         Assert.False(GunnerWireCheck.Comparable(Run(air, bullet: Bullet(new HeroStrikeInfo(0, 0, false, magical: false, source: Physical().Input))),
             Run(air, bullet: Bullet(new HeroStrikeInfo(0, 0, false, magical: true, source: Physical().Input))), air));           // [attack type] 标志不同(公式输入相同)
+    }
+
+    // ---- M4W-F1(补修一):能不能成对的判据同样两侧都要有会变红的样例(命中种类偏小 / 偏大、每个字段两个方向)。
+
+    [Fact]
+    public void ARunThatHitAsAKindBelowTheExpectedOneCannotBePairedJustLikeOneAboveIt()
+    {
+        // 命中的种类比要比的这一类小(近战 < 地面子弹 < 空中子弹):与比它大的一样不能成对;有增益与基线两边各验一遍。两边都带着读得到的同一种子弹,别的条件都满足,所以只有"种类"这一项在起作用
+        HeroProjectile bulletA = Bullet(Physical());
+        HeroProjectile bulletB = Bullet(Physical());
+        foreach (GunnerWireCheck.HitKind expected in new[] { GunnerWireCheck.HitKind.GroundBullet, GunnerWireCheck.HitKind.AirBullet })
+        {
+            Assert.True(GunnerWireCheck.Comparable(Run(expected, bullet: bulletA), Run(expected, bullet: bulletB), expected));       // 对照:两边都是这一类就能成对
+            foreach (GunnerWireCheck.HitKind lower in Enum.GetValues<GunnerWireCheck.HitKind>().Where(k => k < expected))
+            {
+                Assert.False(GunnerWireCheck.Comparable(Run(lower, bullet: bulletA), Run(expected, bullet: bulletB), expected));      // 有增益那一边命中的种类偏小
+                Assert.False(GunnerWireCheck.Comparable(Run(expected, bullet: bulletA), Run(lower, bullet: bulletB), expected));      // 基线那一边偏小
+            }
+            foreach (GunnerWireCheck.HitKind higher in Enum.GetValues<GunnerWireCheck.HitKind>().Where(k => k > expected))
+            {
+                Assert.False(GunnerWireCheck.Comparable(Run(higher, bullet: bulletA), Run(expected, bullet: bulletB), expected));     // 偏大(只有"地面子弹"这一类有更大的:空中子弹)
+                Assert.False(GunnerWireCheck.Comparable(Run(expected, bullet: bulletA), Run(higher, bullet: bulletB), expected));
+            }
+        }
+    }
+
+    [Fact]
+    public void BulletRunsWhoseAttackInfoDiffersCannotBePairedWhicheverSideHoldsTheLargerValue()
+    {
+        // 每个参与比较的字段(攻击类别、[damage bonus]、技能的攻击力百分比、技能的固定值)在两个方向上都不能成对:有增益那边较大与较小各验一遍
+        const GunnerWireCheck.HitKind air = GunnerWireCheck.HitKind.AirBullet;
+        bool Paired(HeroStrikeInfo a, HeroStrikeInfo b) => GunnerWireCheck.Comparable(Run(air, bullet: Bullet(a)), Run(air, bullet: Bullet(b)), air);
+        HitInput source = Physical().Input;
+        foreach ((int x, int y) in new[] { (10, 20), (20, 10) })
+        {
+            Assert.False(Paired(new HeroStrikeInfo(x, 0, false, source: source), new HeroStrikeInfo(y, 0, false, source: source)));                      // [damage bonus]
+            Assert.False(Paired(new HeroStrikeInfo(0, 0, false, x, 0, source: source), new HeroStrikeInfo(0, 0, false, y, 0, source: source)));          // 技能的攻击力百分比
+            Assert.False(Paired(new HeroStrikeInfo(0, 0, false, 100, x, source: source), new HeroStrikeInfo(0, 0, false, 100, y, source: source)));      // 技能的固定值
+        }
+        Assert.False(Paired(Physical(), Magical()));                                                                                                       // 攻击类别(公式输入里的 Kind)
+        Assert.False(Paired(Magical(), Physical()));
+        Assert.False(Paired(new HeroStrikeInfo(0, 0, false, magical: false, source: source), new HeroStrikeInfo(0, 0, false, magical: true, source: source)));   // [attack type] 标志
+        Assert.False(Paired(new HeroStrikeInfo(0, 0, false, magical: true, source: source), new HeroStrikeInfo(0, 0, false, magical: false, source: source)));
+        // 对照:每个字段两边相同就能成对
+        Assert.True(Paired(new HeroStrikeInfo(10, 0, false, 100, 5, source: source), new HeroStrikeInfo(10, 0, false, 100, 5, source: source)));
+    }
+
+    [Fact]
+    public void AKindBelowTheDeclaredOnesIsTakenForNeitherMeleeNorAGroundBullet()
+    {
+        // 枚举之外(比近战还小)的号:不是近战,也不是地面子弹——候选拿不到那两类"不用等起跳"的表,能不能成对也不会走近战"不看子弹"的捷径
+        GunnerWireCheck.HitKind below = (GunnerWireCheck.HitKind)(-1);
+        Assert.Contains(GunnerWireCheck.Candidates(new GunnerWireCheck.Rig(), below), c => c.Wait > 0);
+        Assert.False(GunnerWireCheck.Comparable(Run(below, bullet: Bullet(Physical())), Run(below, bullet: Bullet(Magical())), below));
     }
 
     // ------------------------------------------------------------------ 子弹间谍
