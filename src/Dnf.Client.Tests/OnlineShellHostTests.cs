@@ -569,7 +569,9 @@ public sealed class OnlineShellHostTests
         rig.Host.Flow.Login.Prefill(BackendRig.User, BackendRig.Password);
         rig.Press(enter: true);
         rig.UntilFrames(() => rig.Host.Stage == OnlineShellStage.CharacterSelect);
-        rig.Press(enter: true);
+        // 确认选角这一帧也要像 TownDemo 那样问一次屏幕(Frame),不能用只 Tick 不问的 Press:后台选角任务可能在这一帧的 Poll 里就已经完成,
+        // 进入游戏的换屏结论在这一帧就出来;Press 会把它丢掉,而 UntilFrames 的条件此时一开始就成立、一次也不再问,Changes 里就永远没有 ResumeGame。
+        rig.Frame(new OnlineShellFrameInput { Enter = true });
         rig.UntilFrames(() => rig.Host.InGame);
 
         Assert.Equal(OnlineShellViewChange.ResumeGame, rig.Changes[^1]);
@@ -590,7 +592,8 @@ public sealed class OnlineShellHostTests
         Assert.All(rig.Changes, c => Assert.Equal(OnlineShellViewChange.ShowShell, c));
         rig.Changes.Clear();
 
-        rig.Press(enter: true);
+        // 同上:确认选角这一帧要问一次屏幕(Frame),换屏结论可能就在这一帧出来
+        rig.Frame(new OnlineShellFrameInput { Enter = true });
         rig.UntilFrames(() => rig.Host.InGame);
 
         Assert.Equal(OnlineShellViewChange.ResumeGame, rig.Changes[^1]);
