@@ -291,7 +291,10 @@ public class OnlineGiveUpPolicyAndLogTests
     [Fact]
     public void A_runner_task_that_did_not_complete_normally_maps_to_faulted_without_a_fault_type()
     {
-        Assert.Equal(OnlineGiveUpOutcome.Faulted, OnlineFightDriver.GiveUpOutcomeOf(Task.FromException<OnlineDungeonCombatResult>(new InvalidOperationException("x")), true, out string faulted));
+        // 出错任务要自己观察掉:GiveUpOutcomeOf 只看 Status、不读 Exception,没人读的话它被终结时会作为"无主任务异常"报到别的订阅了该事件的用例头上
+        Task<OnlineDungeonCombatResult> faultedRun = Task.FromException<OnlineDungeonCombatResult>(new InvalidOperationException("x"));
+        Assert.Equal(OnlineGiveUpOutcome.Faulted, OnlineFightDriver.GiveUpOutcomeOf(faultedRun, true, out string faulted));
+        _ = faultedRun.Exception;
         Assert.Null(faulted);
         Assert.Equal(OnlineGiveUpOutcome.Faulted, OnlineFightDriver.GiveUpOutcomeOf(Task.FromCanceled<OnlineDungeonCombatResult>(new CancellationToken(true)), false, out string canceled));
         Assert.Null(canceled);

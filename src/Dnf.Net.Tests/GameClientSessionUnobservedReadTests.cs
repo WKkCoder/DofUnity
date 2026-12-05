@@ -74,6 +74,7 @@ public sealed class GameClientSessionUnobservedReadTests
             e.SetObserved();
         };
 
+        UnobservedTaskExceptionIsolation.DrainGarbageBeforeSubscribing();
         TaskScheduler.UnobservedTaskException += handler;
         try
         {
@@ -115,6 +116,7 @@ public sealed class GameClientSessionUnobservedReadTests
             e.SetObserved();
         };
 
+        UnobservedTaskExceptionIsolation.DrainGarbageBeforeSubscribing();
         TaskScheduler.UnobservedTaskException += handler;
         try
         {
