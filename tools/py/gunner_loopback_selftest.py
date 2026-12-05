@@ -132,6 +132,11 @@ class _FakePopen:
 
 _FAKE_SERVER_PID = 4999001
 _FAKE_PLAYER_PID = 4999002
+# 进程表替身里的其它合成号(同样超过真实 pid 上限):组里不是领头的成员、别的任务的进程(自己一个组)、与领头 pid 拉开的组号
+_FAKE_MEMBER_PID = 4999003
+_FAKE_MEMBER2_PID = 4999004
+_FAKE_OTHER_PID = 4999005
+_FAKE_ALT_PGID = 4999006
 
 
 class _ClockRunaway(Exception):
@@ -1011,6 +1016,164 @@ def _t_cleanup_order(t: _T, m) -> None:
     t.check("替身已还原(异常那一轮之后)", m.kill_group is real_kill_group)
 
 
+@contextlib.contextmanager
+def _cleanup_rig(m, rows: Sequence = (), *, raises: Optional[BaseException] = None, kill_result: bool = True,
+                 with_tmp: bool = True, with_children: bool = True):
+    """Session.cleanup 的替身级装置(不起真进程、不发真信号):模块级 kill_group 换成固定返回 kill_result 的替身,Session 的 snapshot_fn
+    换成返回合成进程表 rows(或抛 raises)的替身。两个替身把调用依次记进同一份事件日志 events("kill:<标签>:<组号>" 与 "look"),
+    所以既能数次数、也能看先后。先 make_tmp,再 track 假服与播放器(合成 pid,不对应任何真实进程)。
+    退出时保险再清理一次(进程表换成空表,只为收拾临时目录),替身一定还原。yield (session, events)。"""
+    events: List[str] = []
+
+    def stub(child, snapshot_fn=None, grace=None, **kw):
+        events.append("kill:%s:%d" % (child.label, child.pgid))
+        return kill_result
+
+    def table() -> List:
+        events.append("look")
+        if raises is not None:
+            raise raises
+        return list(rows)
+
+    session = m.Session(snapshot_fn=table)
+    with _patched(m, kill_group=stub):
+        try:
+            if with_tmp:
+                session.make_tmp()
+            if with_children:
+                session.track(m.Child("假服", _FakePopen(_FAKE_SERVER_PID)), m.GRACE_SERVER_SECONDS)  # 先起的假服
+                session.track(m.Child("播放器", _FakePopen(_FAKE_PLAYER_PID)), m.GRACE_PLAYER_SECONDS)  # 后起的播放器
+            yield session, events
+        finally:
+            session.snapshot_fn = lambda: []
+            session.cleanup()
+
+
+def _kills(events: Sequence[str]) -> List[str]:
+    return [e for e in events if e.startswith("kill:")]
+
+
+def _t_cleanup_twice(t: _T, m) -> None:
+    """Session.cleanup 清理之后要把 children 清空:第二次清理(finally 里的保险调用、信号处理里再进一次)不能对已经清理过的组号再发一轮信号。
+    进程组号在内核里会被回收复用,第二轮可能打到别的任务的进程组上("只杀自己记下的组"——而且只杀一次)。
+    替身级:数 kill_group 与 snapshot_fn 被调用的次数、看先后。有临时目录与没有临时目录各来一遍(清空不能只在删目录的分支里做)。"""
+    real_kill_group = m.kill_group
+    S, P = _FAKE_SERVER_PID, _FAKE_PLAYER_PID
+    for with_tmp in (True, False):
+        tag = "有临时目录" if with_tmp else "没有临时目录"
+        with _cleanup_rig(m, with_tmp=with_tmp) as (session, events):
+            tmp = session.tmp
+            first = session.cleanup()
+            kills = _kills(events)
+            last_kill = max([i for i, e in enumerate(events) if e.startswith("kill:")], default=-1)
+            looks = [i for i, e in enumerate(events) if e == "look"]
+            t.check("[%s]第一次清理:先播放器、后假服各一次(组号是 track 时记下的),复核看进程表在两次清理之后" % tag,
+                    kills == ["kill:播放器:%d" % P, "kill:假服:%d" % S] and looks != [] and looks[0] > last_kill, str(events))
+            t.check("[%s]第一次清理:没有问题、children 已清空%s" % (tag, "、临时目录删了" if with_tmp else ""),
+                    first == [] and session.children == [] and (not with_tmp or (tmp is not None and not os.path.exists(tmp))),
+                    "%s %s" % (first, session.children))
+            before = list(events)
+            second = session.cleanup()
+            t.check("[%s]第二次清理:返回 [],children 仍是空的" % tag, second == [] and session.children == [], "%s %s" % (second, session.children))
+            t.check("[%s]第二次清理:没有对记下的组号再发一轮(kill_group 总共仍是两次、各一个组)" % tag, _kills(events) == kills, str(events))
+            t.check("[%s]第二次清理:没有再看进程表(snapshot_fn 的调用次数没增加)" % tag, events.count("look") == before.count("look"), str(events))
+            # 清理之后的会话还能再用:新 track 的组下一次清理只处理它,旧组号不会被重放;然后又清空
+            session.track(m.Child("播放器", _FakePopen(_FAKE_MEMBER_PID)), m.GRACE_PLAYER_SECONDS)
+            third = session.cleanup()
+            t.check("[%s]清理之后新 track 一个组:下一次清理只处理新组(旧组号不重放),随后又清空" % tag,
+                    third == [] and events[len(before):] == ["kill:播放器:%d" % _FAKE_MEMBER_PID, "look"] and session.children == [], str(events))
+    t.check("替身已还原:m.kill_group 又是原来的函数", m.kill_group is real_kill_group)
+
+
+def _t_cleanup_review(t: _T, m) -> None:
+    """Session.cleanup 末尾"再对一遍进程表"的复核,以及 kill_group 返回值的报告。kill_group 的替身一律说"清干净了"(或一律说"没清干净"),
+    进程表替身才是唯一会说话的:所以每一条"还有成员"都只可能来自复核本身。替身级,不起真进程、不发真信号。"""
+    real_kill_group = m.kill_group
+    S, P = _FAKE_SERVER_PID, _FAKE_PLAYER_PID
+    X1, X2, B = _FAKE_MEMBER_PID, _FAKE_MEMBER2_PID, _FAKE_OTHER_PID
+
+    def row(pid: int, ppid: int, pgid: int, state: str = "S"):
+        return m.Proc(pid, ppid, pgid, state, "00:01", "synthetic")
+
+    def one(rows, prep: Optional[Callable] = None, **rig):
+        with _cleanup_rig(m, rows, **rig) as (session, events):
+            tmp = session.tmp
+            if prep is not None:
+                prep(session)
+            problems: List[str] = []
+            leaked: Optional[BaseException] = None
+            try:
+                problems = session.cleanup()
+            except Exception as exc:  # cleanup 不该把清理中的异常往外抛;抛了就记下来,让失败落在检查上
+                leaked = exc
+            return SimpleNamespace(problems=problems, events=list(events), leaked=leaked, children=list(session.children),
+                                   tmp_gone=(tmp is None or not os.path.exists(tmp)))
+
+    def groups(problems: Sequence[str]) -> List[int]:
+        return sorted(int(g) for p in problems for g in re.findall(r"进程组 ([0-9]+)", p))
+
+    def killed(r) -> List[int]:
+        return sorted(int(e.rsplit(":", 1)[1]) for e in _kills(r.events))
+
+    # 对照:进程表里只有别的任务的进程 → 复核看过表、什么都不报
+    r = one([row(B, 1, B)])
+    t.check("复核(对照):进程表里只有别的任务的进程 → 没有问题、复核看过进程表、临时目录删了", r.problems == [] and "look" in r.events and r.tmp_gone,
+            str(r.problems))
+
+    # (a) 播放器的组里还有一个活成员:报"播放器进程组还有成员",假服的组没有被误报
+    for state in ("S", "R"):
+        r = one([row(X1, P, P, state), row(B, 1, B)])
+        t.check("复核[%s]:恰有一条问题,指出播放器进程组还有成员(带组号与漏网成员的 pid)" % state,
+                len(r.problems) == 1 and "播放器" in r.problems[0] and "还有成员" in r.problems[0] and str(P) in r.problems[0] and str(X1) in r.problems[0],
+                str(r.problems))
+        t.check("复核[%s]:假服那个组与别的任务的进程都没有被误报" % state,
+                not any("假服" in p or str(S) in p or str(B) in p for p in r.problems), str(r.problems))
+        t.check("复核[%s]:报告里的组号就是 kill_group 刚处理的那批组号里的一个(不是别的号)" % state,
+                killed(r) == [S, P] and groups(r.problems) == [P], "%s %s" % (killed(r), r.problems))
+    # 两个组都有漏网成员 → 两条、各带各的组号;只有假服组有 → 只有一条、只指假服(不是只查第一个或只查最后一个组)
+    r = one([row(X1, P, P), row(X2, S, S)])
+    t.check("复核:两个组各有一个漏网成员 → 两条,组号恰是 kill_group 处理过的两个",
+            len(r.problems) == 2 and groups(r.problems) == killed(r) == [S, P]
+            and any("播放器" in p and str(X1) in p for p in r.problems) and any("假服" in p and str(X2) in p for p in r.problems), str(r.problems))
+    r = one([row(X2, S, S)])
+    t.check("复核:只有假服组有漏网成员 → 一条、只指假服", len(r.problems) == 1 and "假服" in r.problems[0] and "还有成员" in r.problems[0]
+            and str(X2) in r.problems[0] and not any("播放器" in p for p in r.problems), str(r.problems))
+    # 复核按记下的组号 child.pgid 找成员,不是按 child.pid:生产里领头 pid == 组号(start_new_session),所以这一例人为拉开(只在这里)
+    r = one([row(X1, P, _FAKE_ALT_PGID), row(X2, 1, P)], prep=lambda s: setattr(s.children[1], "pgid", _FAKE_ALT_PGID))
+    t.check("复核按记下的组号找成员:组号与 pid 拉开时,只算 pgid 相符的成员(pid 恰等于旧值的别组进程不算)",
+            len(r.problems) == 1 and str(_FAKE_ALT_PGID) in r.problems[0] and str(X1) in r.problems[0] and str(X2) not in r.problems[0]
+            and groups(r.problems) == [_FAKE_ALT_PGID], str(r.problems))
+
+    # (b) 复核时读进程表失败:cleanup 自己兜住、报"没能核对进程残留"(不带异常消息),清理照常做完
+    for exc in (m.RunError("SYNTHETIC-DETAIL"), subprocess.TimeoutExpired("ps", 60), OSError("SYNTHETIC-DETAIL"), ValueError("SYNTHETIC-DETAIL")):
+        name = type(exc).__name__
+        r = one((), raises=exc)
+        t.check("复核读进程表抛 %s:cleanup 兜住、没往外抛" % name, r.leaked is None, type(r.leaked).__name__)
+        t.check("……只报一条'没能核对进程残留',不带异常消息", len(r.problems) == 1 and "没能核对进程残留" in r.problems[0]
+                and "SYNTHETIC-DETAIL" not in r.problems[0], str(r.problems))
+        t.check("……清理照常做完:先播放器后假服各一次、children 清空、临时目录照样删",
+                _kills(r.events) == ["kill:播放器:%d" % P, "kill:假服:%d" % S] and r.children == [] and r.tmp_gone, str(r.events))
+
+    # (c) 没有任何 child:根本不看进程表(也不调用 kill_group),返回 []
+    for with_tmp in (True, False):
+        r = one([row(X1, P, P)], with_children=False, with_tmp=with_tmp)
+        t.check("没有 track 过任何进程组(%s):不调用 kill_group、不看进程表,没有问题" % ("有临时目录" if with_tmp else "没有临时目录"),
+                r.events == [] and r.problems == [] and r.tmp_gone, "%s %s" % (r.events, r.problems))
+
+    # (d) 僵尸不算残留(members_of 只认活成员):只剩僵尸 → 不报;僵尸与活成员并存 → 只报活的
+    for state in ("Z", "Z+"):
+        r = one([row(X2, P, P, state), row(B, 1, B)])
+        t.check("复核:播放器的组里只剩一个僵尸成员(%s)→ 不算残留,但复核确实看过进程表" % state, r.problems == [] and "look" in r.events, str(r.problems))
+    r = one([row(X2, P, P, "Z"), row(X1, P, P)])
+    t.check("复核:僵尸与活成员并存 → 只报活的那个", len(r.problems) == 1 and str(X1) in r.problems[0] and str(X2) not in r.problems[0], str(r.problems))
+
+    # kill_group 说没清干净(与复核无关,进程表是空的):各报一条"没有清干净",没有"还有成员"
+    r = one((), kill_result=False)
+    t.check("kill_group 一律说没清干净、进程表又是空的:各报一条'没有清干净'(带各自的组号),没有'还有成员'",
+            sorted(r.problems) == sorted(["播放器进程组 %d 没有清干净" % P, "假服进程组 %d 没有清干净" % S]), str(r.problems))
+    t.check("替身已还原:m.kill_group 又是原来的函数", m.kill_group is real_kill_group)
+
+
 # --------------------------------------------------------------------------- 监督与看门狗(假时钟、假进程表)
 
 
@@ -1547,6 +1710,8 @@ def run_selftest(m) -> int:
         ("进程组清理(真实子进程)", _t_groups),
         ("临时目录前缀与权限", _t_tmp_hygiene),
         ("清理顺序与容错(替身)", _t_cleanup_order),
+        ("清理的幂等(替身)", _t_cleanup_twice),
+        ("清理末尾的复核与报告(替身)", _t_cleanup_review),
         ("监督与看门狗(假时钟)", _t_supervise),
         ("run() 的编排(替身协作者)", _t_run),
         ("干跑与产物保存", _t_dry_run),
