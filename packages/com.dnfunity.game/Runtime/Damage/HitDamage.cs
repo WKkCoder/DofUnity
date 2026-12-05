@@ -107,6 +107,20 @@ namespace Dnf.Game
             return new HitInput(baseDamage, UseBonusBase, Kind, damagePercent, AbsoluteDamage, CriticalHit, IgnoreDefense, ElementMask, HumanRate, FortRate,
                 MonsterRate);
         }
+
+        /// <summary>
+        /// 三个条件伤害率(人类、要塞、怪物)各加若干百分点(神枪手持有物"对特定类型的伤害%"的落点,推断:加在率的百分数上)。三个都是 0 时返回原对象。
+        /// 条件开关(防御者的护甲类别)不变,开关没开的率这一击不生效。
+        /// </summary>
+        public HitInput WithConditionalRateAdd(float humanAdd, float fortAdd, float monsterAdd)
+        {
+            if (humanAdd == 0f && fortAdd == 0f && monsterAdd == 0f)
+            {
+                return this;
+            }
+            return new HitInput(Base, UseBonusBase, Kind, DamagePercent, AbsoluteDamage, CriticalHit, IgnoreDefense, ElementMask, HumanRate + humanAdd, FortRate + fortAdd,
+                MonsterRate + monsterAdd);
+        }
     }
 
     /// <summary>
@@ -144,6 +158,21 @@ namespace Dnf.Game
 
         /// <summary>魔法暴击属性(百分点)。</summary>
         public float MagicalCritical { get; set; }
+
+        /// <summary>
+        /// 附加物理攻击力百分比(百分点,缺省 0 = 没有加成;客户端属性类型 6 只往"和"格加整数,台账 E-534):基础项与固定加成项各 × (p × 0.01 + 1) 一次,
+        /// 与攻击信息自带的 <see cref="HitInput.DamagePercent"/> 连乘。<see cref="HitDamage.Fill"/> 写进 <see cref="DamageVariables.PhysicalPercent"/>。
+        /// </summary>
+        public float PhysicalPercent { get; set; }
+
+        /// <summary>附加魔法攻击力百分比(百分点,缺省 0;客户端属性类型 7);写进 <see cref="DamageVariables.MagicalPercent"/>。</summary>
+        public float MagicalPercent { get; set; }
+
+        /// <summary>
+        /// 暴击伤害加成(缺省 0 = 没有加成;客户端属性类型 50 的值 × 0.01 之和,攻击信息 <c>[attack type]</c> 非 0 时取类型 51,本项目只做 50 这一支):
+        /// 暴击倍率 = 缩放后的默认倍率 + 它。<see cref="HitDamage.Fill"/> 写进 <see cref="DamageVariables.CriticalAdd"/>。
+        /// </summary>
+        public float CriticalAdd { get; set; }
 
         /// <summary>
         /// 怪物当攻击者(**未验证,勿接线 Play 层**):攻击力进附加基础值项的形状是推断;
@@ -364,9 +393,10 @@ namespace Dnf.Game
             p.DefenderType = defender.ObjectType;
             p.DefenderOwnerType = defender.ObjectType;
 
-            // 客户端初始化的默认值不是中性的,又没有来源的项:填成"没有加成"的中性值
-            p.PhysicalPercent = 0.0f;
-            p.MagicalPercent = 0.0f;
+            // 客户端初始化的默认值不是中性的:有面板输入的取输入(缺省 0 = 没有加成,与过去写死的中性值逐位相同),又没有来源的项填成"没有加成"的中性值
+            p.PhysicalPercent = attacker.PhysicalPercent;
+            p.MagicalPercent = attacker.MagicalPercent;
+            p.CriticalAdd = attacker.CriticalAdd;
             p.ExtraRate = 0.0f;
             p.FinalPercentA = 100.0f;
             p.PowerPercent = 100;

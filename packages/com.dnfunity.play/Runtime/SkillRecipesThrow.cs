@@ -22,7 +22,8 @@ namespace Dnf.Play
         }
 
         private ThrowRecipe(int skillId, int chargeStaticIndex, int shootStaticIndex, int armorStaticIndex, bool alwaysArmorInCharge, int poseSelector,
-            IEnumerable<SkillObjectSpec> objects, bool requireChargeStaticIndex)
+            IEnumerable<SkillObjectSpec> objects, bool requireChargeStaticIndex, bool chargeFromCastTime = false, GunnerHoldingSpec holding = null,
+            bool allowNoObjects = false)
         {
             if (skillId <= 0)
             {
@@ -45,7 +46,7 @@ namespace Dnf.Play
                 }
                 list.Add(o);
             }
-            if (list.Count == 0)
+            if (list.Count == 0 && !allowNoObjects)
             {
                 throw new ArgumentException("投掷类技能至少放一个对象", nameof(objects));
             }
@@ -56,6 +57,24 @@ namespace Dnf.Play
             AlwaysArmorInCharge = alwaysArmorInCharge;
             PoseSelector = poseSelector;
             Objects = list.AsReadOnly();
+            ChargeFromCastTime = chargeFromCastTime;
+            Holding = holding;
+        }
+
+        /// <summary>
+        /// 构造"弹药制增益"的 0x0d 配方(神枪手 A1 四条,台账 E-341 的阶段机加神枪手线 N-3 §7.1):不放任何对象,阶段 0 的时长取技能的施法时间(按技能等级,
+        /// 再按施法速度折算,见 <see cref="HeroSkillSlot.NewThrowRun"/>),阶段 1 的时长取 [static data] 的第 <paramref name="shootStaticIndex"/> 项,
+        /// 进入阶段 1 时由房间会话按 <paramref name="holding"/> 装载持有物(<see cref="GunnerHolding"/>)。阶段 0 没有霸体(开关位没读到,【推】)。
+        /// 既有配方的构造与行为不受影响。
+        /// </summary>
+        public static ThrowRecipe ForHolding(int skillId, int shootStaticIndex, int poseSelector, GunnerHoldingSpec holding)
+        {
+            if (holding == null)
+            {
+                throw new ArgumentNullException(nameof(holding));
+            }
+            return new ThrowRecipe(skillId, -1, shootStaticIndex, -1, false, poseSelector, Array.Empty<SkillObjectSpec>(), requireChargeStaticIndex: false,
+                chargeFromCastTime: true, holding: holding, allowNoObjects: true);
         }
 
         /// <summary>
@@ -72,8 +91,17 @@ namespace Dnf.Play
         /// <summary>阶段 0 的时长(毫秒)在 [static data] 里的下标;负数表示入口固定传 0(由 <see cref="ThrowRun"/> 兜底成 70 毫秒)。</summary>
         public int ChargeStaticIndex { get; }
 
-        /// <summary>阶段 0 是否固定传 0 走基类 70 毫秒兜底(<see cref="ThrowRun.ZeroChargeFallbackMs"/>)。</summary>
-        public bool UsesZeroChargeFallback => ChargeStaticIndex < 0;
+        /// <summary>阶段 0 是否固定传 0 走基类 70 毫秒兜底(<see cref="ThrowRun.ZeroChargeFallbackMs"/>)。取施法时间的配方(<see cref="ChargeFromCastTime"/>)不是固定传 0。</summary>
+        public bool UsesZeroChargeFallback => ChargeStaticIndex < 0 && !ChargeFromCastTime;
+
+        /// <summary>阶段 0 的时长是否取技能的施法时间(<c>[casting time]</c> 按等级取;神枪手 A1,向量里的"阶段 0 时长来源")。</summary>
+        public bool ChargeFromCastTime { get; }
+
+        /// <summary>阶段 1 进入时要装载的持有物规格;没有为 null(既有配方都没有)。</summary>
+        public GunnerHoldingSpec Holding { get; }
+
+        /// <summary>登记备注用的匿名号(取持有物规格的号,如 "S04");既有配方没有,为空串。只给检查命令与测试用,不参与游戏逻辑。</summary>
+        public string Label => Holding != null ? Holding.Label : "";
 
         /// <summary>阶段 1 的时长(毫秒)在 [static data] 里的下标。</summary>
         public int ShootStaticIndex { get; }

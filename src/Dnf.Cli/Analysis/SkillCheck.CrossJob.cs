@@ -95,12 +95,15 @@ internal static partial class SkillCheck
                 problems.Add(label + ":[static data] 不够长");
             }
             int learnable = def.GrowtypeMaxLevels.Length > 0 ? Math.Min(def.GrowtypeMaxLevels.Max(), def.MaximumLevel) : def.MaximumLevel;
+            // 神枪手线 M4 的登记(带匿名号):有的只登记持续时间(没有主属性取数列),有的列值在个别等级上可以是 0,只要求持续时间是正数;
+            // 它们各列的取数由 gunner-check buffs 逐项核对
+            bool labeled = recipe.Label.Length > 0;
             for (int lv = 1; lv <= learnable; lv++)
             {
                 buffLevels++;
                 int dur = def.GetLevel(lv, recipe.DurationColumn, false);
                 int amt = recipe.AmountStaticIndex >= 0 ? def.GetStatic(recipe.AmountStaticIndex, false) : def.GetLevel(lv, recipe.AmountColumn, false);
-                if (dur <= 0 || amt <= 0)
+                if (dur <= 0 || (!labeled && amt <= 0))
                 {
                     problems.Add(label + " " + lv + " 级:持续时间或主属性数值不是正数");
                 }
@@ -111,7 +114,7 @@ internal static partial class SkillCheck
                 foreach (BuffStatEntry ex in recipe.ExtraStats)
                 {
                     buffExtras++;
-                    if (ex.Evaluate(def, lv) == 0.0)
+                    if (!labeled && ex.Evaluate(def, lv) == 0.0)
                     {
                         problems.Add(label + " " + lv + " 级:额外属性修正读出来为 0");
                     }
@@ -136,7 +139,7 @@ internal static partial class SkillCheck
             HeroSkills heroSkills = HeroSkills.Create(data, chr, entry.Job, book);
             HeroSkillSlot? slot = heroSkills.SlotOfSkill(recipe.SkillId);
             if (!HeroSkills.IsImplemented(entry.Job, recipe.SkillId) || heroSkills.Job != entry.Job
-                || slot?.Buff != recipe || slot.BuffDurationMs <= 0 || slot.BuffAmount <= 0.0
+                || slot?.Buff != recipe || slot.BuffDurationMs <= 0 || (!labeled && slot.BuffAmount <= 0.0)
                 || slot.BuffExtraAmounts.Count != recipe.ExtraStats.Count)
             {
                 problems.Add(label + ":HeroSkills 按职业建槽失败或增益参数为空");
@@ -220,13 +223,27 @@ internal static partial class SkillCheck
                 problems.Add(label + ":技能不在目录里或不是主动技能");
                 continue;
             }
+            // 神枪手线 M4 的弹药制登记(带持有物规格):没有伤害对象;阶段 0 取施法时间(按等级取,要求每个可学等级都是正数)、阶段 1 取 [static data] 的第 ShootStaticIndex 位(0 = 马上到时,允许);
+            // 持有物取的列与静态位由 gunner-check buffs 逐项核对,这里只核对流程所需的静态位与列够不够长
+            bool holding = recipe.Holding != null;
             int needStatic = new[] { recipe.ChargeStaticIndex, recipe.ShootStaticIndex, recipe.ArmorStaticIndex }.Max() + 1;
-            if (def.StaticData.Length < needStatic || (!recipe.UsesZeroChargeFallback && def.GetStatic(recipe.ChargeStaticIndex, false) <= 0)
-                || def.GetStatic(recipe.ShootStaticIndex, false) <= 0)
+            int holdingCols = 0;
+            if (holding)
+            {
+                GunnerHoldingSpec spec = recipe.Holding!;
+                holdingCols = new[] { spec.AmmoColumn, spec.ColumnA, spec.ColumnB }.Concat(spec.List.Select(c => c.Index)).Max() + 1;
+                foreach (UnwiredColumn u in spec.Unwired.Where(c => c.IsStatic))
+                {
+                    needStatic = Math.Max(needStatic, u.Index + 1);
+                }
+            }
+            bool chargeBad = holding ? def.CastingTime.Length == 0 : !recipe.UsesZeroChargeFallback && def.GetStatic(recipe.ChargeStaticIndex, false) <= 0;
+            int shootStatic = def.GetStatic(recipe.ShootStaticIndex, false);
+            if (def.StaticData.Length < needStatic || chargeBad || (holding ? shootStatic < 0 : shootStatic <= 0))
             {
                 problems.Add(label + ":[static data] 阶段时长无效");
             }
-            int needCols = recipe.Objects.Max(o => o.DamageRateColumn) + 1;
+            int needCols = holding ? holdingCols : recipe.Objects.Max(o => o.DamageRateColumn) + 1;
             if (def.LevelInfo.Columns < needCols || !def.LevelInfo.IsConsistent || def.LevelInfo.Levels < def.MaximumLevel)
             {
                 problems.Add(label + ":[level info] 列数或行数不够");
@@ -271,6 +288,15 @@ internal static partial class SkillCheck
             HeroSkillSlot? slot = heroSkills.SlotOfSkill(recipe.SkillId);
             ThrowRun? run = slot?.NewThrowRun();
             int expectedCharge = recipe.UsesZeroChargeFallback ? ThrowRun.ZeroChargeFallbackMs : def.GetStatic(recipe.ChargeStaticIndex, false);
+            if (holding)
+            {
+                // 授予 1 级:阶段 0 取施法时间按 1 级的值;为 0 时走 70 毫秒兜底(同 ThrowRun)
+                expectedCharge = Math.Max(0, def.Interpolate(def.CastingTime, 1));
+                if (expectedCharge == 0)
+                {
+                    expectedCharge = ThrowRun.ZeroChargeFallbackMs;
+                }
+            }
             int expectedShoot = def.GetStatic(recipe.ShootStaticIndex, false);
             if (!HeroSkills.IsImplemented(entry.Job, recipe.SkillId) || slot?.Throw != recipe || slot.ThrowPoses == null
                 || slot.ObjectStrikes.Count != recipe.Objects.Count || run == null

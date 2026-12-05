@@ -89,6 +89,7 @@ internal static class GunnerCheck
     public static int Run(DnfLocation loc, Options opts, IReadOnlyList<string> positional)
     {
         string sub = positional.Count == 1 ? positional[0] : string.Empty;
+        if (sub == "buffs") { return GunnerBuffsCheck.Run(loc, opts); }   // M4:增益九条的本机数据核对,在 GunnerBuffsCheck.cs
         if (sub == "shoot")
         {
             return GunnerShoot.Run(loc, opts);      // G-2:联网枪手的跳跃射击(最小子弹)的本机数据核对,在 GunnerShoot.cs
