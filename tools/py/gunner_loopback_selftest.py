@@ -1053,6 +1053,10 @@ def _kills(events: Sequence[str]) -> List[str]:
     return [e for e in events if e.startswith("kill:")]
 
 
+def _labels(children: Sequence) -> List[str]:
+    return [c.label for c in children]  # 失败明细里只写标签,不打印对象的内存地址
+
+
 def _t_cleanup_twice(t: _T, m) -> None:
     """Session.cleanup 清理之后要把 children 清空:第二次清理(finally 里的保险调用、信号处理里再进一次)不能对已经清理过的组号再发一轮信号。
     进程组号在内核里会被回收复用,第二轮可能打到别的任务的进程组上("只杀自己记下的组"——而且只杀一次)。
@@ -1071,10 +1075,10 @@ def _t_cleanup_twice(t: _T, m) -> None:
                     kills == ["kill:播放器:%d" % P, "kill:假服:%d" % S] and looks != [] and looks[0] > last_kill, str(events))
             t.check("[%s]第一次清理:没有问题、children 已清空%s" % (tag, "、临时目录删了" if with_tmp else ""),
                     first == [] and session.children == [] and (not with_tmp or (tmp is not None and not os.path.exists(tmp))),
-                    "%s %s" % (first, session.children))
+                    "%s %s" % (first, _labels(session.children)))
             before = list(events)
             second = session.cleanup()
-            t.check("[%s]第二次清理:返回 [],children 仍是空的" % tag, second == [] and session.children == [], "%s %s" % (second, session.children))
+            t.check("[%s]第二次清理:返回 [],children 仍是空的" % tag, second == [] and session.children == [], "%s %s" % (second, _labels(session.children)))
             t.check("[%s]第二次清理:没有对记下的组号再发一轮(kill_group 总共仍是两次、各一个组)" % tag, _kills(events) == kills, str(events))
             t.check("[%s]第二次清理:没有再看进程表(snapshot_fn 的调用次数没增加)" % tag, events.count("look") == before.count("look"), str(events))
             # 清理之后的会话还能再用:新 track 的组下一次清理只处理它,旧组号不会被重放;然后又清空
@@ -1724,6 +1728,41 @@ def _t_sources(t: _T, m) -> None:
         t.check("包装脚本:没有后来又关掉严格模式的语句(set +e / set +u / set +o pipefail)", _scan_strict_off(text) == [], str(_scan_strict_off(text)))
 
 
+_WRAPPER_EXEC = 'exec python3 tools/py/gunner_loopback.py "$@"'
+
+
+def _t_wrapper_cwd(t: _T, m) -> None:
+    """包装脚本要能从任何目录调用:它先 cd 到仓库根,最后一行 exec 到编排器用的是相对路径(tools/py/...)。这里在自己建的一个私有空目录里、
+    用绝对路径调用它(真实子进程,独立进程组,超时按组杀):--help 打印出用法、未知选项被编排器自己的解析器拒绝(退出码 2、回显那个选项),
+    都说明它找到了编排器。注意"找不到文件"时 python3 的退出码也是 2,所以未知选项那一例还要看回显。
+    安全闸:只有包装脚本的最后一条语句恰是预期的 exec 行(选项原样透传)才去运行它——选项一旦丢了,不带参数的包装脚本会开始一次真正的手动试玩。"""
+    wrapper = m.REPO_ROOT / "tools" / "play-gunner-loopback.sh"
+    if not wrapper.is_file():
+        t.check("包装脚本在位", False)
+        return
+    statements = _statements(wrapper.read_text(encoding="utf-8"))
+    t.check("包装脚本的最后一条语句是 %s(选项原样透传;不是的话不去运行它)" % _WRAPPER_EXEC, statements[-1:] == [_WRAPPER_EXEC], repr(statements[-1:]))
+    if statements[-1:] != [_WRAPPER_EXEC]:
+        return
+    with _tmpdir() as base:  # 自己建的私有目录,只删这一个路径;里面没有 tools/,所以相对路径在这里找不到编排器
+        t.check("私有目录是空的、没有 tools/(相对路径在这里找不到编排器,下面的检查才不会空转)", not any(base.iterdir()) and not (base / "tools").exists())
+
+        def call(args: Sequence[str]) -> Tuple[Optional[int], str]:
+            try:
+                rc, out = m.run_capture(["bash", str(wrapper)] + list(args), 120.0, cwd=str(base), merge_stderr=True)
+            except subprocess.TimeoutExpired:
+                return None, "(超时,已按进程组杀掉)"
+            out = out.replace(str(base), "<tmp>").replace(str(m.REPO_ROOT), "<repo>")
+            return rc, re.sub(r"(?<![\w.<>-])/[^\s'\":]+", "<path>", out)  # 失败时的明细里不带路径(连解释器的位置也不留)
+
+        rc, out = call(["--help"])
+        t.check("从别的目录调用 --help:退出码 0、打印出用法(找得到编排器)", rc == 0 and all(w in out for w in ("--mode", "--dry-run", "--selftest")),
+                "rc=%s %s" % (rc, out[:160]))
+        rc, out = call(["--dry-run", "--bogus-option-for-selftest"])
+        t.check("从别的目录调用并带一个未知选项:编排器的解析器拒绝它(退出码 2、回显了那个选项;不是'找不到文件'的那个 2)",
+                rc == 2 and "--bogus-option-for-selftest" in out, "rc=%s %s" % (rc, out[:160]))
+
+
 def run_selftest(m) -> int:
     t = _T()
     started = time.monotonic()
@@ -1746,6 +1785,7 @@ def run_selftest(m) -> int:
         ("run() 的编排(替身协作者)", _t_run),
         ("干跑与产物保存", _t_dry_run),
         ("源码与包装脚本的静态检查", _t_sources),
+        ("包装脚本从别的目录调用(真实子进程)", _t_wrapper_cwd),
     )
     for name, fn in groups:
         before, failed_before = t.n, len(t.failed)
