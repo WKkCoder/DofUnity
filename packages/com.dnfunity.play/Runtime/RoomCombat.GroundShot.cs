@@ -94,7 +94,7 @@ namespace Dnf.Play
         /// <summary>
         /// 装上子弹数据时(<see cref="UseHeroShots"/>,只对枪手档案)把地面链的三个委托挂到主角上:方案、攻击键按着吗、上/下姿势;
         /// 再挂两个神枪手线 M5a 的口子:链里"无条件取消"的闸门(<see cref="TownHero.ShotCancelGate"/>:技能槽登记的取消类是无条件取消才放行)、
-        /// 技能簿的开枪方案探针(<see cref="HeroSkills.ShotPlanProbe"/>:无副作用,算技能的挥击速度与收枪速度千分)。别的会话(剑魂、没有子弹数据)不走这里,两个口子都是空的。
+        /// 技能簿的开枪方案探针(<see cref="HeroSkills.ShotPlanProbe"/>:无副作用,算技能的挥击速度与收枪速度千分)。别的会话(剑魂等非枪手档案、没有游戏数据)不走这里,两个口子都是空的。
         /// </summary>
         private void UseGroundShot(TownHero hero)
         {
