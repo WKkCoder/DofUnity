@@ -403,9 +403,11 @@ public sealed class OnlineClientSessionCharacterManageTests
     public async Task Mid_flight_cancellation_closes_link_and_resets_state_to_logged_in()
     {
         var rig = new OnlineFlowRig();
+        // 回复窗口拉到 10 秒:脚本不回任何帧,调用只该以取消结束;原先 1 秒的窗口,线程池被占满、40 毫秒的取消回调晚到一秒以上时,
+        // 窗口会先走完,调用以"无回复"正常返回,没有抛取消(测试自己的竞态,不是产品的错)
         rig.Hooks.Windows = new OnlineTownWindows(
             TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100),
-            TimeSpan.FromMilliseconds(1000), TimeSpan.FromMilliseconds(30));
+            TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(30));
         rig.ScriptFactory = _ => Script(onCreate: (_, _, _) => HostTestKit.Frames());
         (OnlineClientSession client, _) = await rig.Connected();
         client.AllowCharacterManageWrites = true;
