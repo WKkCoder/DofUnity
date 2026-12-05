@@ -8,8 +8,10 @@ namespace Dnf.Play.Tests;
 internal sealed class GunShotSpec
 {
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
-        bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false)
+        bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false,
+        bool formulaBullets = false)
     {
+        FormulaBullets = formulaBullets;
         AimMonsters = aimMonsters;
         EtcFile = etcFile;
         AirMotions = airMotions;
@@ -146,6 +148,16 @@ internal sealed class GunShotSpec
     /// <summary>M3b-2b:是否放第二种怪物(<c>[width]</c> 是两个奇数)。</summary>
     public bool AimMonsters { get; }
 
+    /// <summary>
+    /// M4W:地面链的世界(<see cref="WithGroundChain"/>)再加"子弹的公式伤害看得见":五份子弹攻击信息(.atk)各多写 <c>[weapon damage apply] 1</c> 与必不暴击的 <c>[critical hit]</c>,
+    /// 五把标准枪的装备脚本各多写 <c>[equipment physical attack]</c>(<see cref="GunShots.FormulaGunPhysicalAttack"/>)——配合 <c>damageModel</c> 的世界,一颗子弹的公式伤害就不再落在下限 1 点,
+    /// 增益与持有物的倍率才看得出来。别的规格不放这些,夹具的数据与追加之前逐字节相同。
+    /// </summary>
+    public static GunShotSpec WithFormulaBullets { get; } = new GunShotSpec(true, groundChain: true, formulaBullets: true);
+
+    /// <summary>M4W:子弹攻击信息带武器攻击力与必不暴击、标准枪装备脚本带物理攻击(见 <see cref="WithFormulaBullets"/>)。</summary>
+    public bool FormulaBullets { get; }
+
     /// <summary>M3a(B):是否放地面 5 步链的数据(五个 <c>[etc motion]</c> 动作、编的连发长度、上/下射 .ptl、门控缺一条的枪)。</summary>
     public bool GroundChain { get; }
 
@@ -188,6 +200,9 @@ internal static class GunShots
 
     /// <summary>子弹攻击信息(.atk)的 [damage bonus]。</summary>
     public static readonly int[] Bonus = { 10, 20, 30, 40, 50 };
+
+    /// <summary>M4W(<see cref="GunShotSpec.WithFormulaBullets"/>):五把标准枪装备脚本里的 <c>[equipment physical attack]</c>(合成的随手数,与真实数据无关)。</summary>
+    public const int FormulaGunPhysicalAttack = 100;
 
     // ---- G-2b:跳射的节奏(合成,枪资料表一行十个整数里跳射用到的六个;每把枪各不相同,看得出"取的是哪一行、哪一个下标")。
     //      期望值全靠手算:男性、攻速倍率 1.0 时,起手 = 100 ÷ (挥击基数 ÷ 1000) 毫秒、tA = 开火延迟、tB = tA + 间隔、收枪 = 200 ÷ (收枪基数 ÷ 1000) 毫秒。

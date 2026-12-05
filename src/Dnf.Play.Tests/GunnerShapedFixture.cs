@@ -1211,8 +1211,13 @@ internal sealed class GunnerShapedFixture : IDisposable
         {
             int b = 30 + subType;                        // 武器图的编号(与既有的 2 到 10 错开),文件 gun<B 四位>b.img
             string equPath = root + "/weapon/gun/g2_gun_" + subType + ".equ";
-            scripts.Add((equPath, NewScript().Tag("[equipment type]").Str(type).Tag("[animation job]").Str(jobTag).Tag("[variation]").Int(3, b)
-                .Tag("[layer variation]").Int(2000).Str("gunb").Tag("[sub type]").Int(subType).Build()));
+            Script equ = NewScript().Tag("[equipment type]").Str(type).Tag("[animation job]").Str(jobTag).Tag("[variation]").Int(3, b)
+                .Tag("[layer variation]").Int(2000).Str("gunb").Tag("[sub type]").Int(subType);
+            if (spec.FormulaBullets && subType >= 0 && subType < 5)
+            {
+                equ.Tag("[equipment physical attack]").Int(GunShots.FormulaGunPhysicalAttack, 0);      // M4W:五把标准枪带物理攻击(别的规格不写这一项)
+            }
+            scripts.Add((equPath, equ.Build()));
             images.Add((weaponRoot + "/gun" + b.ToString("D4") + "b.img", BuildFramesImg(2, 100 + subType, 120, 90)));
             var item = new LookItem(LookCodeBase + 40 + subType, 10, type, equPath);
             item.AttackSpeed = attackSpeed;      // M3a(A):装备自带的攻速(千分整数)只登记进合成物品目录(BuildLookGameData),不写进外观用的 .equ
@@ -1246,8 +1251,12 @@ internal sealed class GunnerShapedFixture : IDisposable
             }
             Ptl(GunShots.JumpPtl(k), GunShots.Speed[k], GunShots.PitchDegrees[k], GunShots.PtlLifeMs[k], GunShots.VanishOnGround[k] ? "[vanish]" : null, "[passive object]", ("", id));
             Obj("shot" + k + ".obj", id, aniRel, "attackinfo/shot" + k + ".atk", GunShots.ObjectLimitMs[k]);
-            scripts.Add((objDir + "attackinfo/shot" + k + ".atk", NewScript().Tag("[damage bonus]").Int(GunShots.Bonus[k])
-                .Tag("[damage reaction]").Tag("[damage]").Tag("[push aside]").Int(25).Build()));
+            Script shotAtk = NewScript().Tag("[damage bonus]").Int(GunShots.Bonus[k]);
+            if (spec.FormulaBullets)
+            {
+                shotAtk.Tag("[weapon damage apply]").Int(1).Tag("[critical hit]").Float(NeverCritical);   // M4W:带武器攻击力、必不暴击(别的规格不写这两项)
+            }
+            scripts.Add((objDir + "attackinfo/shot" + k + ".atk", shotAtk.Tag("[damage reaction]").Tag("[damage]").Tag("[push aside]").Int(25).Build()));
             Row(k, GunShots.JumpPtl(k));
             guns[k] = Gun(k);
             if (spec.GroundChain)
