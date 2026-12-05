@@ -98,7 +98,8 @@ namespace Dnf.Play
 
         /// <summary>
         /// 主角每"放行"一次(<see cref="TownHero.AirShotReleases"/> 加一)就开一枪:子弹出生在主角此刻的位置加上性别 × 相位的枪口偏移(<see cref="GunnerJumpShot.MuzzleOffset"/>),
-        /// 面朝主角面朝的方向,放枪声 A,另放枪口火光与枪种附加特效(<see cref="AddAirMuzzleEffects"/>)(<see cref="StepHeroShots"/> 每步开头调用;放行在主角更新里、同一步,所以这一步新子弹也飞第一段)。子弹已满时这一枪不开(也不放声音、不放火光)。
+        /// 面朝主角面朝的方向,放枪声 A,另放枪口火光与枪种附加特效(<see cref="AddAirMuzzleEffects"/>)(<see cref="StepHeroShots"/> 每步开头调用;放行在主角更新里、同一步,所以这一步新子弹也飞第一段)。子弹已满时这一枪不开(也不放声音、不放火光、不扣弹药);
+        /// 放进场的每一颗扣一发技能效果持有物的弹药,并把出身记在子弹上(M4W,<see cref="StampShotOrigin"/>)。
         /// </summary>
         private void FireReleasedShots()
         {
@@ -127,6 +128,7 @@ namespace Dnf.Play
                 yawCorrectionDegrees: yawCorrection, scatter: scatter);
             if (AddHeroShot(shot))
             {
+                StampShotOrigin(shot, true, _airRow.SubType);              // M4W:扣一发持有物弹药、记下这颗子弹的出身(RoomCombat.Gunner.cs);不抽随机数、不碰声音与回调
                 AddAirMuzzleEffects(hero, release);                        // M3b-1:枪口火光与枪种附加特效(RoomCombat.MuzzleFlash.cs)
                 _sounds.Add(_airRow.FireSoundA, SoundCueKind.Effect);      // 枪声取行里的第一条(占位:第二条与命中声标签读下来了、这一版不用)
                 _airAim.AfterFire(hero, release, shot);
@@ -235,7 +237,7 @@ namespace Dnf.Play
 
         /// <summary>
         /// 子弹打怪物与可破坏物件:子弹当前帧的攻击框与怪物的受击框(物件的受击框)相交就算打中,结算走同一条伤害路径
-        /// (<see cref="Strike(TownHero, MonsterActor, Aabb, HeroStrikeInfo, bool, bool)"/>),击退方向取子弹的朝向,不定住主角(与被动对象一样);
+        /// (<see cref="Strike(TownHero, MonsterActor, Aabb, HeroStrikeInfo, bool, bool, HeroShotOrigin)"/>,把子弹的出身 <see cref="HeroProjectile.Origin"/> 带进去),击退方向取子弹的朝向,不定住主角(与被动对象一样);
         /// 一颗子弹只打一次:先按怪物表的顺序找第一个打得到的怪物(死了的、正在死的、脚本里设了打不到的,受击框是空的),没有再找没打碎的物件,打中就消失
         /// (占位:原版子弹的穿透与落地类型这一版不做,落地只认 [vanish])。
         /// </summary>
@@ -253,7 +255,7 @@ namespace Dnf.Play
                     {
                         shot.Vanish(true);
                         HeroShotHits++;
-                        Strike(hero, m, hit, shot.Strike, shot.FacingLeft, false);
+                        Strike(hero, m, hit, shot.Strike, shot.FacingLeft, false, shot.Origin);
                         struck = true;
                         break;
                     }
