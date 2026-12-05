@@ -1206,28 +1206,40 @@ public sealed class OnlineClientSessionTests
     public async Task Steady_inbound_traffic_keeps_resetting_the_idle_timer()
     {
         var rig = new OnlineFlowRig();
-        rig.Hooks.HeartbeatTimeout = TimeSpan.FromMilliseconds(1000);
+        // 超时窗口 2 秒(原先 1 秒):心跳泵的续体和推帧线程都要排线程池,池子被占满时晚到一秒左右,1 秒的窗口会被合法地用光而误报
+        rig.Hooks.HeartbeatTimeout = TimeSpan.FromMilliseconds(2000);
         var log = new OnlineDisconnectLog();
         (OnlineClientSession client, _) = await rig.Selected(autoHeartbeat: true, dispatcher: new OnlineInlineDispatcher());
+        long reportedAt = 0;
+        // 先于 log.Add 订阅:内联派发下回调在泵线程上同步跑,等到 log 里有了记录,报告时刻一定已经记下
+        client.Disconnected += _ => Volatile.Write(ref reportedAt, Stopwatch.GetTimestamp());
         client.Disconnected += log.Add;
         DungeonEntryPipe pipe = rig.Channels[0].Pipe;
 
-        // 22 次、每次隔 100 毫秒推一帧与心跳无关的通知,总长约 2.2 秒,是超时窗口(1 秒)的两倍多:
-        // 空闲计时每收到一帧就重置的话,一次超时也不该报;不重置的话,约 1 秒时就会报。
+        // 44 次、每次隔 100 毫秒推一帧与心跳无关的通知,总长约 4.4 秒,是超时窗口(2 秒)的两倍多(比例与原先 2.2 秒对 1 秒一样):
+        // 空闲计时每收到一帧就重置的话,一次超时也不该报;不重置的话,约 2 秒时就会报。
         // 推帧的节奏用同步睡眠定,不用 await Task.Delay:await 的续体要排线程池,池子被占满时续体可能晚到一秒左右,
-        // 两次推帧的间隔就超过了 1 秒的超时窗口,泵合法地报了超时(测试自己的节奏出了错,不是产品的错)。同步睡眠不经线程池。
-        for (int i = 0; i < 22; i++)
+        // 两次推帧的间隔就会吃掉超时窗口的大半,泵合法地报了超时(测试自己的节奏出了错,不是产品的错)。同步睡眠不经线程池。
+        long lastPushAt = 0;
+        for (int i = 0; i < 44; i++)
         {
+            lastPushAt = Stopwatch.GetTimestamp();
             pipe.Push(IdleNotice());
             Thread.Sleep(100);
             Assert.Empty(log.Reasons);
         }
         Assert.Equal(OnlineHeartbeatState.Running, client.HeartbeatState);
 
-        // 帧停了之后,超时从"最后一帧"算起,不会立刻报,窗口走完才报
-        Stopwatch quiet = Stopwatch.StartNew();
-        await WaitUntil(() => log.Count > 0);
-        Assert.True(quiet.Elapsed >= TimeSpan.FromMilliseconds(250), "超时应从最后一帧起算,实际 " + quiet.ElapsedMilliseconds + " 毫秒就报了");
+        // 帧停了之后,超时从"最后一帧"算起,不会立刻报,窗口走完才报:读产品那边报告断线的时刻,报告时刻 − 最后一帧推入的时刻 ≥ 超时窗口。
+        // (原先是测试线程在循环结束后起一块表、只要求 ≥ 窗口的四分之一;那块表的起点晚于最后一帧,又受测试线程被拖的影响。
+        // 空闲计时在最后一帧被收走时才重置,那一刻不早于推入时刻,所以正确实现的差值只会 ≥ 窗口,新条件更严也不会误判)
+        await GatewayTestSupport.Bounded(Task.Run(async () =>
+        {
+            while (log.Count == 0) await Task.Delay(10);
+            return 0;
+        }), 30);
+        TimeSpan silent = Stopwatch.GetElapsedTime(lastPushAt, Volatile.Read(ref reportedAt));
+        Assert.True(silent >= TimeSpan.FromMilliseconds(2000), "超时应从最后一帧起算,实际最后一帧推入后只过了 " + (long)silent.TotalMilliseconds + " 毫秒就报了");
         Assert.Equal(new[] { OnlineDisconnectReason.HeartbeatTimeout }, log.Reasons);
         client.Dispose();
     }

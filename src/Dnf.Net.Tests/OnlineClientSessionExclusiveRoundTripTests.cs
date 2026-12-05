@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Dnf.Net.Frame;
 using Dnf.Net.Session;
 
@@ -184,13 +185,19 @@ public sealed class OnlineClientSessionExclusiveRoundTripTests
     [Fact]
     public async Task LeaveExclusiveReceiveAsync_resets_idle_timer_on_restarted_pump()
     {
-        // 窗口取秒级:旧写法的 160 毫秒超时 / 250 毫秒独占等待,会被"Leave 返回到第一条断言之间"的调度停顿吃掉(泵一重起,真实空闲 160 毫秒就合法地报超时,断言还没跑到);
-        // 超时放宽到 1500 毫秒之后,这种停顿要超过一秒才会误判。两侧断言一条不少:独占期间过了超时窗口也不报、重起之后立刻不报、窗口走完恰好报一次心跳超时。
+        // 窗口取秒级:旧写法的 160 毫秒超时 / 250 毫秒独占等待,会被"Leave 返回到第一条断言之间"的调度停顿吃掉(泵一重起,真实空闲 160 毫秒就合法地报超时,断言还没跑到)。
+        // 超时放宽到 1500 毫秒之后,"重起之后还没报"这一侧不再靠测试线程在某个时刻去看(测试线程被饿一两秒再去看,泵已合法地报了超时,会误判),
+        // 改成读产品那边报告断线的时刻:报告时刻 − Leave 开始时刻 ≥ 超时窗口。泵是在 Leave 里重起的、空闲计时从重起那一刻算,
+        // 所以正确实现的报告时刻只会更晚,测试线程再怎么被拖也不会误判;若实现成接着独占之前的老计时算,泵一重起、第一个接收窗口走完就报,差值只有几十毫秒,抓得到。
+        // 独占期间过了超时窗口也不报、窗口走完恰好报一次心跳超时这两条照旧。
         TimeSpan timeout = TimeSpan.FromMilliseconds(1500);
         var rig = new OnlineFlowRig();
         rig.Hooks.HeartbeatTimeout = timeout;
         var disconnects = new OnlineDisconnectLog();
         (OnlineClientSession client, _) = await rig.Selected(autoHeartbeat: true, dispatcher: new OnlineInlineDispatcher());
+        long reportedAt = 0;
+        // 先于 disconnects.Add 订阅:内联派发下回调在泵线程上同步跑,等到 disconnects 里有了记录,报告时刻一定已经记下
+        client.Disconnected += _ => Volatile.Write(ref reportedAt, Stopwatch.GetTimestamp());
         client.Disconnected += disconnects.Add;
 
         await Bounded(client.EnterExclusiveReceiveAsync());
@@ -198,14 +205,12 @@ public sealed class OnlineClientSessionExclusiveRoundTripTests
         await Task.Delay(timeout + TimeSpan.FromMilliseconds(300));
         Assert.Empty(disconnects.Reasons);
 
+        long leaveStartedAt = Stopwatch.GetTimestamp();
         await Bounded(client.LeaveExclusiveReceiveAsync());
-        Assert.Empty(disconnects.Reasons); // Leave 当刻刚重起泵,空闲计时从头起算
-        // 重起之后过了窗口的五分之一(300 毫秒,远大于泵的接收窗口 50 毫秒)仍然没报:空闲计时确实从重起那一刻算。若实现成接着独占之前的老计时算,
-        // 老计时早在独占里就超过了窗口,泵一重起、第一个接收窗口走完就会报;紧接着的那条断言赶在它前面,抓不到,要等这一步才抓得到
-        await Task.Delay(timeout / 5);
-        Assert.Empty(disconnects.Reasons);
         await WaitUntil(() => disconnects.Count == 1);
         Assert.Equal(new[] { OnlineDisconnectReason.HeartbeatTimeout }, disconnects.Reasons);
+        TimeSpan silent = Stopwatch.GetElapsedTime(leaveStartedAt, Volatile.Read(ref reportedAt));
+        Assert.True(silent >= timeout, "空闲计时应从 Leave 里重起泵那一刻算起,实际 Leave 开始后只过了 " + (long)silent.TotalMilliseconds + " 毫秒就报了心跳超时");
         client.Dispose();
     }
 
