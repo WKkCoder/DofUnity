@@ -410,4 +410,27 @@ public sealed class GunnerBuffRegistryTests
         Assert.Equal(new[] { stat, BuffStatIds.PhysicalCriticalDamage }, column0.WithExtraStats(extra).AllStatEntries().Select(e => e.StatType).ToArray());
         Assert.Equal(new[] { BuffStatIds.PhysicalCriticalDamage }, neither.WithExtraStats(extra).AllStatEntries().Select(e => e.StatType).ToArray());
     }
+
+
+    // ------------------------------------------------------------------ 变异验收补(TY16):白名单要复制一份,不能与调用方共用同一个数组
+
+    [Fact]
+    public void TheWhitelistBuilderCopiesTheCallersArrayAndNeverTouchesTheRecipeItWasCalledOn()
+    {
+        BuffRecipe plain = SkillRecipes.GunnerBuffS24(901);
+        BuffRecipe original = plain.WithWhitelist(905, 906);                  // 调用之前的那个配方:已经带着一份名单
+        int[] ids = { 907, 908, 909 };
+        BuffRecipe derived = original.WithWhitelist(ids);
+        Assert.NotSame(original, derived);
+        Assert.Equal(new[] { 907, 908, 909 }, derived.SkillWhitelist.ToArray());
+
+        // 调用之后再去改调用方手里的数组:新配方里的名单不能跟着变(名单要复制,不能与调用方共用同一个数组)
+        ids[0] = 991;
+        ids[2] = 993;
+        Assert.Equal(new[] { 907, 908, 909 }, derived.SkillWhitelist.ToArray());
+
+        // 原配方(调用 WithWhitelist 之前的那个对象)的名单没被动过,更不是新名单;再往前的那个没有名单的配方也没被动过
+        Assert.Equal(new[] { 905, 906 }, original.SkillWhitelist.ToArray());
+        Assert.Empty(plain.SkillWhitelist);
+    }
 }

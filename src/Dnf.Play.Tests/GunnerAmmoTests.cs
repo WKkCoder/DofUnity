@@ -743,4 +743,78 @@ public sealed class GunnerAmmoTests
         Assert.NotNull(h);
         Assert.Equal((8, 0), (h.Ammo, h.PassiveBonus));
     }
+
+
+    // ------------------------------------------------------------------ 变异验收补(HO05、HO30、HB04):规格的列表项不取静态位、淡出推进不收负时间步、装空持有物要抛
+
+    /// <summary>按给定的列表项建一个持有物规格(其余参数是另一个辅助函数那一套虚构值),只为往 list 里传项。</summary>
+    private static GunnerHoldingSpec SpecWithList(params UnwiredColumn[] list)
+    {
+        return new GunnerHoldingSpec("X1", 0, 0, 1, AdditionalPercentKind.Physical, 2, ConditionalRateTarget.Monster, true, PassiveId, 0, list);
+    }
+
+    [Fact]
+    public void AHoldingSpecListTakesOnlyLevelInfoColumnsAndRejectsAStaticSlotNamingTheListParameter()
+    {
+        var first = new UnwiredColumn(false, 3, UnwiredCategory.FreezeLevel);
+        var zero = new UnwiredColumn(false, 0, UnwiredCategory.FreezeChance);                          // 列号 0 也是合法的 [level info] 列
+        var last = new UnwiredColumn(false, 5, UnwiredCategory.FreezeDuration);
+        var staticSlot = new UnwiredColumn(true, 2, UnwiredCategory.ExplosionCap);                      // [static data] 的下标:不能进列表(登记里它们只放在 Unwired)
+
+        // 对照:全是 [level info] 的列,照常构造;列表里的内容与顺序和传入的一致
+        GunnerHoldingSpec ok = SpecWithList(first, zero, last);
+        Assert.Equal(new[] { (false, 3, UnwiredCategory.FreezeLevel), (false, 0, UnwiredCategory.FreezeChance), (false, 5, UnwiredCategory.FreezeDuration) },
+            ok.List.Select(c => (c.IsStatic, c.Index, c.Category)).ToArray());
+        Assert.Empty(SpecWithList().List);                                                              // 空列表也照常
+
+        // 含静态项就拒绝:不论它单独一项、在头、在中间还是在末尾;抛的就是 ArgumentException 本身,参数名是 list
+        foreach (UnwiredColumn[] bad in new[] { new[] { staticSlot }, new[] { staticSlot, first, zero }, new[] { first, staticSlot, last }, new[] { first, zero, staticSlot } })
+        {
+            ArgumentException e = Assert.Throws<ArgumentException>(() => SpecWithList(bad));
+            Assert.Equal("list", e.ParamName);
+        }
+    }
+
+    [Fact]
+    public void ANegativeOrZeroTimeStepNeverMovesTheFadeCountdownOfAHolding()
+    {
+        GunnerHolding h = Hold("S06", level: 1, passiveLevel: 0);                                      // 弹药 6
+        for (int shot = 0; shot < 6; shot++)
+        {
+            Assert.True(h.Consume());
+        }
+        double left = h.FadeLeftMs;
+        Assert.True(h.Fading);                                                                         // 打光:淡出已启动,窗口一毫秒也还没走
+        Assert.True(left > 0.0);
+
+        // 负的时间步,直接调持有物这一层(容器的 HeroBuffs.Advance 自己也挡负数,所以这条守卫在这一层没有别的保护):
+        // 返回假,倒计时不往回加,仍在场、仍在淡出
+        Assert.False(h.Advance(-100.0));
+        Assert.Equal((true, true, left), (h.Active, h.Fading, h.FadeLeftMs));
+        // 零步同样什么都不变(这一条原来就成立)
+        Assert.False(h.Advance(0.0));
+        Assert.Equal((true, true, left), (h.Active, h.Fading, h.FadeLeftMs));
+
+        // 之后照常走:负步没把倒计时拉长,走满原来剩下的时间正好失效,倒计时钉在 0
+        Assert.True(h.Advance(left));
+        Assert.Equal((false, true, 0.0), (h.Active, h.Fading, h.FadeLeftMs));
+    }
+
+    [Fact]
+    public void LoadingANullHoldingThrowsNamingTheParameterAndLeavesTheContainerUntouched()
+    {
+        // 空容器:抛 ArgumentNullException,参数名 holding;没有任何副作用(没记装载、没有持有物、没有被顶掉的)
+        var empty = new HeroBuffs();
+        Assert.Equal("holding", Assert.Throws<ArgumentNullException>(() => empty.LoadHolding(null)).ParamName);
+        Assert.Equal((0, 0), (empty.HoldingLoads, empty.HoldingReplaced));
+        Assert.Null(empty.Holding);
+
+        // 槽里已经有一个在场的持有物:传 null 照样抛;原来的那个还在槽里、仍在场,没被当成"顶掉",装载计数不动
+        var loaded = new HeroBuffs();
+        GunnerHolding current = Hold("S04");
+        loaded.LoadHolding(current);
+        Assert.Equal("holding", Assert.Throws<ArgumentNullException>(() => loaded.LoadHolding(null)).ParamName);
+        Assert.Same(current, loaded.Holding);
+        Assert.Equal((true, 1, 0), (current.Active, loaded.HoldingLoads, loaded.HoldingReplaced));
+    }
 }
