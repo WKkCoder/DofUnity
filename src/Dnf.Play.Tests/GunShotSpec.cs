@@ -9,8 +9,9 @@ internal sealed class GunShotSpec
 {
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
         bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false,
-        bool formulaBullets = false)
+        bool formulaBullets = false, bool seedSensitive = false)
     {
+        SeedSensitive = seedSensitive;
         FormulaBullets = formulaBullets;
         AimMonsters = aimMonsters;
         EtcFile = etcFile;
@@ -158,6 +159,17 @@ internal sealed class GunShotSpec
     /// <summary>M4W:子弹攻击信息带武器攻击力与必不暴击、标准枪装备脚本带物理攻击(见 <see cref="WithFormulaBullets"/>)。</summary>
     public bool FormulaBullets { get; }
 
+    /// <summary>
+    /// M4W-F1:公式子弹的世界(<see cref="WithFormulaBullets"/>)再让伤害<b>对种子敏感</b>:<c>etc/etcparameter.etc</c> 里物理与魔法的随机幅度的底与系数改成非零的虚构数
+    /// (<see cref="GunShots.SeedPhysicalSpreadBase"/> 起),五份子弹攻击信息的 <c>[critical hit]</c> 从必不暴击改成中间值(<see cref="GunShots.SeedCritical"/>:暴击率 50%)。
+    /// 于是同一只怪物同一颗子弹,换一个种子伤害就变、暴击与否也变,"每次命中恰抽哪个种子"才断言得出来。两段普攻的攻击信息不动(近战在竞技场里测)。
+    /// 只有这个规格带这些改动,别的规格(含 <see cref="WithFormulaBullets"/>)的数据与追加之前逐字节相同。
+    /// </summary>
+    public static GunShotSpec WithSeedSensitiveDamage { get; } = new GunShotSpec(true, groundChain: true, formulaBullets: true, seedSensitive: true);
+
+    /// <summary>M4W-F1:伤害对种子敏感(见 <see cref="WithSeedSensitiveDamage"/>)。</summary>
+    public bool SeedSensitive { get; }
+
     /// <summary>M3a(B):是否放地面 5 步链的数据(五个 <c>[etc motion]</c> 动作、编的连发长度、上/下射 .ptl、门控缺一条的枪)。</summary>
     public bool GroundChain { get; }
 
@@ -203,6 +215,21 @@ internal static class GunShots
 
     /// <summary>M4W(<see cref="GunShotSpec.WithFormulaBullets"/>):五把标准枪装备脚本里的 <c>[equipment physical attack]</c>(合成的随手数,与真实数据无关)。</summary>
     public const int FormulaGunPhysicalAttack = 100;
+
+    // ---- M4W-F1(GunShotSpec.WithSeedSensitiveDamage):对种子敏感的伤害公式输入(全是虚构的小数,与真实数据无关;竞技场的种子敏感世界用同一份)。
+
+    /// <summary>物理随机幅度 = 底 + 等级 × 系数(<c>[damage fomula constant]</c> 的第 5、6 项)。</summary>
+    public const float SeedPhysicalSpreadBase = 11.35f;
+
+    public const float SeedPhysicalSpreadRate = 0.45f;
+
+    /// <summary>魔法随机幅度 = 底 + 等级 × 系数(第 11、12 项;与物理那一对不同,看得出取的是哪一对)。</summary>
+    public const float SeedMagicalSpreadBase = 8.15f;
+
+    public const float SeedMagicalSpreadRate = 0.35f;
+
+    /// <summary>子弹攻击信息 <c>[critical hit]</c> 的中间值:暴击率 = 3 + 这个 + 装备暴击 − 抗性 = 50%。</summary>
+    public const float SeedCritical = 47f;
 
     // ---- G-2b:跳射的节奏(合成,枪资料表一行十个整数里跳射用到的六个;每把枪各不相同,看得出"取的是哪一行、哪一个下标")。
     //      期望值全靠手算:男性、攻速倍率 1.0 时,起手 = 100 ÷ (挥击基数 ÷ 1000) 毫秒、tA = 开火延迟、tB = tA + 间隔、收枪 = 200 ÷ (收枪基数 ÷ 1000) 毫秒。
