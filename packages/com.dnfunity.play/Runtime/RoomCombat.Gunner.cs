@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
 using Dnf.Game;
+using Dnf.Render;
 
 // 神枪手线 M4(增益九条)在房间会话里的几处挂接:增益收尾时记下属性项、投掷类(0x0d)阶段 1 进来时装载持有物、"主角打出一发"的耗弹入口、
 // 带射击上下文的公式伤害。M4W 起射击链接上了这些入口(只在枪手会话里):空中序列与地面链各一个放行点,每放进一颗子弹就扣一发持有物的弹药、把子弹的"出身"
 // (HeroShotOrigin:跳射与否、枪种、技能号、扣的是哪个持有物)记在子弹上;命中结算(Strike,含近战与被动对象)按出身折成 GunnerShotContext 走带上下文的公式伤害。
 // 非枪手的会话(鬼剑士、离线演示、没有职业档案、没开职业战斗)一字不差地走老的重载。
-// 不做:元素变体的子弹资源名与图标刷新、冰冻的实际施加、爆炸次数、机器人、浮空力、命中率的消费者、增益图标栏(宿主)、S25 的白名单内容、声音(见 M4 报告第 9.2 节)。
-// M4X 补上了"跳跃射击发射数上限"这一个消费者(S21 的五列,空中开枪序列开始时由 PlanAirShot 读,见 RoomCombat.HeroShot.cs 与 GunnerBuffRules.JumpShotCapBonus)。
+// 不做:元素变体的子弹资源名与图标刷新、冰冻的实际施加、爆炸次数、机器人、浮空力、命中率的消费者、S25 的白名单内容、声音(见 M4 报告第 9.2 节)。
+// M4X 补上了两件:"跳跃射击发射数上限"这一个消费者(S21 的五列,空中开枪序列开始时由 PlanAirShot 读,见 RoomCombat.HeroShot.cs 与 GunnerBuffRules.JumpShotCapBonus),
+// 与副本里的增益图标栏(宿主界面第一版,只在枪手会话里画:BuffBarEntries / AddBuffBar,数据 BuffBarModel,画法 HudArt.BuildBuffBar;版式是本工程自己的设计,没有与原版界面对照过)。
 namespace Dnf.Play
 {
     public sealed partial class RoomCombatSession
@@ -218,6 +220,25 @@ namespace Dnf.Play
         internal static bool DefaultTargetTypeMatches(MonsterActor monster)
         {
             return monster != null && monster.IsAlive && !monster.IsSummoned;
+        }
+
+        // ---- M4X:增益图标栏(宿主界面,第一版)
+
+        private static readonly IReadOnlyList<BuffBarEntry> NoBuffBar = Array.Empty<BuffBarEntry>();
+
+        /// <summary>
+        /// 增益图标栏此刻的格子(<see cref="BuffBarModel"/>:限时增益加弹药制持有物,图标与匿名号按技能表找)。只有枪手会话(<see cref="IsGunnerSession"/>,联网枪手且开了职业战斗)才有,
+        /// 其他会话(鬼剑士、离线演示、没有职业档案、没开职业战斗)恒为空表——它们的画面一个精灵也不多。
+        /// </summary>
+        public IReadOnlyList<BuffBarEntry> BuffBarEntries()
+        {
+            return IsGunnerSession ? BuffBarModel.Build(_buffs, Skills) : NoBuffBar;
+        }
+
+        /// <summary>画增益图标栏:紧接着底栏(<see cref="AddHud"/> 调,所以只有用原版底栏图的会话才画;退回占位色块血条的会话不画)。空表什么也不加。</summary>
+        private void AddBuffBar(List<SceneSprite> into, ref int order)
+        {
+            _hud.BuildBuffBar(into, ref order, BuffBarEntries());
         }
     }
 }
