@@ -3,17 +3,18 @@ using Dnf.Render;
 namespace Dnf.Play.Tests;
 
 /// <summary>
-/// 状态条文案(I-6,条目 7):联网枪手(职业 2、5)的副本战斗已经是按职业档案的近战占位、副本底栏也画他自己的技能,所以状态条上"副本战斗暂按鬼剑士"在"开关开着"时不准确——
+/// 状态条文案(I-6,条目 7;H1-a 把过时的说法改准):联网枪手(职业 2、5)的副本战斗已经按职业档案来打、副本底栏也画他自己的技能,所以状态条上"副本战斗暂按鬼剑士"在"开关开着"时不准确——
+/// 神枪手线 M1 至 M4W 之后,穿着枪、子弹配方读得出时地面与空中都按原版规则开枪(流程 §192、§194、§198、§203 至 §206),只有没穿枪或配方读不出这一种边角情况才仍是近战普攻。
 /// <c>-dnfjobcombat</c> 开着(宿主用 <see cref="JobCombatGate.Select"/> 判断,结果不是 <see cref="JobCombatGate.None"/> 就调 <see cref="OnlineHeroProfile.ApplyJobCombatState"/>)、
 /// 外观按职业显示(<see cref="OnlineHeroProfile.LookByJob"/>)、技能树已落下(<see cref="OnlineHeroProfile.SkillsSynced"/>)三者同时成立时,前缀改成
-/// "外观与城镇技能栏按职业显示,副本战斗为近战占位"(无字体 "JOB LOOK AND SKILLS / MELEE PLACEHOLDER COMBAT");其余一切组合与以前一个字不差
+/// "外观与城镇技能栏按职业显示,副本战斗按枪手射击"(无字体 "JOB LOOK AND SKILLS / GUNNER SHOOTING COMBAT");其余一切组合与以前一个字不差
 /// (开关关、技能没落下、别的职业、鬼剑士、外观退回的主角;那几句由 <see cref="OnlineSkillStatusTextTests"/> 等既有测试钉着,这里再按"开关 × 职业 × 同步状态"整张表对一遍)。
 /// 期望的整句全是字面量。
 /// </summary>
 public sealed class OnlineJobCombatStatusTextTests
 {
-    private const string PlaceholderCn = "外观与城镇技能栏按职业显示，副本战斗为近战占位";
-    private const string PlaceholderEn = "JOB LOOK AND SKILLS / MELEE PLACEHOLDER COMBAT";
+    private const string GunnerShotCn = "外观与城镇技能栏按职业显示，副本战斗按枪手射击";
+    private const string GunnerShotEn = "JOB LOOK AND SKILLS / GUNNER SHOOTING COMBAT";
     private const string SlayerCombatCn = "外观与城镇技能栏按职业显示，副本战斗暂按鬼剑士";
     private const string SlayerCombatEn = "JOB LOOK AND SKILLS / SWORDMAN COMBAT";
     private const string OldCn = "外观按职业显示，副本战斗与技能暂按鬼剑士";
@@ -45,8 +46,8 @@ public sealed class OnlineJobCombatStatusTextTests
 
     [Theory]
     // 开关 × 职业 × 技能树是否落下,外观按职业显示、物品全同步;有字体与无字体各一句
-    [InlineData(true, 2, true, "外观与城镇技能栏按职业显示，副本战斗为近战占位 · 全部已同步", "JOB LOOK AND SKILLS / MELEE PLACEHOLDER COMBAT / ALL SYNCED")]
-    [InlineData(true, 5, true, "外观与城镇技能栏按职业显示，副本战斗为近战占位 · 全部已同步", "JOB LOOK AND SKILLS / MELEE PLACEHOLDER COMBAT / ALL SYNCED")]
+    [InlineData(true, 2, true, "外观与城镇技能栏按职业显示，副本战斗按枪手射击 · 全部已同步", "JOB LOOK AND SKILLS / GUNNER SHOOTING COMBAT / ALL SYNCED")]
+    [InlineData(true, 5, true, "外观与城镇技能栏按职业显示，副本战斗按枪手射击 · 全部已同步", "JOB LOOK AND SKILLS / GUNNER SHOOTING COMBAT / ALL SYNCED")]
     [InlineData(true, 2, false, "外观按职业显示，副本战斗与技能暂按鬼剑士 · 技能未同步", "JOB LOOK / SWORDMAN COMBAT / SKILLS UNSYNCED")]
     [InlineData(true, 5, false, "外观按职业显示，副本战斗与技能暂按鬼剑士 · 技能未同步", "JOB LOOK / SWORDMAN COMBAT / SKILLS UNSYNCED")]
     [InlineData(false, 2, true, "外观与城镇技能栏按职业显示，副本战斗暂按鬼剑士 · 全部已同步", "JOB LOOK AND SKILLS / SWORDMAN COMBAT / ALL SYNCED")]
@@ -89,8 +90,8 @@ public sealed class OnlineJobCombatStatusTextTests
         OnlineHeroProfile profile = Hero(2, switchOn: true, lookByJob: true, skills: true, items: false);
         profile.ApplyItemSyncState(goldSynced: true, inventorySynced: false, equipsSynced: false);
 
-        Assert.Equal(PlaceholderCn + " · 道具/装备未同步", OnlineTownOverlay.StatusBadgeText(profile, true));
-        Assert.Equal(PlaceholderEn + " / ITEMS EQUIPS UNSYNCED", OnlineTownOverlay.StatusBadgeText(profile, false));
+        Assert.Equal(GunnerShotCn + " · 道具/装备未同步", OnlineTownOverlay.StatusBadgeText(profile, true));
+        Assert.Equal(GunnerShotEn + " / ITEMS EQUIPS UNSYNCED", OnlineTownOverlay.StatusBadgeText(profile, false));
     }
 
     // ------------------------------------------------------------------ 前缀与整句的各种形式
@@ -106,8 +107,8 @@ public sealed class OnlineJobCombatStatusTextTests
         Assert.Equal(OldCn, OnlineTownOverlay.LookByJobPrefix(true, false));
         Assert.Equal(OldEn, OnlineTownOverlay.LookByJobPrefix(false, false));
 
-        Assert.Equal(PlaceholderCn, OnlineTownOverlay.LookByJobPrefix(true, true, true));
-        Assert.Equal(PlaceholderEn, OnlineTownOverlay.LookByJobPrefix(false, true, true));
+        Assert.Equal(GunnerShotCn, OnlineTownOverlay.LookByJobPrefix(true, true, true));
+        Assert.Equal(GunnerShotEn, OnlineTownOverlay.LookByJobPrefix(false, true, true));
         Assert.Equal(SlayerCombatCn, OnlineTownOverlay.LookByJobPrefix(true, true, false));
         Assert.Equal(SlayerCombatEn, OnlineTownOverlay.LookByJobPrefix(false, true, false));
         Assert.Equal(OldCn, OnlineTownOverlay.LookByJobPrefix(true, false, true));          // 技能树没落下:按职业档案战斗也说老话
@@ -115,8 +116,8 @@ public sealed class OnlineJobCombatStatusTextTests
         Assert.Equal(OldCn, OnlineTownOverlay.LookByJobPrefix(true, false, false));
         Assert.Equal(OldEn, OnlineTownOverlay.LookByJobPrefix(false, false, false));
 
-        Assert.Equal(PlaceholderCn, OnlineTownOverlay.LookByJobMessage(true, true, true));
-        Assert.Equal("JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT IS A MELEE PLACEHOLDER", OnlineTownOverlay.LookByJobMessage(false, true, true));
+        Assert.Equal(GunnerShotCn, OnlineTownOverlay.LookByJobMessage(true, true, true));
+        Assert.Equal("JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT USES GUNNER SHOOTING", OnlineTownOverlay.LookByJobMessage(false, true, true));
         Assert.Equal(SlayerCombatCn, OnlineTownOverlay.LookByJobMessage(true, true, false));
         Assert.Equal("JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT AS SWORDMAN FOR NOW", OnlineTownOverlay.LookByJobMessage(false, true, false));
         Assert.Equal(OldCn, OnlineTownOverlay.LookByJobMessage(true, false, true));
@@ -129,8 +130,8 @@ public sealed class OnlineJobCombatStatusTextTests
     public void The_job_fallback_message_follows_the_job_combat_flag_only_with_the_look_by_job_and_the_synced_skills()
     {
         OnlineHeroProfile both = Hero(2, switchOn: true, lookByJob: true, skills: true);
-        Assert.Equal(PlaceholderCn, both.JobFallbackMessage(true));
-        Assert.Equal("JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT IS A MELEE PLACEHOLDER", both.JobFallbackMessage(false));
+        Assert.Equal(GunnerShotCn, both.JobFallbackMessage(true));
+        Assert.Equal("JOB LOOK AND TOWN SKILLS SHOWN; DUNGEON COMBAT USES GUNNER SHOOTING", both.JobFallbackMessage(false));
 
         OnlineHeroProfile off = Hero(2, switchOn: false, lookByJob: true, skills: true);
         Assert.Equal(SlayerCombatCn, off.JobFallbackMessage(true));
@@ -180,11 +181,11 @@ public sealed class OnlineJobCombatStatusTextTests
     [Fact]
     public void The_longest_new_chinese_badge_is_shown_in_full_one_pixel_smaller_just_like_the_old_one()
     {
-        // 新前缀与旧前缀一样是 9 个全角字(副本战斗为近战占位 / 副本战斗暂按鬼剑士),三样物品都没同步时整句同样是 483 像素(14 号字)、13 号字 446 像素
+        // 新前缀与旧前缀一样是 9 个全角字(副本战斗按枪手射击 / 副本战斗暂按鬼剑士),三样物品都没同步时整句同样是 483 像素(14 号字)、13 号字 446 像素
         var fonts = new SizedFonts();
         OnlineHeroProfile profile = Hero(2, switchOn: true, lookByJob: true, skills: true, items: false);
         string text = OnlineTownOverlay.StatusBadgeText(profile, true);
-        Assert.Equal(PlaceholderCn + " · 道具/装备/金币未同步", text);
+        Assert.Equal(GunnerShotCn + " · 道具/装备/金币未同步", text);
         Assert.Equal(483, Fonts.Measure(text, 14));                                    // 手算:32 个全角字 × 14 + 5 个半角字 × 7
         Assert.Equal(446, Fonts.Measure(text, 13));                                    // 32 × 13 + 5 × 6
 
@@ -202,7 +203,7 @@ public sealed class OnlineJobCombatStatusTextTests
         var fonts = new SizedFonts();
         OnlineHeroProfile profile = Hero(2, switchOn: true, lookByJob: true, skills: true);
         string text = OnlineTownOverlay.StatusBadgeText(profile, true);
-        Assert.Equal(PlaceholderCn + " · 全部已同步", text);
+        Assert.Equal(GunnerShotCn + " · 全部已同步", text);
         Assert.Equal(413, Fonts.Measure(text, 14));                                    // 28 × 14 + 3 × 7
 
         (SceneSprite bar, SceneSprite label) = Badge(new OverlayArt { Fonts = fonts }, profile);
@@ -220,7 +221,7 @@ public sealed class OnlineJobCombatStatusTextTests
         Assert.False(art.HasFonts);
         OnlineHeroProfile profile = Hero(2, switchOn: true, lookByJob: true, skills: true, items: false);
         string text = OnlineTownOverlay.StatusBadgeText(profile, false);
-        Assert.Equal(PlaceholderEn + " / ITEMS EQUIPS GOLD UNSYNCED", text);
+        Assert.Equal(GunnerShotEn + " / ITEMS EQUIPS GOLD UNSYNCED", text);
 
         SpriteFrame whole = new ShellPaint(art).Line(text, 14, ShellPaint.Ink, ShellPaint.Navy);
         (SceneSprite bar, SceneSprite label) = Badge(art, profile);
