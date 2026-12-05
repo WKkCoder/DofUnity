@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Dnf.Data;
 using Dnf.Net.Frame;
 using Dnf.Net.Session;
@@ -21,6 +22,20 @@ internal static class OnlineDungeonFlowGapKit
     public const int DungeonBId = 9102;
     public const int ReturnTownId = 1;
     public const int ReturnAreaId = 1;
+
+    /// <summary>
+    /// 场景台等待函数(<c>PumpUntil</c> / <c>PumpControllerUntil</c>,<see cref="Rig"/> 与 Rig4 共用)的真实时间下限:圈数预算(缺省 4000 圈,调用处常给 600~1500 圈)
+    /// 用完之后,真实时间也要过了这个下限才判超时。每圈逻辑时钟前进 20 毫秒、真睡约 2 毫秒,圈数与真实时间没有可靠的比例;而控制器的后台链路
+    /// (线程池上的停战斗任务、放独占收包、进图握手与回城串的真实窗口)只认真实时间,机器一忙就会比"600 圈 ≈ 1.2 秒"慢,
+    /// 只数圈数的预算会在后台任务还没走完时先判超时。条件成立仍由每一圈检查、立刻返回,通过路径不变;条件一直不成立仍然断言失败,只是晚一点。
+    /// </summary>
+    public static readonly TimeSpan PumpRealTimeFloor = TimeSpan.FromSeconds(30);
+
+    /// <summary>等待函数的循环条件:圈数预算还没用完,或真实时间还没到下限。</summary>
+    internal static bool KeepPumping(int iteration, int maxIterations, Stopwatch watch, TimeSpan floor)
+    {
+        return iteration < maxIterations || watch.Elapsed < floor;
+    }
 
     // ------------------------------------------------------------------------------------------------
     // 城镇世界替身(复制)
@@ -655,10 +670,13 @@ internal static class OnlineDungeonFlowGapKit
 
         /// <summary>
         /// 逻辑时钟每圈前进 20ms,轮询控制器与流程,直到条件成立;后台任务靠短暂让出时间片推进(只是等异步完成,不靠它排顺序)。
+        /// 圈数预算 <paramref name="maxIterations"/> 与真实时间下限 <paramref name="realTimeFloor"/>(缺省 <see cref="PumpRealTimeFloor"/>)都用尽、条件仍不成立才判超时。
         /// </summary>
-        public void PumpUntil(Func<bool> condition, int maxIterations = 4000)
+        public void PumpUntil(Func<bool> condition, int maxIterations = 4000, TimeSpan? realTimeFloor = null)
         {
-            for (int i = 0; i < maxIterations; i++)
+            TimeSpan floor = realTimeFloor ?? PumpRealTimeFloor;
+            var watch = Stopwatch.StartNew();
+            for (int i = 0; KeepPumping(i, maxIterations, watch, floor); i++)
             {
                 if (condition())
                 {
@@ -681,11 +699,13 @@ internal static class OnlineDungeonFlowGapKit
 
         /// <summary>
         /// 同 <see cref="PumpUntil"/>,但只轮询控制器(不推进房间与流程):想让"战斗任务先收场"这个顺序确定、
-        /// 不被房间每步的检查抢先判成网络中止时用。逻辑时钟照样每圈前进 20ms。
+        /// 不被房间每步的检查抢先判成网络中止时用。逻辑时钟照样每圈前进 20ms;超时规则同 <see cref="PumpUntil"/>(圈数与真实时间下限都用尽才判超时)。
         /// </summary>
-        public void PumpControllerUntil(Func<bool> condition, int maxIterations = 4000)
+        public void PumpControllerUntil(Func<bool> condition, int maxIterations = 4000, TimeSpan? realTimeFloor = null)
         {
-            for (int i = 0; i < maxIterations; i++)
+            TimeSpan floor = realTimeFloor ?? PumpRealTimeFloor;
+            var watch = Stopwatch.StartNew();
+            for (int i = 0; KeepPumping(i, maxIterations, watch, floor); i++)
             {
                 if (condition())
                 {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Dnf.Net.Frame;
 using Dnf.Net.Session;
 using Dnf.Net.Tests;
@@ -386,10 +387,15 @@ internal static class OnlineDungeonFlowGapR4Kit
             Assert.True(Flow.Poll());
         }
 
-        /// <summary>逻辑时钟每圈前进 20ms,轮询控制器与流程,直到条件成立(同上一轮 <see cref="Rig.PumpUntil"/>)。</summary>
-        public void PumpUntil(Func<bool> condition, int maxIterations = 4000)
+        /// <summary>
+        /// 逻辑时钟每圈前进 20ms,轮询控制器与流程,直到条件成立(同上一轮 <see cref="Rig.PumpUntil"/>)。
+        /// 圈数预算与真实时间下限(缺省 <see cref="PumpRealTimeFloor"/>)都用尽、条件仍不成立才判超时。
+        /// </summary>
+        public void PumpUntil(Func<bool> condition, int maxIterations = 4000, TimeSpan? realTimeFloor = null)
         {
-            for (int i = 0; i < maxIterations; i++)
+            TimeSpan floor = realTimeFloor ?? PumpRealTimeFloor;
+            var watch = Stopwatch.StartNew();
+            for (int i = 0; KeepPumping(i, maxIterations, watch, floor); i++)
             {
                 if (condition())
                 {
@@ -410,10 +416,12 @@ internal static class OnlineDungeonFlowGapR4Kit
             Assert.True(condition(), "Timed out waiting for online dungeon flow state; stage=" + Flow.Stage + " phase=" + Ctrl.Phase);
         }
 
-        /// <summary>同 <see cref="PumpUntil"/>,但只轮询控制器(不推进房间与流程)。</summary>
-        public void PumpControllerUntil(Func<bool> condition, int maxIterations = 4000)
+        /// <summary>同 <see cref="PumpUntil"/>(含超时规则),但只轮询控制器(不推进房间与流程)。</summary>
+        public void PumpControllerUntil(Func<bool> condition, int maxIterations = 4000, TimeSpan? realTimeFloor = null)
         {
-            for (int i = 0; i < maxIterations; i++)
+            TimeSpan floor = realTimeFloor ?? PumpRealTimeFloor;
+            var watch = Stopwatch.StartNew();
+            for (int i = 0; KeepPumping(i, maxIterations, watch, floor); i++)
             {
                 if (condition())
                 {
