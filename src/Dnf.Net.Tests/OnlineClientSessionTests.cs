@@ -1214,10 +1214,12 @@ public sealed class OnlineClientSessionTests
 
         // 22 次、每次隔 100 毫秒推一帧与心跳无关的通知,总长约 2.2 秒,是超时窗口(1 秒)的两倍多:
         // 空闲计时每收到一帧就重置的话,一次超时也不该报;不重置的话,约 1 秒时就会报。
+        // 推帧的节奏用同步睡眠定,不用 await Task.Delay:await 的续体要排线程池,池子被占满时续体可能晚到一秒左右,
+        // 两次推帧的间隔就超过了 1 秒的超时窗口,泵合法地报了超时(测试自己的节奏出了错,不是产品的错)。同步睡眠不经线程池。
         for (int i = 0; i < 22; i++)
         {
             pipe.Push(IdleNotice());
-            await Task.Delay(100);
+            Thread.Sleep(100);
             Assert.Empty(log.Reasons);
         }
         Assert.Equal(OnlineHeartbeatState.Running, client.HeartbeatState);
