@@ -45,6 +45,19 @@ public sealed class CombatScriptBoundsTests
         Assert.False(script.FirstMs <= 0.0 || script.FirstMs >= 0.0);       // NaN 与任何数比较都为假:空表不会被当成 0 毫秒起的窗口
     }
 
+    [Theory]
+    [InlineData("1:none,NaN:jump", 1000.0)]
+    [InlineData("NaN:jump,2:none", 2000.0)]
+    [InlineData("3:none,NaN:jump,1:attack", 3000.0)]
+    public void A_NaN_time_sorts_before_every_number_so_the_first_bound_is_NaN_whenever_any_item_is_NaN(string text, double expectedLastMs)
+    {
+        // 联网选项的时间表检查(OnlineAutoOptions)靠这一点:只要有一项时刻是 NaN,首项时刻就是 NaN,"首项 ≥ 0"那一道就把它挡住;
+        // 末项时刻的检查因此不会单独碰到 NaN(见 OnlineAutoOptionsKeysTests)
+        CombatScript script = CombatScript.Parse(text);
+        Assert.True(double.IsNaN(script.FirstMs));
+        Assert.Equal(expectedLastMs, script.LastMs);
+    }
+
     [Fact]
     public void Reading_the_bounds_does_not_change_what_poll_returns()
     {

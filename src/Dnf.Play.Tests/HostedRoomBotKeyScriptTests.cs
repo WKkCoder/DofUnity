@@ -134,6 +134,8 @@ public sealed class HostedRoomBotKeyScriptTests : IDisposable
     [InlineData("null")]
     [InlineData("empty-script")]
     [InlineData("nan-time-script")]
+    [InlineData("nan-first-with-a-finite-last")]
+    [InlineData("infinite-time-script")]
     [InlineData("window-far-in-the-future")]
     public void Without_a_usable_key_script_every_frame_is_identical_to_the_old_five_argument_loop(string variant)
     {
@@ -165,6 +167,9 @@ public sealed class HostedRoomBotKeyScriptTests : IDisposable
                 case "null": bot.KeyScript = null; break;
                 case "empty-script": bot.KeyScript = CombatScript.Parse(""); break;
                 case "nan-time-script": bot.KeyScript = CombatScript.Parse("NaN:jump,NaN:attack+holdx"); break;
+                // NaN 排在最前、末项是有限的 2 秒:窗口若按"[第 0 拍, 第 120 拍]"开出来,前两秒机器人的走位与出手都会被时间表盖掉——必须没有窗口
+                case "nan-first-with-a-finite-last": bot.KeyScript = CombatScript.Parse("NaN:attack,2:none"); break;
+                case "infinite-time-script": bot.KeyScript = CombatScript.Parse("Infinity:attack+holdx"); break;
                 case "window-far-in-the-future": bot.KeyScript = CombatScript.Parse("3000:attack+holdx,3600:none"); break;
                 default: throw new ArgumentOutOfRangeException(nameof(variant));
             }
