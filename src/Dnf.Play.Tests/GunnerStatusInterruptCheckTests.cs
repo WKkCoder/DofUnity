@@ -214,11 +214,45 @@ public sealed class GunnerStatusInterruptCheckTests
 
         Trace swing = Good();
         swing.HeldSwings[k] = 8;
-        RedWith(swing.Check(), "被打断之后受控的");
+        RedWith(swing.Check(), "被打断之后受控的 " + (C - 1) + " 步里有 1 步");        // 只有改动的那一步算"动了"(基准是第 1 步,不是别的一步)
 
         Trace swingDown = Good();                                                   // 出招次数往回退也是"变了"(`!=`,不是只看变大)
         swingDown.HeldSwings[k] = 6;
-        RedWith(swingDown.Check(), "被打断之后受控的");
+        RedWith(swingDown.Check(), "被打断之后受控的 " + (C - 1) + " 步里有 1 步");
+    }
+
+    [Fact]
+    public void ASwingCountThatJumpsOnTheFirstControlledStepAndStaysThereIsReportedOnTheFirstStepLineOnly()
+    {
+        // 基准是受控的第一步:出招次数在第 1 步就涨了、之后保持不变,"受控期间冻结"这一条不再重复报(它比的是第 1 步之后的变化)
+        Trace t = Good();
+        for (int k = 1; k <= C; k++)
+        {
+            t.HeldSwings[k] = 8;
+        }
+        List<(bool Ok, string What)> checks = t.Check();
+        RedWith(checks, "出招次数不该变");
+        Assert.DoesNotContain(Reds(checks), r => r.Contains("被打断之后受控的"));
+    }
+
+    [Fact]
+    public void TheExpiryStepItselfBelongsToTheControlAndNotToWhatComesAfterIt()
+    {
+        // (a) 到期那一步本身还在放旧招:受控期间冻结那条红(阶段变了),但"到期之后仍在放被打断的那一招"只看到期之后的步,不重复红
+        Trace stillSwinging = Good();
+        stillSwinging.Held[C] = Attack(30, 500);
+        stillSwinging.HeldSwings[C] = 7;
+        List<(bool Ok, string What)> checks = stillSwinging.Check();
+        RedWith(checks, "被打断之后受控的");
+        Assert.DoesNotContain(Reds(checks), r => r.Contains("仍在放被打断的那一招"));
+
+        // (b) 到期那一步本身出招次数就涨了、阶段计时不从 0 起:同样只算受控期间的事,不算"到期之后新的一招晚起"
+        Trace newSwingOnExpiry = Good();
+        newSwingOnExpiry.Held[C] = newSwingOnExpiry.Held[C] with { PhaseMs = 50 };
+        newSwingOnExpiry.HeldSwings[C] = 8;
+        checks = newSwingOnExpiry.Check();
+        RedWith(checks, "被打断之后受控的");
+        Assert.DoesNotContain(Reds(checks), r => r.Contains("新的一招没有从阶段计时 0 起"));
     }
 
     [Fact]
@@ -290,6 +324,14 @@ public sealed class GunnerStatusInterruptCheckTests
         waiting.Held[C + 1] = Stand(510, false);                                    // 到期后第一步还在站立(旧出招次数):不算接着播
         waiting.HeldSwings[C + 1] = 7;
         Green(waiting.Check());
+
+        foreach (MonsterPhase phase in new[] { MonsterPhase.Walk, MonsterPhase.Hurt, MonsterPhase.Dying })
+        {
+            Trace other = Good();                                                   // 到期后第一步在走 / 受击 / 垂死(旧出招次数):都不是"接着播被打断的那一招"
+            other.Held[C + 1] = other.Held[C + 1] with { Phase = phase };
+            other.HeldSwings[C + 1] = 7;
+            Assert.DoesNotContain(Reds(other.Check()), r => r.Contains("仍在放被打断的那一招"));
+        }
 
         Trace another = Good();
         another.HeldSwings[C + 2] = 9;                                              // 之后又是一招:出招次数继续往上也不碍事(阶段计时见下一条)
