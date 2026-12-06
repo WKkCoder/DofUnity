@@ -910,6 +910,17 @@ public sealed class GunnerStatusCheckTests
     }
 
     [Fact]
+    public void AnySingleHonestSampleOnItsOwnIsEnoughForTheDimensionCriterionToBeGreen()
+    {
+        // "至少取到一个等级"的边界另一侧:恰好一个样本不算少(`Count > 1` / `Count >= 2` 的过严写法必须红)
+        foreach (ChanceDimObs one in GoodDim())
+        {
+            Green(CheckChanceDimension(new List<ChanceDimObs> { one }, "x"));
+            Assert.Equal((0, 0), DimensionMismatches(new List<ChanceDimObs> { one }));
+        }
+    }
+
+    [Fact]
     public void TheDimensionLineSaysHowManyLevelsWereSampledOnEachSideAndHowManyPlacesDisagree()
     {
         Assert.Equal("怪物载荷几率量纲:职业 2 S33:取样 7 个等级,边界两侧各 7 次,0 处不符", ChanceDimensionLine(2, "S33", GoodDim()));
