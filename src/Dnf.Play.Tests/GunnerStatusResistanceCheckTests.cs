@@ -468,6 +468,10 @@ public sealed class GunnerStatusResistanceCheckTests
         OnlyRed(CheckLevelZero(GoodLevelZero() with { RollsConsumedByLevel0 = 3 }, "x"), "掷了 3 次骰");
         OnlyRed(CheckLevelZero(GoodLevelZero() with { ResultLevel1 = ActiveStatusApply.Ignored }, "x"), "状态等级为 1 的必中槽直接施加的结果是 Ignored,应是 Applied");
         OnlyRed(CheckLevelZero(GoodLevelZero() with { ResultLevel1 = ActiveStatusApply.Missed }, "x"), "状态等级为 1 的必中槽直接施加的结果是 Missed,应是 Applied");
+        // 对照槽要恰好是 Applied:身上已有同种状态的 Refreshed / Kept(取样没有清干净)也不对;掷骰次数为负同样不是 0
+        OnlyRed(CheckLevelZero(GoodLevelZero() with { ResultLevel1 = ActiveStatusApply.Refreshed }, "x"), "状态等级为 1 的必中槽直接施加的结果是 Refreshed,应是 Applied");
+        OnlyRed(CheckLevelZero(GoodLevelZero() with { ResultLevel1 = ActiveStatusApply.Kept }, "x"), "状态等级为 1 的必中槽直接施加的结果是 Kept,应是 Applied");
+        OnlyRed(CheckLevelZero(GoodLevelZero() with { RollsConsumedByLevel0 = -1 }, "x"), "掷了 -1 次骰");
     }
 
     [Fact]
