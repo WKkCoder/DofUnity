@@ -79,11 +79,12 @@ public sealed class GunnerAttackCheckM5b1WorldTests : IDisposable
     /// <paramref name="tweak"/> 在每个新会话造好之后改它(塞故障);<paramref name="cutOf"/> 把请求里"少学哪个"换成别的(世界不照请求造);
     /// <paramref name="levels"/> 给 S58、S33、S30 的等级(缺省都是 2,"S30 零级"那一刀是 0);<paramref name="record"/> 记下每次请求;<paramref name="refuse"/> 对返回真的请求造不出会话;
     /// <paramref name="damageModel"/> 为真(缺省)时战斗会话走原版伤害公式(<see cref="RoomCombatSession.UsesFormulaDamage"/>:有攻击面板与公式常量时生产路径就是它,伤害数字随"等级列"变);
-    /// 为假时是占位伤害(旧测试台的缺省):表读错了伤害也不变,只剩动画时长看得出。
+    /// 为假时是占位伤害(旧测试台的缺省):表读错了伤害也不变,只剩动画时长看得出;
+    /// <paramref name="gun"/> 是主角穿的合成枪的下标(缺省 0:命中不停顿;1 号枪的武器命中表一项带 44 毫秒停顿,命中时主角被定住,与本机数据里每把枪的样子一致)。
     /// </summary>
     private AttackWorld World(int job, Action<AttackRig, AttackSessionRequest> tweak = null, IReadOnlyDictionary<string, int> ids = null, RoomMap map = null,
         Func<SessionCut, SessionCut> cutOf = null, Func<AttackSessionRequest, (int L58, int L33, int L30)> levels = null, List<AttackSessionRequest> record = null,
-        Func<AttackSessionRequest, bool> refuse = null, bool damageModel = true)
+        Func<AttackSessionRequest, bool> refuse = null, bool damageModel = true, int gun = 0)
     {
         return new AttackWorld
         {
@@ -109,7 +110,7 @@ public sealed class GunnerAttackCheckM5b1WorldTests : IDisposable
                 (int l58, int l33, int l30) = levels != null ? levels(request) : (2, 2, cut == SessionCut.LenderZero ? 0 : 2);
                 int[] xs = request.MonsterDx.Select(dx => (int)AttackRig.StartX + dx).ToArray();
                 AttackRig rig = AttackRig.Create(
-                    job, 0, xs, level58: l58, level33: l33, vitals: request.Vitals, learnBuff: true,
+                    job, gun, xs, level58: l58, level33: l33, vitals: request.Vitals, learnBuff: true,
                     learnS30: cut != SessionCut.LenderMissing, level30: l30,
                     learnS31: cut != SessionCut.WithoutS31, level31: 3,
                     map: map ?? GunnerLookWorld.WalkableMap(), damageModel: damageModel);
@@ -805,5 +806,91 @@ public sealed class GunnerAttackCheckM5b1WorldTests : IDisposable
         Assert.Contains(single, r => r.MonsterDx[0] == 260);                    // 没命中那一个
         Assert.Contains(single, r => r.MonsterDx[0] != 260 && r.MonsterDx[0] > 0);   // 够得着的
         Assert.All(single, r => Assert.Equal(SessionCut.None, r.Cut));
+    }
+
+    // ------------------------------------------------------------------ (4) 本机数据里主角一击打死普通怪:保持阶段的样本要摆挨得住的怪
+
+    /// <summary>
+    /// 把合成世界造得像本机数据:主角取等级上限,一击就把房间里的普通怪打死(血压到 1);只有请求里要"挨得住一击"(<see cref="AttackSessionRequest.Tough"/>)的怪保持原来的血。
+    /// </summary>
+    private static Action<AttackRig, AttackSessionRequest> OrdinaryMonstersDieInOneHit()
+    {
+        return (rig, request) =>
+        {
+            if (!request.Tough)
+            {
+                foreach (MonsterActor m in rig.S.Monsters)
+                {
+                    m.ActSelf.SetHp(1);
+                }
+            }
+        };
+    }
+
+    [Fact]
+    public void TheHoldAndHoldBusySamplesAskForToughMonstersAndNoOtherSampleDoes()
+    {
+        var record = new List<AttackSessionRequest>();
+        Outcome o = Run(World(Gunner, record: record));
+        Assert.Equal(0, o.Tally.Failures);
+
+        // 保持采样 6 个(S31 的五个情景 + S30 不保持)、保持中按键 5 个(合成世界里四个成员与一个非成员 S21;本机数据里还有 S04):
+        // 都没有生命魔法值、只有一个怪、不截断
+        List<AttackSessionRequest> tough = record.Where(r => r.Tough).ToList();
+        Assert.Equal(6 + 5, tough.Count);
+        Assert.All(tough, r =>
+        {
+            Assert.False(r.Vitals);
+            Assert.Single(r.MonsterDx);
+            Assert.Equal(SessionCut.None, r.Cut);
+        });
+        Assert.Single(tough, r => r.MonsterDx[0] == 260);                               // 没命中的那一个摆在范围之外
+        Assert.Equal(6 + 5 - 1, tough.Count(r => r.MonsterDx[0] != 260 && r.MonsterDx[0] > 0));   // 其余的摆在够得着的距离
+        // 别的采样(命中、借表、前冲、出身、回归、互斥与状态)都不要求怪挨得住:怪物就是房间里原来的怪
+        Assert.Equal(record.Count - (6 + 5), record.Count(r => !r.Tough));
+        Assert.DoesNotContain(record, r => r.Tough && r.Vitals);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void WhenTheHeroKillsOrdinaryMonstersInOneHitTheHoldSamplesStillRunBecauseTheyAskForToughOnes(int job)
+    {
+        // 本机数据的样子:普通怪一击就死。保持阶段只对仍存活的目标触发,所以保持类的样本若不要"挨得住的怪"就一项也摆不出来
+        Outcome o = Run(World(job, OrdinaryMonstersDieInOneHit()));
+        Assert.True(o.Tally.Failures == 0, o.Dump);
+        Assert.Equal(HealthyChecks, o.Tally.Checks);
+        Assert.Equal(AllItems, o.Keys);
+        Assert.All(o.Verdicts, v => Assert.True(v.Ok, v.Key));
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void WhenEveryHitFreezesTheHeroTheHoldBusyItemWaitsOutTheFreezeAndTheWholeCheckStaysGreen(int job)
+    {
+        // 本机数据里每把枪的命中都有停顿:主角被定住时按下的键存着、停顿结束才生效。合成世界里 1 号枪的武器命中表带 44 毫秒停顿,
+        // 保持中按键的样本不等停顿过去,读到的就是上一次放技能的结果(已放出),被挡住的判据白白变红
+        Outcome o = Run(World(job, gun: 1));
+        Assert.True(o.Tally.Failures == 0, o.Dump);
+        Assert.Equal(HealthyChecks, o.Tally.Checks);
+        Assert.Equal(AllItems, o.Keys);
+        Assert.All(o.Verdicts, v => Assert.True(v.Ok, v.Key));
+    }
+
+    [Fact]
+    public void WhenEvenTheToughMonstersDieInOneHitEveryHoldItemIsReportedAsNotSampledWithTheOneHitReason()
+    {
+        // 世界不照"挨得住"造(怪一律一击就死):保持阶段进不去,保持类的各项记成"探测没跑成"并带上原因;没命中不保持这一项本来就不需要活着的目标,仍然绿
+        Outcome o = Run(World(Gunner, (rig, request) =>
+        {
+            foreach (MonsterActor m in rig.S.Monsters)
+            {
+                m.ActSelf.SetHp(1);
+            }
+        }));
+        AssertReds(o, HoldAlive, HoldTaken, HoldDead, HoldInterrupted, HoldLender, HoldBusy);
+        AssertReasons(o, "的探测没跑成:前方的怪被一击打死了", "的探测没跑成:S31 没进保持阶段,保持中按键的样本摆不出");
+        Assert.Equal(5 + 5, o.Tally.Failures);                    // 五个保持采样(S31 的四个有活目标的情景 + S30 不保持)+ 五个保持中按键,每个样本一条
     }
 }

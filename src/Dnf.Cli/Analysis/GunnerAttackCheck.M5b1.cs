@@ -619,7 +619,7 @@ internal static partial class GunnerAttackCheck
     }
 
     /// <summary>
-    /// 保持阶段采样:怪物摆在前方 <paramref name="gap"/>(<see cref="HoldScenario.NoHit"/> 摆在范围之外)、主角没有生命魔法值、交接缝换成记录用的替身
+    /// 保持阶段采样:怪物(<see cref="AttackSessionRequest.Tough"/>:挨得住一击的)摆在前方 <paramref name="gap"/>(<see cref="HoldScenario.NoHit"/> 摆在范围之外)、主角没有生命魔法值、交接缝换成记录用的替身
     /// (<see cref="HoldScenario.AliveTaken"/> 回答 true,其余回答 false),放一次 <paramref name="label"/>,走到进入保持阶段(或技能结束)。
     /// 进入之后:(<see cref="HoldScenario.Interrupted"/>)主角挨一下打断、再走 <see cref="HoldInterruptSteps"/> 步;(<see cref="HoldScenario.Dead"/>)先把被跟踪的怪杀死;
     /// 然后走 (最短保持 - 1) 毫秒记调用次数、再走 1 毫秒记调用次数与上下文、再走 <see cref="HoldLaterSteps"/> 步记调用次数与结束时状态。
@@ -627,7 +627,7 @@ internal static partial class GunnerAttackCheck
     /// </summary>
     internal static HoldObs SampleHold(AttackWorld w, string label, int gap, HoldScenario scenario, int minHoldMs)
     {
-        Probe p = Open(w, false, scenario == HoldScenario.NoHit ? w.FarDx : gap);
+        Probe p = Open(w, new AttackSessionRequest(false, new[] { scenario == HoldScenario.NoHit ? w.FarDx : gap }, Tough: true));
         HeroSkillSlot slot = SlotOf(p, w, label);
         var recorder = new HoldRecorder { Answer = scenario == HoldScenario.AliveTaken };
         p.S.AuxHandover = recorder;
@@ -751,12 +751,32 @@ internal static partial class GunnerAttackCheck
     }
 
     /// <summary>
+    /// 等主角不再被命中停顿(E-077)定住(最多 <see cref="HoldCap"/> 步),返回走了几步;到上限还在停顿记成探测没跑成。停顿里按下的键存起来、停顿结束才生效,
+    /// 那些步里没有放技能的判定,读到的"最近一次放技能的结果"还是上一次放出去的(已放出),不是这次按键的结果:所以保持中按键要等停顿过去再按
+    /// (本机数据里每把枪的命中都有停顿;合成世界里有停顿的是 1 号枪)。
+    /// </summary>
+    internal static int WaitOutHeroPause(Probe p, string what)
+    {
+        int steps = 0;
+        while (p.S.HeroPauseMs > 0.0)
+        {
+            if (steps >= HoldCap)
+            {
+                throw new SampleFailed(what + " 的命中停顿一直没有结束,保持中按键的样本摆不出");
+            }
+            p.Tick();
+            steps++;
+        }
+        return steps;
+    }
+
+    /// <summary>
     /// 互斥采样:没有保持阶段的情景(<paramref name="duringHold"/> 为假)里怪物在范围之外、主角有生命魔法值:满蓝放 <paramref name="first"/>,再走几步,满蓝按 <paramref name="second"/>;
-    /// 保持情景里怪物摆在前方 <paramref name="gap"/>、主角没有生命魔法值(不被怪物打断):放 <paramref name="first"/> 并走到进入保持阶段,马上按 <paramref name="second"/>(魔法值观察为 0)。
+    /// 保持情景里怪物(<see cref="AttackSessionRequest.Tough"/>:挨得住一击的)摆在前方 <paramref name="gap"/>、主角没有生命魔法值(不被怪物打断):放 <paramref name="first"/> 并走到进入保持阶段,马上按 <paramref name="second"/>(魔法值观察为 0)。
     /// </summary>
     internal static BusyObs SampleBusy(AttackWorld w, string first, string second, bool duringHold, int gap)
     {
-        Probe p = duringHold ? Open(w, false, gap) : Open(w, true, w.FarDx);
+        Probe p = duringHold ? Open(w, new AttackSessionRequest(false, new[] { gap }, Tough: true)) : Open(w, true, w.FarDx);
         HeroSkillSlot a = SlotOf(p, w, first);
         HeroSkillSlot b = SlotOf(p, w, second);
         HeroVitals? v = duringHold ? null : VitalsOf(p);
@@ -777,6 +797,7 @@ internal static partial class GunnerAttackCheck
                 }
                 p.Tick();
             }
+            WaitOutHeroPause(p, first);
         }
         else
         {

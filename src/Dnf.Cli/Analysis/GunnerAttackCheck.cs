@@ -58,6 +58,12 @@ internal static partial class GunnerAttackCheck
     /// <summary>怪物离主角多远(像素)才算"范围之外":远到技能与子弹都够不着,放技能与开枪链期间它不动、也不挨打。</summary>
     internal const int FarDistance = 600;
 
+    /// <summary>
+    /// 要挨得住一击的怪(<see cref="AttackSessionRequest.Tough"/>)的生命上限加多少点:远大于主角任何一击能打出的数(占位伤害一击只有几百),
+    /// 走怪物脚本里 [APPENDAGE] 改生命上限的同一条路(<see cref="MonsterActor.AddStatAppendage"/>),不依赖房间里是哪种怪、基础属性表怎么写。
+    /// </summary>
+    internal const int ToughHpBonus = 1_000_000_000;
+
     /// <summary>位置比较的容差(像素):对象的前向距离与高度都用整数像素,浮点往返最多差到这个量级。</summary>
     internal const int PositionTolerancePx = 1;
 
@@ -326,8 +332,12 @@ internal static partial class GunnerAttackCheck
         LenderZero = 3,
     }
 
-    /// <summary>造会话的请求:主角有没有生命魔法;怪物摆在主角出生点朝向一侧的哪些距离上(像素,同一深度);少学哪些技能(缺省都学)。</summary>
-    internal readonly record struct AttackSessionRequest(bool Vitals, IReadOnlyList<int> MonsterDx, SessionCut Cut = SessionCut.None);
+    /// <summary>
+    /// 造会话的请求:主角有没有生命魔法;怪物摆在主角出生点朝向一侧的哪些距离上(像素,同一深度);少学哪些技能(缺省都学);
+    /// Tough 为真时怪物要挨得住主角的一击(保持阶段只对仍存活的目标触发,核对要有活着的目标:本机数据里主角取等级上限,普通怪一击就死,
+    /// 房间里的首领类怪物也一样;命令行里这样的怪把生命上限加到 <see cref="ToughHpBonus"/> 点并补满血;缺省是房间里原来的怪)。
+    /// </summary>
+    internal readonly record struct AttackSessionRequest(bool Vitals, IReadOnlyList<int> MonsterDx, SessionCut Cut = SessionCut.None, bool Tough = false);
 
     /// <summary>
     /// 一个(职业 × 枪)格子的会话来源:<see cref="Make"/> 造会话(联网主角穿这把枪、学会本批全部技能与两个非成员,各占一个快捷格),
@@ -1122,7 +1132,8 @@ internal static partial class GunnerAttackCheck
 
     /// <summary>
     /// 联网主角进度穿上 <paramref name="rig"/> 的武器、经服务端技能树把 <paramref name="picks"/> 全部学到并依次放进快捷格 0、1、2……,
-    /// 怪物摆在出生点朝向一侧(与 <see cref="GunnerWireCheck.Rig.FarPlan"/> 同一个摆法),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
+    /// 怪物摆在出生点朝向一侧(与 <see cref="GunnerWireCheck.Rig.FarPlan"/> 同一个摆法;请求里 <see cref="AttackSessionRequest.Tough"/> 为真时再让怪物挨得住一击,
+    /// 见 <see cref="MakeMonstersTough"/>),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
     /// </summary>
     internal static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, AttackSessionRequest request)
     {
@@ -1163,7 +1174,24 @@ internal static partial class GunnerAttackCheck
         if (session != null)
         {
             GunnerShoot.ApplyScatterPolicy(session, false);
+            if (request.Tough)
+            {
+                MakeMonstersTough(session);
+            }
         }
         return session;
+    }
+
+    /// <summary>
+    /// 让会话里的每只怪物挨得住主角的一击:生命上限加 <see cref="ToughHpBonus"/> 点(怪物脚本 [APPENDAGE] 改 [hp max] 的同一条路,来源是它自己),再把当前生命补满
+    /// (加上限不会自己补当前生命)。只改血量,不动位置、类别、动作与别的数值。
+    /// </summary>
+    internal static void MakeMonstersTough(RoomCombatSession session)
+    {
+        foreach (MonsterActor m in session.Monsters)
+        {
+            m.AddStatAppendage(new StatChange(StatChangeTypes.HpMax, false, ToughHpBonus), 0, m.ActSelf);
+            m.ActSelf.SetHp(m.HpMax);
+        }
     }
 }
