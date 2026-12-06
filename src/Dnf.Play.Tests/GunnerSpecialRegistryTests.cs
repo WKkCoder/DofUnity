@@ -341,6 +341,15 @@ public class GunnerSpecialRegistryTests
         Assert.Throws<ArgumentOutOfRangeException>(() => SkillRecipes.GunnerSpecialS48(0, 900301));
     }
 
+    /// <summary>S48 工厂的别名号下界:只要为正就收。最小的正数 1 是合法的被别名技能号,不被当成"不是别名"拒绝(0 与负数在上一个用例里被拒)。</summary>
+    [Fact]
+    public void TheSmallestPositiveAliasNumberIsAcceptedByTheS48Factory()
+    {
+        GunnerSpecialShotSpec spec = SkillRecipes.GunnerSpecialS48(900303, 1);
+
+        Assert.Equal((900303, 1, true), (spec.SkillId, spec.AliasOfSkillId, spec.IsAlias));
+    }
+
     [Fact]
     public void PlaceholderCountOfNothingIsZeroAndOtherwiseTheLengthOfTheUnwiredList()
     {

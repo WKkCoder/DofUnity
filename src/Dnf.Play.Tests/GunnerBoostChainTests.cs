@@ -598,6 +598,28 @@ public class GunnerBoostChainTests : IDisposable
         Assert.Equal((GroundShotStep.Burst, 2), (rig.Hero.GroundShotStep, rig.Hero.GroundShotCount));
     }
 
+    /// <summary>
+    /// 没有技能数据的变速槽(合成的槽;产品建槽的路径里技能数据恒在)经 <c>HeroSkills.Cast</c> 放出时,速度加项按 0:速度仍是方案速度 1.0,
+    /// 第一挥恰在动画长度(200 毫秒)结束;加项被误当 1 时(1001‰)第一挥会提前 0.2 毫秒结束,亚毫秒探针分得出。
+    /// </summary>
+    [Fact]
+    public void ABoostSlotWithoutSkillDataAddsNothingToTheSwingSpeed()
+    {
+        var rig = NewRig();
+        var spec = new GunnerSpecialShotSpec(SpecialChainRig.Skill, GunnerSpecialShotSpec.NoColumn, GunnerSpecialShotSpec.NoColumn, GunnerSpecialShotSpec.NoColumn,
+            GunnerSpecialShotSpec.NoColumn, false, swingAddColumn: 0);
+        var slot = new HeroSkillSlot(SkillKeys.A, SpecialChainRig.Skill, 1, null) { Shot = spec };
+        var skills = new HeroSkills(new[] { slot }, null, JobCombatProfile.GunnerJob);
+
+        Assert.Equal(SkillCastResult.Cast, skills.Cast(slot, rig.Hero));
+
+        rig.Step(deltaMs: 199.97);
+        Assert.Equal(GroundShotStep.Swing1, rig.Hero.GroundShotStep);
+
+        rig.Step(deltaMs: 0.06);
+        Assert.Equal(GroundShotStep.Burst, rig.Hero.GroundShotStep);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
