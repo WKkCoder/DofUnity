@@ -135,5 +135,29 @@ namespace Dnf.Play
             copy.UnwiredColumns = new List<UnwiredColumn>(items ?? throw new ArgumentNullException(nameof(items))).AsReadOnly();
             return copy;
         }
+
+        /// <summary>
+        /// 借表(神枪手线 M5b-1,E-595、E-598):这条配方取"等级列"——伤害百分比、固定值、动画变速("发动速度增加率"列)、怪物状态载荷——用的是另一条技能的 .skl 与学到的等级
+        /// (状态 0x14 的 S31 直放取 S30 的技能信息与等级)。0 = 用自己的(缺省,既有配方全是,行为与以前逐位一致)。
+        /// 借表只管"等级列"这一类取数:耗蓝、冷却、被动威力倍率与自己的 .skl 无关,仍是自己的。被借的技能没学会(等级不大于 0)或读不到定义时,这条技能放不出(<see cref="SkillCastResult.NotBound"/>,推)。
+        /// </summary>
+        public int TableSkillId { get; private set; }
+
+        /// <summary>复制一份并写上借表的技能号(必须是正数、不能是自己;不影响原配方对象)。</summary>
+        public SkillRecipe WithTableSkill(int tableSkillId)
+        {
+            if (tableSkillId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(tableSkillId), "借表的技能号要是正数(不借表就不调这个方法)");
+            }
+            if (tableSkillId == SkillId)
+            {
+                throw new ArgumentException("借自己的表没有意义", nameof(tableSkillId));
+            }
+            SkillRecipe copy = (SkillRecipe)MemberwiseClone();
+            copy.TableSkillId = tableSkillId;
+            return copy;
+        }
+
     }
 }

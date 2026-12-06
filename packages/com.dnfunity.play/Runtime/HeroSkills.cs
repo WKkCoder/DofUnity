@@ -81,6 +81,23 @@ namespace Dnf.Play
         public SkillRecipe Recipe { get; internal set; }
 
         /// <summary>
+        /// 借表配方(<see cref="SkillRecipe.TableSkillId"/> 不为 0,神枪手线 M5b-1)被借的那条技能的 .skl:建槽时由技能簿查到,查不到为 null;不是借表配方恒为 null。
+        /// </summary>
+        public SkillDef TableDef { get; internal set; }
+
+        /// <summary>借表配方被借的那条技能学到的等级(技能簿里的等级,没学会为 0);不是借表配方恒为 0。</summary>
+        public int TableLevel { get; internal set; }
+
+        /// <summary>这个槽取"等级列"(伤害百分比、固定值、动画变速、怪物状态载荷)用的技能定义:借表配方是被借技能的(<see cref="TableDef"/>),其余槽是自己的 <see cref="Def"/>。</summary>
+        public SkillDef ColumnDef => Recipe != null && Recipe.TableSkillId != 0 ? TableDef : Def;
+
+        /// <summary>这个槽取"等级列"用的等级:借表配方是被借技能的(<see cref="TableLevel"/>),其余槽是自己的 <see cref="Level"/>。</summary>
+        public int ColumnLevel => Recipe != null && Recipe.TableSkillId != 0 ? TableLevel : Level;
+
+        /// <summary>借表配方,但被借的那条技能没学会(等级不大于 0)或读不到定义:这个槽放不出(<see cref="SkillCastResult.NotBound"/>,不耗蓝、不进冷却)。</summary>
+        public bool TableMissing => Recipe != null && Recipe.TableSkillId != 0 && (TableDef == null || TableLevel <= 0);
+
+        /// <summary>
         /// 这个技能在射击链(枪手地面普攻 5 步链)里的取消类别(神枪手线 M5a):建槽时取自职业作用域的普通配方登记(<see cref="SkillRecipes.ShotCancelOf"/>),
         /// 没登记为 <see cref="GunnerShotCancelClass.None"/>(链里放不出)。会话据此回答主角的 <see cref="TownHero.ShotCancelGate"/>。
         /// </summary>
@@ -563,23 +580,34 @@ namespace Dnf.Play
                 slot.PassiveSkillLevelOf = levelOf;
                 slot.PassiveResolveSkill = resolve;
                 slot.StagePassivePowerRateAtBuild = powerRate;
+                // 借表(M5b-1):配方登记了借表的技能号时,所有"等级列"取数(伤害百分比、固定值、怪物状态载荷;动画变速在 StageRateScale)都用被借技能的 .skl 与学到的等级;
+                // 没登记就是自己的,与以前逐位一致。被动威力倍率(上面)仍按自己的技能号算;耗蓝与冷却在 HeroSkillSlot 构造时已按自己的 .skl 定下。
+                SkillDef columnDef = def;
+                int columnLevel = slot.Level;
+                if (recipe.TableSkillId != 0)
+                {
+                    columnDef = resolve(recipe.TableSkillId);
+                    columnLevel = levelOf(recipe.TableSkillId);
+                    slot.TableDef = columnDef;
+                    slot.TableLevel = columnLevel;
+                }
                 // 怪物侧状态载荷(MS-1:S33 的眩晕三列;配方没有登记就是空表):这个技能建出来的每一击都带同一份
-                ActiveStatusEntry[] monsterStatuses = MonsterStatusRules.FromRecipe(recipe, def, slot.Level);
+                ActiveStatusEntry[] monsterStatuses = MonsterStatusRules.FromRecipe(recipe, columnDef, columnLevel);
                 var strikes = new List<HeroStrikeInfo>();
                 foreach (SkillStageSpec stage in recipe.Stages)
                 {
                     if (stage.HasOwnStrike)
                     {
                         strikes.Add(WithMonsterStatuses(HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(stage.AttackInfoIndex))
-                            .WithSkillDamage(StageRate(recipe, strikes.Count, def, stage, ScaleLevel(def, slot.Level, stage.DamageRateColumn, powerRate)),
-                                ScaleLevel(def, slot.Level, stage.DamageFixedColumn, powerRate)), monsterStatuses));
+                            .WithSkillDamage(StageRate(recipe, strikes.Count, columnDef, stage, ScaleLevel(columnDef, columnLevel, stage.DamageRateColumn, powerRate)),
+                                ScaleLevel(columnDef, columnLevel, stage.DamageFixedColumn, powerRate)), monsterStatuses));
                     }
                     else if (stage.DamageRateColumn >= 0 || stage.DamageFixedColumn >= 0)
                     {
                         // 空中攻击强化等:身体沿用别的攻击信息,但伤害列仍取 .skl(E-150)
                         strikes.Add(WithMonsterStatuses(new HeroStrikeInfo(0, 0, false).WithSkillDamage(
-                            StageRate(recipe, strikes.Count, def, stage, ScaleLevel(def, slot.Level, stage.DamageRateColumn, powerRate)),
-                            ScaleLevel(def, slot.Level, stage.DamageFixedColumn, powerRate)), monsterStatuses));
+                            StageRate(recipe, strikes.Count, columnDef, stage, ScaleLevel(columnDef, columnLevel, stage.DamageRateColumn, powerRate)),
+                            ScaleLevel(columnDef, columnLevel, stage.DamageFixedColumn, powerRate)), monsterStatuses));
                     }
                     else
                     {
@@ -603,7 +631,7 @@ namespace Dnf.Play
                         int rateColumn = ev.DamageRateColumn >= 0 ? ev.DamageRateColumn : stage.DamageRateColumn;
                         int fixedColumn = ev.DamageFixedColumn >= 0 ? ev.DamageFixedColumn : stage.DamageFixedColumn;
                         perEvent.Add(WithMonsterStatuses(HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(atk))
-                            .WithSkillDamage(ScaleLevel(def, slot.Level, rateColumn, powerRate), ScaleLevel(def, slot.Level, fixedColumn, powerRate)), monsterStatuses));
+                            .WithSkillDamage(ScaleLevel(columnDef, columnLevel, rateColumn, powerRate), ScaleLevel(columnDef, columnLevel, fixedColumn, powerRate)), monsterStatuses));
                     }
                     flagStrikes.Add(perEvent);
                 }
@@ -613,7 +641,7 @@ namespace Dnf.Play
                     // 蓄力跳跃类技能:重武装窗口的攻击信息取 [etc attack info] 的另一项,伤害数用跳跃段的两列(证据 E-138)
                     SkillStageSpec jump = recipe.Stages[1];
                     slot.HopRepeatStrike = WithMonsterStatuses(HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(recipe.Hop.RepeatAttackInfoIndex))
-                        .WithSkillDamage(ScaleLevel(def, slot.Level, jump.DamageRateColumn, powerRate), ScaleLevel(def, slot.Level, jump.DamageFixedColumn, powerRate)), monsterStatuses);
+                        .WithSkillDamage(ScaleLevel(columnDef, columnLevel, jump.DamageRateColumn, powerRate), ScaleLevel(columnDef, columnLevel, jump.DamageFixedColumn, powerRate)), monsterStatuses);
                 }
                 // 放出的被动对象:攻击信息取对象 .obj 的 [attack info],伤害数取 [level info] 当前等级的两列(证据 E-135)
                 var objectStrikes = new List<HeroStrikeInfo>();
@@ -621,7 +649,7 @@ namespace Dnf.Play
                 {
                     Dnf.Game.PassiveObjectDef objectDef = data.GetPassiveObject(o.ObjectId);
                     objectStrikes.Add(WithMonsterStatuses(HeroStrikeInfo.Read(data, objectDef?.AttackInfoPath)
-                        .WithSkillDamage(ScaleLevel(def, slot.Level, o.DamageRateColumn, powerRate), ScaleLevel(def, slot.Level, o.DamageFixedColumn, powerRate)), monsterStatuses));
+                        .WithSkillDamage(ScaleLevel(columnDef, columnLevel, o.DamageRateColumn, powerRate), ScaleLevel(columnDef, columnLevel, o.DamageFixedColumn, powerRate)), monsterStatuses));
                 }
                 slot.ObjectStrikes = objectStrikes;
                 var paths = new List<string>();
@@ -924,6 +952,12 @@ namespace Dnf.Play
                 // 本项目里槽只给学会了的技能建(技能簿的快捷栏与指令槽都要求等级 ≥ 1,槽的等级下限也是 1),所以"槽在"就等于"等级 > 0",不另写一个够不着的等级分支
                 return SkillCastResult.NotBound;
             }
+            if (slot.TableMissing)
+            {
+                // 借表的技能(M5b-1,S31 借 S30 的技能信息与等级):被借的那条技能没学会(等级不大于 0)或读不到定义,键无反应——不耗蓝、不进冷却【推,E-598】。
+                // 与别名技能不同,这里查的是技能簿里被借技能的等级(建槽时记下),不要求它在快捷栏里有槽
+                return SkillCastResult.NotBound;
+            }
             if (!slot.Ready)
             {
                 return SkillCastResult.Cooldown;
@@ -1145,7 +1179,7 @@ namespace Dnf.Play
                 return 1.0;
             }
             int swingPermille = source.Kind == SkillRateKind.SwingPermille ? SwingPermilleOf(hero) : SkillRateRules.NeutralPermille;
-            return SkillRateRules.RateScaleOf(source, slot.Def, slot.Level, swingPermille, hero.AttackAnimationRate);
+            return SkillRateRules.RateScaleOf(source, slot.ColumnDef, slot.ColumnLevel, swingPermille, hero.AttackAnimationRate);      // 借表配方取被借技能的表与等级(M5b-1),其余就是自己的
         }
 
         /// <summary>
