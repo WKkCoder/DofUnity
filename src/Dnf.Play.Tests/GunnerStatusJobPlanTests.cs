@@ -153,8 +153,8 @@ public sealed class GunnerStatusJobPlanTests
     [Fact]
     public void AFreezePickWhoseSkillIsNotInTheCatalogIsKeptButNotSampled()
     {
-        // 找要放的技能给了技能号 777 的 S05,但技能目录里没有这个技能:要放的技能保留,不抽查冰冻(没有技能数据可取列)、不抛异常
-        var pick = new GunnerWireCheck.Pick { Label = "S05", SkillId = 777, Level = 3, Ammo = true };
+        // 找要放的技能给了一个技能目录里没有的技能号的 S05:要放的技能保留,不抽查冰冻(没有技能数据可取列)、不抛异常
+        var pick = new GunnerWireCheck.Pick { Label = "S05", SkillId = AbsentSkill, Level = 3, Ammo = true };
         (JobPlan plan, GunnerShoot.Tally tally, string[] lines) = Plan(new[] { StunEntry() }, new[] { FreezeEntry() }, Catalog(Def(StunSkill)), _ => pick);
         Assert.Equal(new[] { StunLine }, lines);
         Assert.Equal((5, 0), (tally.Checks, tally.Failures));

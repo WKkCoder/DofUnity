@@ -149,6 +149,36 @@ public sealed partial class GunnerStatusCheckWorldTests
         Assert.Null(SampleInterrupt(scoutShifted, ActiveStatusKind.Stun, 60));
     }
 
+    [Fact]
+    public void EachOfTheThreeSameMomentConditionsIsEnoughOnItsOwnToMakeTheSamplerFailLoudly()
+    {
+        // 同一时刻的三个条件:被挂状态的怪物在出招、对照的怪物在出招、两边出招次数相同。这里让其中一个单独不成立:
+        // 那一边的怪物寿命只有 20 毫秒,在侦察选定的那一步(第 4 步)之前就被杀了——不在出招,出招次数却停在死前那一招(与活着的一边相同)
+        foreach (int deadCall in new[] { 1, 2 })                                      // 会话按"侦察、被挂状态的、对照的"三个顺序造
+        {
+            var made = new List<RoomCombatSession>();
+            int calls = 0;
+            StatusWorld world = World(JobCombatProfile.GunnerJob);
+            world.Make = ShortLived(world.Make, _ => calls++ == deadCall, 20);
+            Func<StatusSessionRequest, RoomCombatSession> shortLived = world.Make;
+            world.Make = request =>
+            {
+                RoomCombatSession s = shortLived(request);
+                made.Add(s);
+                return s;
+            };
+            SampleFailed e = Assert.Throws<SampleFailed>(() => SampleInterrupt(world, ActiveStatusKind.Stun, 60));
+            Assert.Contains("同种子的会话没有走到同一个出招时刻", e.Message);
+            Assert.Equal(3, made.Count);
+            MonsterActor held = made[1].Monsters[0];
+            MonsterActor missed = made[2].Monsters[0];
+            static bool Attacking(MonsterActor m) => m.IsAlive && !m.IsGone && m.Phase == MonsterPhase.Attack;
+            Assert.Equal(deadCall != 1, Attacking(held));                             // 前提:只有死了的那一边不在出招
+            Assert.Equal(deadCall != 2, Attacking(missed));
+            Assert.Equal(held.SwingNumber, missed.SwingNumber);                       // 且出招次数相同:三个条件里只有一个成立
+        }
+    }
+
     // ------------------------------------------------------------------ 整套里的出招被打断那一组
 
     [Fact]

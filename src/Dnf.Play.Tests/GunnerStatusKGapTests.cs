@@ -141,13 +141,13 @@ public sealed class GunnerStatusKGapTests
     {
         var picks = new List<GunnerWireCheck.Pick>
         {
-            new() { Label = "S33", SkillId = 910, Level = 4, Ammo = false },
-            new() { Label = "S05", SkillId = 920, Level = 6, Ammo = true },
+            new() { Label = "S33", SkillId = SyncSkillA, Level = 4, Ammo = false },
+            new() { Label = "S05", SkillId = SyncSkillB, Level = 6, Ammo = true },
         };
         OnlineSkillSyncData sync = SkillSyncOf(picks);
         Assert.True(sync.HasData);
-        Assert.Equal(new[] { (910, 4, 0), (920, 6, 1) }, sync.Learned.Select(r => (r.SkillId, r.Level, r.Slot)).ToArray());     // 一个要放的技能一行:学到的等级、快捷格号 = 下标
-        Assert.Equal(new[] { 910, 920, 0, 0, 0, 0 }, sync.QuickCells.ToArray());                                                  // 快捷格按同一顺序放技能号,其余补空
+        Assert.Equal(new[] { (SyncSkillA, 4, 0), (SyncSkillB, 6, 1) }, sync.Learned.Select(r => (r.SkillId, r.Level, r.Slot)).ToArray());     // 一个要放的技能一行:学到的等级、快捷格号 = 下标
+        Assert.Equal(new[] { SyncSkillA, SyncSkillB, 0, 0, 0, 0 }, sync.QuickCells.ToArray());                                                  // 快捷格按同一顺序放技能号,其余补空
         Assert.Equal((0, 0), (sync.Sp, sync.Sfp));                                                                                  // 没给技能点
         Assert.All(sync.ExtensionCells, cell => Assert.Equal(0, cell));                                                           // 扩展行全空
         Assert.Empty(SkillSyncOf(new List<GunnerWireCheck.Pick>()).Learned);                                                      // 没有要放的技能就没有行

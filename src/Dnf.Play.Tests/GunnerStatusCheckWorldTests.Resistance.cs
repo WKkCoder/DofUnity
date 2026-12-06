@@ -46,10 +46,10 @@ public sealed partial class GunnerStatusCheckWorldTests
     }
 
     /// <summary>
-    /// 请求满足 <paramref name="which"/> 的会话里,每只怪物都改成寿命只有 100 毫秒的召唤物:开会话那一刻活着,热身(<see cref="WarmSteps"/> 步 × <see cref="StepMs"/> 毫秒)走完寿命就到了、被按脚本杀死。
-    /// 用来造"取样怪在热身里就死了"的世界。
+    /// 请求满足 <paramref name="which"/> 的会话里,每只怪物都改成寿命只有 <paramref name="lifetimeMs"/>(缺省 100)毫秒的召唤物:开会话那一刻活着,寿命一到(缺省:热身
+    /// <see cref="WarmSteps"/> 步 × <see cref="StepMs"/> 毫秒走完之前)被按脚本杀死。用来造"取样怪在热身里就死了"的世界。
     /// </summary>
-    private static Func<StatusSessionRequest, RoomCombatSession> ShortLived(Func<StatusSessionRequest, RoomCombatSession> make, Func<StatusSessionRequest, bool> which)
+    private static Func<StatusSessionRequest, RoomCombatSession> ShortLived(Func<StatusSessionRequest, RoomCombatSession> make, Func<StatusSessionRequest, bool> which, int lifetimeMs = 100)
     {
         return request =>
         {
@@ -58,7 +58,7 @@ public sealed partial class GunnerStatusCheckWorldTests
             {
                 foreach (MonsterActor m in s.Monsters)
                 {
-                    Assert.True(m.PlaceSummoned(m.X, m.Y, 0, false, new FreeArea(), null, 100));
+                    Assert.True(m.PlaceSummoned(m.X, m.Y, 0, false, new FreeArea(), null, lifetimeMs));
                     Assert.True(m.IsAlive);                                          // 前提:开会话那一刻还活着
                 }
             }

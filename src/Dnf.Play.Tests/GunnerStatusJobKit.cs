@@ -16,6 +16,14 @@ internal static class GunnerStatusJobKit
 
     public const int FreezeSkill = 900102;
 
+    /// <summary>合成技能目录里没有的技能号(编的)。</summary>
+    public const int AbsentSkill = 900199;
+
+    /// <summary>技能同步包测试里两个要放的技能的号(编的)。</summary>
+    public const int SyncSkillA = 900201;
+
+    public const int SyncSkillB = 900202;
+
     /// <summary>三级技能每级一行 (几率列、等级列、持续列):几率列是千分数(100 → 10%、250 → 25%、500 → 50%),折出来都在 (0, 100] 内;等级与持续都为正。</summary>
     public static readonly int[][] ThreeLevelRows = { new[] { 100, 3, 700 }, new[] { 250, 4, 800 }, new[] { 500, 5, 900 } };
 
