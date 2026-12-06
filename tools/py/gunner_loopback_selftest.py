@@ -2574,7 +2574,9 @@ _WRAPPER_STUB_KEYS = ["STUB", "DOTNET_ROOT", "PYTHONDONTWRITEBYTECODE", "PATH", 
 def _t_wrapper_env(t: _T, m) -> None:
     """包装脚本交给编排器的环境,与缺 python3 时的退出码。真实子进程(独立进程组,超时按组杀),并且**PATH 里只有自己建的私有目录**:
     一个放着桩 python3(打印它收到的 DOTNET_ROOT、PYTHONDONTWRITEBYTECODE、PATH 与参数)和一个指向真实 dirname 的符号链接(包装脚本第二行要用)的目录;
-    真正的 python3 与编排器在这里根本找不到,不会被启动。环境字典是自己拼的最小环境(PATH、HOME 加本例要测的变量),**不继承当前进程的环境**——
+    真正的 python3 与编排器在这里找不到,不会被启动;唯一的例外是第 5 例"环境里没有 PATH":bash 自己补的默认 PATH 里可能有系统的 python3,
+    但包装脚本会把 DOTNET_ROOT 先排在最前面、先找到桩——它就算回归了,收到的也只是 --help(最坏打印一遍用法),不会起任何播放器或假服。
+    环境字典是自己拼的最小环境(PATH、HOME 加本例要测的变量),**不继承当前进程的环境**——
     外部已设的 DOTNET_ROOT / PYTHONDONTWRITEBYTECODE 会把"包装脚本自己没设"的变异藏起来。
     桩没被调用到就判失败、不再往下跑别的子进程(后面的断言都建立在"收到的是桩的输出"之上)。
     安全闸:与 _t_wrapper_cwd 一样,最后一条语句不是预期的 exec 行就不去运行包装脚本。"""
