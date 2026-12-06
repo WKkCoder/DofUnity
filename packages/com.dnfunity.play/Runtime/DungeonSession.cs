@@ -1037,6 +1037,7 @@ namespace Dnf.Play
 
         private void Travel(GateSide side)
         {
+            Current.ClearMonsterStatuses();              // 离开的房间里怪物身上的冰冻、眩晕不留到下次走回来(MS-1:换房间清空)
             TownHero hero = Current.Hero;
             HeroSkills carried = Current.Skills;
             HeroVitals carriedVitals = Current.Vitals;

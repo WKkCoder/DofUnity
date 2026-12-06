@@ -1,0 +1,134 @@
+using System;
+using Dnf.Game;
+
+namespace Dnf.Play
+{
+    /// <summary>
+    /// 怪物身上的受控状态(冰冻、眩晕;神枪手线 MS-1,E-136 的怪物侧第一版)。
+    /// <para>
+    /// 模型(与主角身上的 <see cref="RoomCombatSession.HeroStatus"/> 同一个 <see cref="ActiveStatusSet"/>,规则不另写):
+    /// 状态集合第一次被挂上才建(惰性),没被挂过状态的怪物 <see cref="Status"/> 恒为 null,<see cref="MonsterActor.Update"/> 里只多一次空判断,行为与接线之前逐位相同。
+    /// 状态的时钟按墙钟走(每一小步整段推进),与怪物自己的时钟分开:受控期间怪物自己的时钟停——不走路、不选新招、不推进出招程序、不做新的 AI 决策、动画停在原处
+    /// (与命中停顿 <see cref="MonsterActor.PauseMs"/> 同一种"定住",两者同时存在就都停、各自按自己的到期时刻恢复,重叠的那一段只定住一次);
+    /// 到期那一小步里剩下的时间照常推进,进度一点不丢。受控的怪物仍然挨得到打(<see cref="MonsterActor.ApplyHit(int, bool, double, bool)"/> 不看它);
+    /// 召唤物的存活倒计时、属性附加物的时限、受击硬直的秒表都按墙钟,不受控制(与命中停顿同一约定,推断)。
+    /// 冰冻被带火属性的一击打碎、眩晕不被普通命中解除(<see cref="NotifyStatusHit"/>);死亡、消失(<see cref="MonsterPhase.Gone"/>)与换房间时清空。
+    /// 怪物不"摇脱"(没有方向键可按,<see cref="ActiveStatusSet.Shake"/> 不调用),也没有受击抖动。
+    /// </para>
+    /// </summary>
+    public sealed partial class MonsterActor
+    {
+        // 惰性:第一次被挂上状态才建;null 表示没挂过
+        private ActiveStatusSet _status;
+
+        /// <summary>
+        /// 怪物身上的异常状态集合;没被挂上过任何状态的怪物是 null(惰性创建)。状态的施加走 <see cref="ApplyStatus"/>,
+        /// 外面可以读它的内容(<see cref="ActiveStatusSet.Active"/>、<see cref="ActiveStatusSet.AppliedCount"/> 等),不要直接往里 <see cref="ActiveStatusSet.Apply"/>
+        /// (怪物的持续时间要在这里按怪物的对象类型折算)。
+        /// </summary>
+        public ActiveStatusSet Status => _status;
+
+        /// <summary>
+        /// 怪物此刻被控制住(冰冻、眩晕……:<see cref="ActiveStatusRules.LocksControl"/> 的种类)。已死(血量归零)或已消失的怪物不算受控。
+        /// </summary>
+        public bool ControlLocked => ControlKind != ActiveStatusKind.None;
+
+        /// <summary>
+        /// 此刻让怪物失去控制的状态里剩得最久的那个的种类(同样久取先挂上的);没有受控(含已死、已消失)是 <see cref="ActiveStatusKind.None"/>。
+        /// 供画面按种类换着色或特效用。
+        /// </summary>
+        public ActiveStatusKind ControlKind
+        {
+            get
+            {
+                if (_status == null || !IsAlive || Phase == MonsterPhase.Gone)
+                {
+                    return ActiveStatusKind.None;
+                }
+                ActiveStatusKind best = ActiveStatusKind.None;
+                double bestMs = 0.0;
+                foreach (ActiveStatusInstance s in _status.Active)
+                {
+                    if (ActiveStatusRules.LocksControl(s.Kind) && s.RemainingMs > bestMs)
+                    {
+                        best = s.Kind;
+                        bestMs = s.RemainingMs;
+                    }
+                }
+                return best;
+            }
+        }
+
+        /// <summary>受控还要持续多少毫秒(<see cref="ControlKind"/> 那个状态剩下的);没有受控是 0。</summary>
+        public double ControlRemainingMs => ControlLocked ? _status.LockRemainingMs : 0.0;
+
+        /// <summary>
+        /// 给怪物挂一个状态:<paramref name="roll"/> 是调用方掷的 [0, 1) 随机数(几率在 <see cref="ActiveStatusSet.Apply"/> 里与它比),
+        /// <paramref name="table"/> 是异常状态数值表(第一次挂上时建集合用)。返回 <see cref="ActiveStatusApply"/> 的四种结果(没中 Missed、新挂上 Applied、
+        /// 刷新成更久的 Refreshed、已有的不比新的短 Kept)加"没有效果" Ignored。
+        /// <para>
+        /// 受害者等级取怪物自己的 <see cref="Level"/>(状态等级与它之差修正几率与时长,<see cref="ActiveStatusSet.Apply"/> 的既有规则);
+        /// 持续时间:槽里写了(&gt; 0)的毫秒数原样用(不折半,【推】:怪物减半只在数值表默认时长那一步,与服务端 getActiveStatusDurationServer 的结构一致);
+        /// 没写(0 或负)就按数值表,并按怪物的对象类型折半(<see cref="ActiveStatusFormulas.DurationMs"/> 的 <see cref="ActiveStatusFormulas.MonsterObjectType"/> 那一支);
+        /// 算出来不是正数就 Ignored。已死或已消失的怪物、表为 null、槽为 null 一律 Ignored(不建集合)。首领的特殊对待见 <see cref="MonsterStatusTuning.BossesResistControl"/>。
+        /// </para>
+        /// </summary>
+        public ActiveStatusApply ApplyStatus(ActiveStatusEntry entry, ActiveStatusTable table, double roll)
+        {
+            if (entry == null || table == null || !IsAlive || Phase == MonsterPhase.Gone)
+            {
+                return ActiveStatusApply.Ignored;
+            }
+            if (IsBoss && MonsterStatusTuning.BossesResistControl)
+            {
+                return ActiveStatusApply.Ignored;
+            }
+            int duration = entry.Duration > 0
+                ? entry.Duration
+                : ActiveStatusFormulas.DurationMs(table, (int)entry.Kind, Math.Max(1, entry.Level), ActiveStatusFormulas.MonsterObjectType, 1);
+            if (duration <= 0)
+            {
+                return ActiveStatusApply.Ignored;
+            }
+            ActiveStatusEntry effective = duration == entry.Duration
+                ? entry
+                : ActiveStatusEntry.Create(entry.Kind, entry.Probability, entry.Level, duration, entry.Extra);
+            if (_status == null)
+            {
+                _status = new ActiveStatusSet(table);
+            }
+            return _status.Apply(effective, Level, roll);
+        }
+
+        /// <summary>
+        /// 怪物挨了一击(命中结算在 <see cref="MonsterActor.ApplyHit(int, bool, double, bool)"/> 之后调):带火属性的一击打碎身上的冰冻、有受击反应的一击叫醒睡着的
+        /// (<see cref="ActiveStatusSet.NotifyHit"/>);眩晕不会被命中解除。没有状态集合时什么也不做。
+        /// </summary>
+        public void NotifyStatusHit(bool hasReaction, bool fire)
+        {
+            _status?.NotifyHit(hasReaction, fire);
+        }
+
+        /// <summary>清掉身上所有状态(死亡、消失、换房间);没有状态集合时什么也不做。</summary>
+        public void ClearStatus()
+        {
+            _status?.Clear();
+        }
+
+        /// <summary>
+        /// 状态时钟往前走 <paramref name="deltaMs"/> 毫秒(墙钟,整段),返回这一小步的开头起怪物还被控制住的毫秒数(取步初的剩余时间,不超过这一步):
+        /// 调用方(<see cref="MonsterActor.Update"/>)把这段时间从怪物自己的时钟里扣掉。已死的怪物先清空状态、返回 0(死亡动画照常走)。
+        /// </summary>
+        private double StepStatus(double deltaMs)
+        {
+            if (!IsAlive)
+            {
+                _status.Clear();
+                return 0.0;
+            }
+            double locked = Math.Min(_status.LockRemainingMs, deltaMs);
+            _status.Advance(deltaMs, null);
+            return locked;
+        }
+    }
+}

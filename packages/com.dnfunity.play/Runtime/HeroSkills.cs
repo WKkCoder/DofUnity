@@ -559,21 +559,23 @@ namespace Dnf.Play
                 slot.PassiveSkillLevelOf = levelOf;
                 slot.PassiveResolveSkill = resolve;
                 slot.StagePassivePowerRateAtBuild = powerRate;
+                // 怪物侧状态载荷(MS-1:S33 的眩晕三列;配方没有登记就是空表):这个技能建出来的每一击都带同一份
+                ActiveStatusEntry[] monsterStatuses = MonsterStatusRules.FromRecipe(recipe, def, slot.Level);
                 var strikes = new List<HeroStrikeInfo>();
                 foreach (SkillStageSpec stage in recipe.Stages)
                 {
                     if (stage.HasOwnStrike)
                     {
-                        strikes.Add(HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(stage.AttackInfoIndex))
+                        strikes.Add(WithMonsterStatuses(HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(stage.AttackInfoIndex))
                             .WithSkillDamage(StageRate(recipe, strikes.Count, def, stage, ScaleLevel(def, slot.Level, stage.DamageRateColumn, powerRate)),
-                                ScaleLevel(def, slot.Level, stage.DamageFixedColumn, powerRate)));
+                                ScaleLevel(def, slot.Level, stage.DamageFixedColumn, powerRate)), monsterStatuses));
                     }
                     else if (stage.DamageRateColumn >= 0 || stage.DamageFixedColumn >= 0)
                     {
                         // 空中攻击强化等:身体沿用别的攻击信息,但伤害列仍取 .skl(E-150)
-                        strikes.Add(new HeroStrikeInfo(0, 0, false).WithSkillDamage(
+                        strikes.Add(WithMonsterStatuses(new HeroStrikeInfo(0, 0, false).WithSkillDamage(
                             StageRate(recipe, strikes.Count, def, stage, ScaleLevel(def, slot.Level, stage.DamageRateColumn, powerRate)),
-                            ScaleLevel(def, slot.Level, stage.DamageFixedColumn, powerRate)));
+                            ScaleLevel(def, slot.Level, stage.DamageFixedColumn, powerRate)), monsterStatuses));
                     }
                     else
                     {
@@ -596,8 +598,8 @@ namespace Dnf.Play
                         }
                         int rateColumn = ev.DamageRateColumn >= 0 ? ev.DamageRateColumn : stage.DamageRateColumn;
                         int fixedColumn = ev.DamageFixedColumn >= 0 ? ev.DamageFixedColumn : stage.DamageFixedColumn;
-                        perEvent.Add(HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(atk))
-                            .WithSkillDamage(ScaleLevel(def, slot.Level, rateColumn, powerRate), ScaleLevel(def, slot.Level, fixedColumn, powerRate)));
+                        perEvent.Add(WithMonsterStatuses(HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(atk))
+                            .WithSkillDamage(ScaleLevel(def, slot.Level, rateColumn, powerRate), ScaleLevel(def, slot.Level, fixedColumn, powerRate)), monsterStatuses));
                     }
                     flagStrikes.Add(perEvent);
                 }
@@ -606,16 +608,16 @@ namespace Dnf.Play
                 {
                     // 蓄力跳跃类技能:重武装窗口的攻击信息取 [etc attack info] 的另一项,伤害数用跳跃段的两列(证据 E-138)
                     SkillStageSpec jump = recipe.Stages[1];
-                    slot.HopRepeatStrike = HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(recipe.Hop.RepeatAttackInfoIndex))
-                        .WithSkillDamage(ScaleLevel(def, slot.Level, jump.DamageRateColumn, powerRate), ScaleLevel(def, slot.Level, jump.DamageFixedColumn, powerRate));
+                    slot.HopRepeatStrike = WithMonsterStatuses(HeroStrikeInfo.Read(data, chr.CustomAttackInfoPath(recipe.Hop.RepeatAttackInfoIndex))
+                        .WithSkillDamage(ScaleLevel(def, slot.Level, jump.DamageRateColumn, powerRate), ScaleLevel(def, slot.Level, jump.DamageFixedColumn, powerRate)), monsterStatuses);
                 }
                 // 放出的被动对象:攻击信息取对象 .obj 的 [attack info],伤害数取 [level info] 当前等级的两列(证据 E-135)
                 var objectStrikes = new List<HeroStrikeInfo>();
                 foreach (SkillObjectSpec o in recipe.Objects)
                 {
                     Dnf.Game.PassiveObjectDef objectDef = data.GetPassiveObject(o.ObjectId);
-                    objectStrikes.Add(HeroStrikeInfo.Read(data, objectDef?.AttackInfoPath)
-                        .WithSkillDamage(ScaleLevel(def, slot.Level, o.DamageRateColumn, powerRate), ScaleLevel(def, slot.Level, o.DamageFixedColumn, powerRate)));
+                    objectStrikes.Add(WithMonsterStatuses(HeroStrikeInfo.Read(data, objectDef?.AttackInfoPath)
+                        .WithSkillDamage(ScaleLevel(def, slot.Level, o.DamageRateColumn, powerRate), ScaleLevel(def, slot.Level, o.DamageFixedColumn, powerRate)), monsterStatuses));
                 }
                 slot.ObjectStrikes = objectStrikes;
                 var paths = new List<string>();
@@ -647,6 +649,12 @@ namespace Dnf.Play
                 slot.EffectForwardX = HardAttackEffectForwardX;
             }
             return slot;
+        }
+
+        /// <summary>这一击带上怪物侧状态载荷(MS-1);载荷为空时原样返回(不复制)。</summary>
+        private static HeroStrikeInfo WithMonsterStatuses(HeroStrikeInfo strike, ActiveStatusEntry[] monsterStatuses)
+        {
+            return monsterStatuses.Length == 0 ? strike : strike.WithMonsterStatuses(monsterStatuses);
         }
 
         /// <summary>取 [level info] 一列再乘被动威力倍率(E-181);列无效为 0。</summary>

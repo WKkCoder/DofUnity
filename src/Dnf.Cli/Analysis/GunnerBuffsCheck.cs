@@ -181,12 +181,26 @@ internal static class GunnerBuffsCheck
     /// </summary>
     internal static bool ShotCapItemsWellFormed(BuffRecipe recipe)
     {
+        return ShotCapItemsWellFormed(recipe.AllStatEntries()
+            .Select(e => new ShotCapRow(e.StatType, e.AmountStaticIndex, e.AmountColumn, e.Mode, e.Condition)).ToList());
+    }
+
+    /// <summary>
+    /// "发数上限项成套"核对看到的一项:属性号、取数的 [static data] 下标、取数的 [level info] 列号、取值方式、生效条件(都是 <see cref="BuffStatEntry"/> 的同名字段)。
+    /// 单独成型,是因为 <see cref="BuffStatEntry"/> 的构造器不让"静态位下标与列号同时为负"的项存在,而核对里"列号为负就拒"这一支是对构造器规则的纵深防御:
+    /// 只有用这一层才造得出让它起作用的样本(M4X 之后的验收里这一支没有样本卡住)。
+    /// </summary>
+    internal readonly record struct ShotCapRow(int StatType, int AmountStaticIndex, int AmountColumn, BuffValueMode Mode, BuffCondition Condition);
+
+    /// <summary><see cref="ShotCapItemsWellFormed(BuffRecipe)"/> 的本体:对一组项逐项判定(规则见上)。</summary>
+    internal static bool ShotCapItemsWellFormed(IReadOnlyList<ShotCapRow> rows)
+    {
         var stats = new HashSet<int>();
         for (int kind = 0; kind < 5; kind++)
         {
             stats.Add(GunnerBuffRules.ShotCapStatOf(kind));
         }
-        List<BuffStatEntry> items = recipe.AllStatEntries().Where(e => stats.Contains(e.StatType)).ToList();
+        List<ShotCapRow> items = rows.Where(e => stats.Contains(e.StatType)).ToList();
         if (items.Count == 0)
         {
             return true;
@@ -198,12 +212,12 @@ internal static class GunnerBuffsCheck
         int firstColumn = items.Min(e => e.AmountColumn);
         for (int kind = 0; kind < 5; kind++)
         {
-            List<BuffStatEntry> own = items.Where(e => e.StatType == GunnerBuffRules.ShotCapStatOf(kind)).ToList();
+            List<ShotCapRow> own = items.Where(e => e.StatType == GunnerBuffRules.ShotCapStatOf(kind)).ToList();
             if (own.Count != 1)
             {
                 return false;
             }
-            BuffStatEntry item = own[0];
+            ShotCapRow item = own[0];
             if (item.Mode != BuffValueMode.Sum || item.Condition != BuffCondition.JumpShotOnly || item.AmountColumn != firstColumn + kind)
             {
                 return false;
@@ -212,13 +226,21 @@ internal static class GunnerBuffsCheck
         return true;
     }
 
-    /// <summary>弹药制增益:列 A、列 B 的消费者在纯函数里(各数一项);异常状态表与"已落表"的列和静态位没有消费者。</summary>
+    /// <summary>
+    /// 弹药制增益:列 A、列 B 的消费者在纯函数里(各数一项);异常状态表(S05 的冰冻几率、等级、持续)神枪手线 MS-1 起有了消费者
+    /// (<see cref="MonsterStatusRules.IsWired"/>,子弹命中时折成怪物身上的冰冻),也各数一项;其余"已落表"的列和静态位没有消费者。
+    /// </summary>
     internal static void Classify(ThrowRecipe recipe, List<DataItem> unwired, ref int consumed)
     {
         GunnerHoldingSpec spec = recipe.Holding!;
         consumed += 2;
         foreach (UnwiredColumn item in spec.List.Concat(spec.Unwired))
         {
+            if (MonsterStatusRules.IsWired(item.Category))
+            {
+                consumed++;
+                continue;
+            }
             unwired.Add(new DataItem(recipe.Label, item.IsStatic, item.Index, item.Category));
         }
     }

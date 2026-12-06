@@ -260,11 +260,13 @@ public class GunnerAttackS33Tests
 
     // ------------------------------------------------------------------ 只落表的数据位不影响任何行为;命中后走普通受击硬直
 
+    // 神枪手线 MS-1 改写:原来这条测"眩晕几率、等级、持续、击退比率四列一起改,逐步行为不变、四项都算占位"。眩晕三列从 MS-1 起有了消费者
+    // (怪物侧受控状态,见 GunnerMonsterStatusS33Tests),改它们会改变行为,所以这条只留仍然只落表的击退比率一列:改它逐步行为不变、只剩它这一项算占位。
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(7)]
-    public void ChangingTheStunAndKnockbackColumnsChangesNothingThatHappensStepByStep(int factor)
+    public void ChangingTheKnockbackColumnChangesNothingThatHappensStepByStep(int factor)
     {
         string Run(GunShotSpec spec, out HeroSkillSlot slot)
         {
@@ -280,9 +282,9 @@ public class GunnerAttackS33Tests
         }
 
         string baseline = Run(GunShotSpec.WithAttackSkills, out _);
-        string changed = Run(GunShotSpec.WithAttackSkillsUnwired(factor), out HeroSkillSlot slot);
+        string changed = Run(GunShotSpec.WithAttackSkillsKnockback(factor), out HeroSkillSlot slot);
         Assert.Equal(baseline, changed);
-        Assert.Equal(4, GunnerAttackRules.PlaceholderCount(slot.Recipe, slot.Def));     // 眩晕几率、等级、持续时间、击退时间比率:四项都算占位
+        Assert.Equal(1, GunnerAttackRules.PlaceholderCount(slot.Recipe, slot.Def));     // 只剩击退时间比率一项算占位(眩晕几率、等级、持续三项 MS-1 起有消费者,此前是四项)
     }
 
     [Fact]
