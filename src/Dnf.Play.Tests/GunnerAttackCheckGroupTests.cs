@@ -1,5 +1,6 @@
 using Dnf.Cli.Analysis;
 using Dnf.Game;
+using Dnf.Render;
 using static Dnf.Cli.Analysis.GunnerAttackCheck;
 
 namespace Dnf.Play.Tests;
@@ -7,7 +8,7 @@ namespace Dnf.Play.Tests;
 /// <summary>
 /// 神枪手线 M5a-F1:<see cref="GunnerAttackCheck.Group"/>(把一组"采样 + 判据"包起来的那一层)自己的行为。
 /// 其它测试类是借整套核对间接用到它;这里直接钉它的四条承诺:(1)判据逐条记进计数,新增一条失败这一组就返回假、没有新增就返回真(不管之前别的组失败了几条);
-/// (2)探测没摆出来(<c>SampleFailed</c>,私有异常,借"造不出会话"触发)记且只记一条失败,带上采样器给的原因;
+/// (2)探测没摆出来(<c>SampleFailed</c>,私有异常,借"造不出会话"与"链走不到请求的那一步"触发)记且只记一条失败,带上采样器给的原因(含链步的序号);
 /// (3)抛了别的异常也记且只记一条失败,带上异常类型名,这一组返回假;(4)内存不足(<see cref="OutOfMemoryException"/>)不吞,照常往外抛。
 /// 失败的那一行会写到控制台(<see cref="GunnerShoot.Tally.Check"/>),所以放进串行集合、把输出接下来逐字核对。
 /// </summary>
@@ -107,6 +108,48 @@ public sealed class GunnerAttackCheckGroupTests
         Assert.False(ok);                                              // 抛异常的这一组必须红(不能因为"没有判据失败"被当成通过)
         Assert.Equal((4, 3), (tally.Checks, tally.Failures));          // 恰好多一条检查、多一条失败
         Assert.Equal("  [失败] G2 核对中抛了 " + exceptionType.Name + Environment.NewLine, console);
+    }
+
+    [Theory]
+    [InlineData(7, 8)]
+    [InlineData(99, 100)]
+    public void AChainThatNeverReachesTheRequestedStepIsReportedWithThatStepsOrdinalCountedFromOne(int step, int ordinal)
+    {
+        // 请求的链步根本不存在(超出枚举范围),开枪链永远走不到:取消采样器在步数上限处放弃,原因里写"第 N 步"(N = 步号 + 1,从 1 数起)
+        var rigs = new List<AttackRig>();
+        try
+        {
+            var world = new AttackWorld
+            {
+                Job = JobCombatProfile.GunnerJob,
+                Name = "合成",
+                Ids = new Dictionary<string, int> { ["S58"] = AttackSkillData.S58Id },
+                FarDx = 260,
+                Make = request =>
+                {
+                    int[] xs = request.MonsterDx.Select(dx => (int)AttackRig.StartX + dx).ToArray();
+                    AttackRig rig = AttackRig.Create(JobCombatProfile.GunnerJob, 0, xs, vitals: request.Vitals, learnBuff: true, learnS30: true);
+                    rigs.Add(rig);
+                    return rig.S;
+                },
+            };
+
+            (bool ok, string console) = Run(Used(), "G5", () =>
+            {
+                SampleCancel(world, "S58", (GroundShotStep)step, CancelMode.Member);
+                return Checks(true);
+            });
+
+            Assert.False(ok);
+            Assert.Equal("  [失败] G5 的探测没跑成:开枪链走不到第 " + ordinal + " 步" + Environment.NewLine, console);
+        }
+        finally
+        {
+            foreach (AttackRig rig in rigs)
+            {
+                rig.Dispose();
+            }
+        }
     }
 
     [Fact]

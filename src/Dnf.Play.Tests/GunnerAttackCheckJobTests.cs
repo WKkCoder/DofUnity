@@ -120,7 +120,7 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
     [Fact]
     public void AFailureInAGunsOwnChecksReachesTheTotalForEveryGunOfTheTable()
     {
-        // 副本房间的路径不对:每把枪的"联网主角会话"都造不出,这条失败是 AttackGun 自己记的(不是 AttackJob 层面的);每把枪各一条
+        // 副本房间的路径不对:每把枪造会话那一步都出错(抛异常或造不出),这条失败是 AttackGun 自己记的(不是 AttackJob 层面的);每把枪各一条
         (int _, GunnerShoot.Tally tally, List<string> lines) = RunJob(TableOf(KindA, KindB), "没有这个房间");
 
         List<string> perGun = lines.Where(l => l.Contains("[失败]") && l.Contains("职业 " + Job + " 枪 ")).ToList();
