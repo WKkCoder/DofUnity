@@ -1,0 +1,757 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Dnf.Data;
+using Dnf.Game;
+using Dnf.Play;
+using Dnf.Render;
+
+namespace Dnf.Cli.Analysis;
+
+// gunner-check status 的采样与命令入口里读本机数据的部分(判据与记录类型在 GunnerStatusCheck.cs)。
+internal static partial class GunnerStatusCheck
+{
+    /// <summary>"身体命中技能"取样的候选距离(像素;与 <see cref="GunnerAttackCheck.DefaultHitGaps"/> 同一组):依次试,取第一个打中且怪物还活着的。</summary>
+    internal static readonly int[] DefaultStunGaps = { 40, 80, 120, 170, 230, 300, 380 };
+
+    /// <summary>"持有物的子弹"取样的候选距离(像素):远到近战挥击够不着,第一个命中是子弹。</summary>
+    internal static readonly int[] DefaultFreezeGaps = { 220, 300, 380 };
+
+    /// <summary>默认路径取样里怪物离主角多远(像素)。</summary>
+    internal const int DefaultPlainGap = 150;
+
+    /// <summary>放一次技能最多看多少步。</summary>
+    internal const int CastCap = 800;
+
+    /// <summary>按住攻击键等第一次命中最多看多少步。</summary>
+    internal const int ShotCap = 400;
+
+    /// <summary>默认路径取样的整段步数。</summary>
+    internal const int PlainSteps = 300;
+
+    /// <summary>受击取样与隔离取样里挂的"很久"的状态(毫秒):取样期间不会到期。</summary>
+    internal const int LongStatusMs = 5000;
+
+    /// <summary>造会话的请求:怪物摆在主角出生点朝向一侧的哪些距离上(像素,同一深度);主角有没有生命魔法。</summary>
+    internal readonly record struct StatusSessionRequest(IReadOnlyList<int> MonsterDx, bool Vitals);
+
+    /// <summary>
+    /// 一个(职业 × 枪)格子的会话来源:<see cref="Make"/> 造会话(联网主角穿这把枪、学会 S05 与 S33,各占一个快捷格),<see cref="Ids"/> 给出匿名号对应的技能号(只在内存里用,不打印)。
+    /// 命令行用本机数据造,测试用合成世界造。状态表由采样器装(<see cref="Table"/>),不由来源管。
+    /// </summary>
+    internal sealed class StatusWorld
+    {
+        public int Job;
+        public string Name = "";
+        public Func<StatusSessionRequest, RoomCombatSession?> Make = _ => null;
+        public IReadOnlyDictionary<string, int> Ids = new Dictionary<string, int>();
+        public IReadOnlyList<int> StunGaps = DefaultStunGaps;
+        public IReadOnlyList<int> FreezeGaps = DefaultFreezeGaps;
+        public int Far = FarDistance;
+        public IReadOnlyList<int> Near = NearDistances;
+        public int PlainGap = DefaultPlainGap;
+
+        /// <summary>
+        /// 为空(命令行)时 S05 走真实链路:按快捷键放技能、等动作结束、持有物装好;测试的合成世界没有可放的 S05,给一个"直接把持有物装进会话"的委托代替放技能这一步。
+        /// </summary>
+        public Action<RoomCombatSession>? LoadFreeze;
+    }
+
+    /// <summary>探测没能摆出来(会话造不出、技能没学到、放不出……):由调用方记成一条失败,不是判据的失败。</summary>
+    internal sealed class SampleFailed : Exception
+    {
+        public SampleFailed(string why)
+            : base(why)
+        {
+        }
+    }
+
+    /// <summary>一次会话的操作封装:主角站着不动、只按给定的键;怪物自由行动(受控孪生比的就是它们)。</summary>
+    internal sealed class Probe
+    {
+        public Probe(RoomCombatSession session)
+        {
+            S = session;
+        }
+
+        public RoomCombatSession S { get; }
+
+        public TownHero Hero => S.Hero;
+
+        public MonsterActor M(int index) => S.Monsters[index];
+
+        public void Tick(SkillKeys cast = SkillKeys.None, bool press = false, bool held = false)
+        {
+            S.SkillsHeld = held ? SkillKeys.Attack : SkillKeys.None;
+            S.Update(StepMs, 0, 0, press, false, cast);
+        }
+
+        public void Run(int steps)
+        {
+            for (int i = 0; i < steps; i++)
+            {
+                Tick();
+            }
+        }
+    }
+
+    private static readonly ActiveStatusTable SharedTable = Table();
+
+    private static ActiveStatusEntry Entry(ActiveStatusKind kind, float chance, int level, int duration)
+    {
+        return ActiveStatusEntry.Create(kind, chance, level, duration);
+    }
+
+    private static Probe Open(StatusWorld w, IReadOnlyList<int> dx, bool vitals = false, bool install = true)
+    {
+        RoomCombatSession? s = w.Make(new StatusSessionRequest(dx, vitals));
+        if (s == null)
+        {
+            throw new SampleFailed("带怪物的会话造不出");
+        }
+        s.UseStatuses(install ? SharedTable : null);
+        if (s.Monsters.Count != dx.Count)
+        {
+            throw new SampleFailed("会话里的怪物个数与摆放的不同");
+        }
+        return new Probe(s);
+    }
+
+    private static HeroSkillSlot SlotOf(Probe p, StatusWorld w, string label)
+    {
+        if (!w.Ids.TryGetValue(label, out int id))
+        {
+            throw new SampleFailed(label + " 没有技能号");
+        }
+        HeroSkillSlot? slot = p.S.Skills.SlotOfSkill(id);
+        if (slot == null)
+        {
+            throw new SampleFailed(label + " 没有进快捷格(没学到或没绑键)");
+        }
+        return slot;
+    }
+
+    /// <summary>走到主角离开技能动作为止(最多 <see cref="CastCap"/> 步)。</summary>
+    private static void RunOutSkill(Probe p)
+    {
+        int n = 0;
+        while (p.Hero.Motion == HeroMotion.Skill)
+        {
+            if (++n > CastCap)
+            {
+                throw new SampleFailed("技能动作一直没有结束");
+            }
+            p.Tick();
+        }
+    }
+
+    private static MonsterSample Sample(MonsterActor m)
+    {
+        return new MonsterSample(m.X, m.Y, m.Z, m.Phase, m.PhaseMs, m.AiClockMs, m.AttackIndex, m.CurrentFrame, m.CurrentAnimationPath, m.ControlLocked, m.ControlRemainingMs);
+    }
+
+    private static MonsterActor Warmed(StatusWorld w, out Probe p)
+    {
+        p = Open(w, new[] { w.Far });
+        p.Run(WarmSteps);
+        MonsterActor m = p.M(0);
+        if (!m.IsAlive || m.IsGone)
+        {
+            throw new SampleFailed("怪物在取样开始前就死了或消失了");
+        }
+        return m;
+    }
+
+    // ------------------------------------------------------------------ 采样:施加(在合成状态表上直接对怪物调公开的 ApplyStatus)
+
+    /// <summary>固定种子的掷骰序列 + 阈值上下各一个边界样本,逐个施加到一只刚清空状态的怪物上。几率 <paramref name="percent"/> 是百分数(1000 = 必中)。</summary>
+    internal static List<ApplyTrial> SampleChance(MonsterActor m, ActiveStatusKind kind, float percent, int seed)
+    {
+        var rolls = new List<double>();
+        var rng = new Random(seed);
+        for (int i = 0; i < ChanceSamples; i++)
+        {
+            rolls.Add(rng.NextDouble());
+        }
+        double edge = percent / 100.0;
+        if (edge > 0.0 && edge < 1.0)
+        {
+            rolls.Add(edge - 1e-9);
+            rolls.Add(edge);
+        }
+        rolls.Add(0.0);
+        rolls.Add(0.999999);
+        var trials = new List<ApplyTrial>();
+        foreach (double roll in rolls)
+        {
+            m.ClearStatus();
+            ActiveStatusApply r = m.ApplyStatus(Entry(kind, percent, 0, 300), SharedTable, roll);
+            trials.Add(new ApplyTrial(roll, r, m.ControlLocked, m.ControlRemainingMs));
+        }
+        m.ClearStatus();
+        return trials;
+    }
+
+    /// <summary>等级差取样:状态等级高于、低于、等于怪物与状态等级为 0,各取基准几率附近、离阈值至少 0.25 个百分点的掷骰值。</summary>
+    internal static List<LevelTrial> SampleLevels(MonsterActor m, ActiveStatusKind kind)
+    {
+        int victim = m.Level;
+        var trials = new List<LevelTrial>();
+        var plan = new List<(int Status, double Roll)>
+        {
+            (victim + LevelGapUp, 0.525),
+            (victim, 0.4975),
+            (victim, 0.5025),
+            (0, 0.4975),
+            (0, 0.5025),
+        };
+        if (victim >= 2)
+        {
+            plan.Add((victim - Math.Min(victim - 1, LevelGapUp), 0.4975));
+        }
+        foreach ((int status, double roll) in plan)
+        {
+            m.ClearStatus();
+            ActiveStatusApply r = m.ApplyStatus(Entry(kind, (float)LevelBasePercent, status, 300), SharedTable, roll);
+            trials.Add(new LevelTrial(status, victim, roll, r == ActiveStatusApply.Applied));
+        }
+        m.ClearStatus();
+        return trials;
+    }
+
+    /// <summary>持续取样:槽里写了正数、没写(0)、写了负数三种。必中、状态等级 1(合成表的默认时长取一级值)。</summary>
+    internal static List<DurationTrial> SampleDurations(MonsterActor m, ActiveStatusKind kind)
+    {
+        var trials = new List<DurationTrial>();
+        foreach (int written in new[] { 750, 0, -5 })
+        {
+            m.ClearStatus();
+            m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 1, written), SharedTable, 0.0);
+            trials.Add(new DurationTrial(written, m.ControlRemainingMs));
+        }
+        m.ClearStatus();
+        return trials;
+    }
+
+    /// <summary>叠加取样:同种状态连续挂 500(新挂上)、300(更短)、900(更久)、900(一样久)、200(更短)毫秒,中间不过时间。</summary>
+    internal static List<StackStep> SampleStacking(MonsterActor m, ActiveStatusKind kind)
+    {
+        var steps = new List<StackStep>();
+        m.ClearStatus();
+        foreach (int ms in new[] { 500, 300, 900, 900, 200 })
+        {
+            ActiveStatusApply r = m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 0, ms), SharedTable, 0.0);
+            int count = m.Status == null ? 0 : m.Status.Active.Count(s => s.Kind == kind);
+            steps.Add(new StackStep(ms, r, m.ControlRemainingMs, count));
+        }
+        m.ClearStatus();
+        return steps;
+    }
+
+    /// <summary>两种不同状态取样:先冰冻后眩晕,三组毫秒数(先挂的更久、后挂的更久、一样久)。</summary>
+    internal static List<KindPair> SampleKinds(MonsterActor m)
+    {
+        var pairs = new List<KindPair>();
+        foreach ((int first, int second) in new[] { (800, 500), (500, 800), (600, 600) })
+        {
+            m.ClearStatus();
+            m.ApplyStatus(Entry(ActiveStatusKind.Freeze, ActiveStatusFormulas.CertainProbability, 0, first), SharedTable, 0.0);
+            m.ApplyStatus(Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 0, second), SharedTable, 0.0);
+            pairs.Add(new KindPair(ActiveStatusKind.Freeze, first, ActiveStatusKind.Stun, second, m.Status == null ? 0 : m.Status.Active.Count, m.ControlKind));
+        }
+        m.ClearStatus();
+        return pairs;
+    }
+
+    /// <summary>打碎取样:冰冻、眩晕各吃一次带火与不带火的命中(都有受击反应)。</summary>
+    internal static List<ShatterTrial> SampleShatter(MonsterActor m)
+    {
+        var trials = new List<ShatterTrial>();
+        foreach (ActiveStatusKind kind in new[] { ActiveStatusKind.Freeze, ActiveStatusKind.Stun })
+        {
+            foreach (bool fire in new[] { false, true })
+            {
+                m.ClearStatus();
+                m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 0, LongStatusMs), SharedTable, 0.0);
+                m.NotifyStatusHit(true, fire);
+                trials.Add(new ShatterTrial(kind, fire, m.ControlLocked));
+            }
+        }
+        m.ClearStatus();
+        return trials;
+    }
+
+    // ------------------------------------------------------------------ 采样:行为(孪生对比)
+
+    /// <summary>孪生取样的结果:自由的会话与被挂上状态的会话,每只怪物各一串逐步采样([0] 是挂上状态的那一刻)。</summary>
+    internal sealed class TwinRun
+    {
+        public readonly List<List<MonsterSample>> Free = new();
+        public readonly List<List<MonsterSample>> Held = new();
+    }
+
+    /// <summary>
+    /// 同种子同摆法造两个会话,各走 <see cref="WarmSteps"/> 步,然后在其中一个里给第 <paramref name="held"/> 只怪挂上 <see cref="ControlSteps"/> × <see cref="StepMs"/> 毫秒的状态,
+    /// 再一起走 <paramref name="steps"/> 步(主角始终不动),逐步记下每只怪物。
+    /// </summary>
+    internal static TwinRun RunTwin(StatusWorld w, ActiveStatusKind kind, IReadOnlyList<int> dx, int held, int steps)
+    {
+        Probe free = Open(w, dx);
+        Probe hold = Open(w, dx);
+        free.Run(WarmSteps);
+        hold.Run(WarmSteps);
+        ActiveStatusApply r = hold.M(held).ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 0, ControlSteps * StepMs), SharedTable, 0.0);
+        if (r != ActiveStatusApply.Applied)
+        {
+            throw new SampleFailed("状态没有挂上(结果 " + r + ")");
+        }
+        var run = new TwinRun();
+        for (int i = 0; i < dx.Count; i++)
+        {
+            run.Free.Add(new List<MonsterSample> { Sample(free.M(i)) });
+            run.Held.Add(new List<MonsterSample> { Sample(hold.M(i)) });
+        }
+        for (int step = 0; step < steps; step++)
+        {
+            free.Tick();
+            hold.Tick();
+            for (int i = 0; i < dx.Count; i++)
+            {
+                run.Free[i].Add(Sample(free.M(i)));
+                run.Held[i].Add(Sample(hold.M(i)));
+            }
+        }
+        return run;
+    }
+
+    /// <summary>受控期间的受击取样:先挨一次非致命击,再挨一次致命击。</summary>
+    internal static HitObs SampleHittable(StatusWorld w, ActiveStatusKind kind)
+    {
+        MonsterActor m = Warmed(w, out _);
+        ActiveStatusApply r = m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 0, LongStatusMs), SharedTable, 0.0);
+        if (r != ActiveStatusApply.Applied)
+        {
+            throw new SampleFailed("状态没有挂上(结果 " + r + ")");
+        }
+        const int damage = 1;
+        int hpBefore = m.Hp;
+        bool firstKilled = m.ApplyHit(damage, false, 0.0, false);
+        int hpAfter = m.Hp;
+        bool lockedAfter = m.ControlLocked;
+        bool secondKilled = m.ApplyHit(m.Hp, false, 0.0, false);
+        return new HitObs(hpBefore, damage, hpAfter, lockedAfter, firstKilled, secondKilled, m.IsAlive, m.ControlLocked, m.Status == null ? 0 : m.Status.Active.Count);
+    }
+
+    // ------------------------------------------------------------------ 采样:隔离
+
+    /// <summary>两只怪都挂上长时间的状态:打死其中一只(别的怪仍受控、剩余不变),另开一个会话清空怪物状态(都不再受控、怪物仍活着)。</summary>
+    internal static (DeathObs Death, ClearObs Clear) SampleIsolation(StatusWorld w)
+    {
+        int[] dx = { w.Far, w.Far + BystanderGap };
+        Probe p = Open(w, dx);
+        p.Run(WarmSteps);
+        foreach (MonsterActor m in p.S.Monsters)
+        {
+            m.ApplyStatus(Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 0, LongStatusMs), SharedTable, 0.0);
+        }
+        MonsterActor dead = p.M(0);
+        MonsterActor other = p.M(1);
+        double otherBefore = other.ControlRemainingMs;
+        dead.ApplyHit(dead.Hp, false, 0.0, false);
+        var death = new DeathObs(dead.IsAlive, dead.ControlLocked, dead.Status == null ? 0 : dead.Status.Active.Count, other.ControlLocked, other.ControlRemainingMs, otherBefore);
+
+        Probe q = Open(w, dx);
+        q.Run(WarmSteps);
+        foreach (MonsterActor m in q.S.Monsters)
+        {
+            m.ApplyStatus(Entry(ActiveStatusKind.Freeze, ActiveStatusFormulas.CertainProbability, 0, LongStatusMs), SharedTable, 0.0);
+        }
+        if (!q.M(0).ControlLocked || !q.M(1).ControlLocked)
+        {
+            throw new SampleFailed("清空之前两只怪物应都处于受控");
+        }
+        q.S.ClearMonsterStatuses();
+        var clear = new ClearObs(q.M(0).ControlLocked, q.M(1).ControlLocked, q.M(0).Status == null ? 0 : q.M(0).Status!.Active.Count,
+            q.M(1).Status == null ? 0 : q.M(1).Status!.Active.Count, q.M(0).IsAlive, q.M(1).IsAlive);
+        return (death, clear);
+    }
+
+    // ------------------------------------------------------------------ 采样:载荷流程与默认路径(走真实的会话链路)
+
+    /// <summary>S33:放一次,走到第一次命中为止(没有命中则走到技能结束),观察掷骰、挂上与怪物死活。</summary>
+    internal static PayloadObs SampleStun(StatusWorld w, int gap)
+    {
+        Probe p = Open(w, new[] { gap });
+        HeroSkillSlot slot = SlotOf(p, w, StunLabel);
+        p.Run(WarmSteps);
+        int hitsBefore = p.S.Hits;
+        int rollsBefore = p.S.MonsterStatusRolls;
+        p.Tick(cast: slot.Key);
+        if (p.S.Skills.LastCastResult != SkillCastResult.Cast)
+        {
+            throw new SampleFailed(StunLabel + " 放不出来(结果是 " + p.S.Skills.LastCastResult + ")");
+        }
+        for (int i = 1; i < CastCap && p.S.Hits == hitsBefore && (p.Hero.Motion == HeroMotion.Skill || p.S.HeroObjects.Count > 0); i++)
+        {
+            p.Tick();
+        }
+        MonsterActor m = p.M(0);
+        return new PayloadObs(p.S.Hits - hitsBefore, p.S.MonsterStatusRolls - rollsBefore, m.Status == null ? 0 : m.Status.AppliedCount, m.IsAlive);
+    }
+
+    /// <summary>
+    /// S05:<paramref name="cast"/> 为真先放(等动作结束、持有物装好),再按住攻击键走到第一次命中为止;为假直接按住攻击键(没施放的普通子弹)。
+    /// 观察掷骰、挂上与怪物死活。
+    /// </summary>
+    internal static PayloadObs SampleFreeze(StatusWorld w, int gap, bool cast)
+    {
+        Probe p = Open(w, new[] { gap });
+        p.Run(WarmSteps);
+        if (cast)
+        {
+            if (w.LoadFreeze != null)
+            {
+                w.LoadFreeze(p.S);
+            }
+            else
+            {
+                HeroSkillSlot slot = SlotOf(p, w, FreezeLabel);
+                p.Tick(cast: slot.Key);
+                if (p.S.Skills.LastCastResult != SkillCastResult.Cast)
+                {
+                    throw new SampleFailed(FreezeLabel + " 放不出来(结果是 " + p.S.Skills.LastCastResult + ")");
+                }
+                RunOutSkill(p);
+            }
+            if (p.S.Buffs.Holding is not { Active: true })
+            {
+                throw new SampleFailed(FreezeLabel + " 施放之后持有物没有装上");
+            }
+        }
+        int hitsBefore = p.S.Hits;
+        int rollsBefore = p.S.MonsterStatusRolls;
+        for (int i = 0; i < ShotCap && p.S.Hits == hitsBefore; i++)
+        {
+            p.Tick(press: i % 25 == 0, held: true);
+        }
+        MonsterActor m = p.M(0);
+        return new PayloadObs(p.S.Hits - hitsBefore, p.S.MonsterStatusRolls - rollsBefore, m.Status == null ? 0 : m.Status.AppliedCount, m.IsAlive);
+    }
+
+    /// <summary>默认路径取样:同种子的两个会话(装状态表与不装),主角按住攻击键打一整段,各记逐步指纹的摘要。</summary>
+    internal static DefaultObs SampleDefault(StatusWorld w)
+    {
+        (string on, int hits, int rolls, bool created) = RunPlain(w, true);
+        (string off, _, _, _) = RunPlain(w, false);
+        return new DefaultObs(hits, rolls, created, on, off);
+    }
+
+    private static (string Digest, int Hits, int Rolls, bool Created) RunPlain(StatusWorld w, bool install)
+    {
+        Probe p = Open(w, new[] { w.PlainGap }, install: install);
+        p.Run(WarmSteps);
+        MonsterActor m = p.M(0);
+        var text = new StringBuilder();
+        for (int i = 0; i < PlainSteps; i++)
+        {
+            p.Tick(press: i % 40 == 0, held: true);
+            text.Append(p.S.Hits).Append('|').Append(m.Hp).Append('|').Append(m.X.ToString("R", CultureInfo.InvariantCulture)).Append('|').Append(m.Phase).Append('|')
+                .Append(m.AiClockMs.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+        }
+        string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+        return (digest, p.S.Hits, p.S.MonsterStatusRolls, m.Status != null);
+    }
+
+    // ------------------------------------------------------------------ 把采样与判据接起来
+
+    private static void Apply(GunnerShoot.Tally tally, IEnumerable<(bool Ok, string What)> checks)
+    {
+        foreach ((bool ok, string what) in checks)
+        {
+            tally.Check(ok, what);
+        }
+    }
+
+    private static string KindWord(ActiveStatusKind kind) => kind == ActiveStatusKind.Freeze ? FreezeLabel : StunLabel;
+
+    private static void Guard(GunnerShoot.Tally tally, string name, Action body)
+    {
+        try
+        {
+            body();
+        }
+        catch (SampleFailed e)
+        {
+            tally.Check(false, name + " 没有取到样本:" + e.Message);
+        }
+    }
+
+    /// <summary>
+    /// 一个世界的整套核对。<paramref name="full"/> 为假时只跑真实链路的载荷流程(S33 与 S05 各一组;逐枪都跑),为真时还跑与枪无关的怪物侧部分
+    /// (施加、行为、默认路径、隔离;每个职业跑一次)。返回新增的失败数。
+    /// </summary>
+    internal static int CheckWorld(StatusWorld w, GunnerShoot.Tally tally, bool full, int seed, Action<string>? log = null)
+    {
+        int failuresBefore = tally.Failures;
+        string name = w.Name;
+        if (full)
+        {
+            foreach (ActiveStatusKind kind in new[] { ActiveStatusKind.Freeze, ActiveStatusKind.Stun })
+            {
+                string who = name + " " + KindWord(kind);
+                Guard(tally, who + " 施加", () =>
+                {
+                    MonsterActor m = Warmed(w, out _);
+                    Apply(tally, CheckChance(SampleChance(m, kind, 0f, seed), 0.0, ChanceTolerance, who + " 几率 0"));
+                    Apply(tally, CheckChance(SampleChance(m, kind, ActiveStatusFormulas.CertainProbability, seed), ActiveStatusFormulas.CertainProbability, ChanceTolerance, who + " 必中"));
+                    Apply(tally, CheckChance(SampleChance(m, kind, 50f, seed), 50.0, ChanceTolerance, who + " 几率中间值"));
+                    Apply(tally, CheckLevelDirection(SampleLevels(m, kind), LevelBasePercent, who + " 等级差"));
+                    Apply(tally, CheckDuration(SampleDurations(m, kind), TableDefaultMs(kind), who + " 持续"));
+                    Apply(tally, CheckStacking(SampleStacking(m, kind), who + " 叠加"));
+                });
+                Guard(tally, who + " 受控孪生(远)", () =>
+                {
+                    TwinRun run = RunTwin(w, kind, new[] { w.Far }, 0, ControlSteps + AfterSteps);
+                    Apply(tally, CheckControlled(run.Held[0], ControlSteps, who + " 远处受控"));
+                    Apply(tally, CheckTimeShift(run.Held[0], run.Free[0], ControlSteps, AfterSteps, who + " 远处时移"));
+                });
+                foreach (int near in w.Near)
+                {
+                    Guard(tally, who + " 受控孪生(近)", () =>
+                    {
+                        TwinRun run = RunTwin(w, kind, new[] { near }, 0, ControlSteps + 2);
+                        Apply(tally, CheckControlled(run.Held[0], ControlSteps, who + " 近处受控"));
+                    });
+                }
+                Guard(tally, who + " 受击", () => Apply(tally, CheckHittable(SampleHittable(w, kind), who + " 受控期间挨打")));
+                Guard(tally, who + " 旁观", () =>
+                {
+                    TwinRun run = RunTwin(w, kind, new[] { w.Far, w.Far + BystanderGap }, 0, ControlSteps + AfterSteps);
+                    Apply(tally, CheckBystander(run.Held[1], run.Free[1], who + " 旁观的怪物"));
+                });
+            }
+            Guard(tally, name + " 叠加(两种)", () =>
+            {
+                MonsterActor m = Warmed(w, out _);
+                Apply(tally, CheckKinds(SampleKinds(m), name + " 冰冻与眩晕并存"));
+                Apply(tally, CheckShatter(SampleShatter(m), name + " 打碎"));
+            });
+            Guard(tally, name + " 隔离", () =>
+            {
+                (DeathObs death, ClearObs clear) = SampleIsolation(w);
+                Apply(tally, CheckDeath(death, name + " 死亡"));
+                Apply(tally, CheckClear(clear, name + " 清空"));
+            });
+            Guard(tally, name + " 默认路径", () => Apply(tally, CheckDefaultPath(SampleDefault(w), name + " 不带载荷的普通攻击")));
+        }
+
+        Guard(tally, name + " S33 载荷", () =>
+        {
+            PayloadObs? good = null;
+            foreach (int gap in w.StunGaps)
+            {
+                PayloadObs o = SampleStun(w, gap);
+                if (o.Hits >= 1 && o.Alive)
+                {
+                    good = o;
+                    break;
+                }
+            }
+            tally.Check(good != null, name + " " + StunLabel + ":候选距离里没有一个取到\"打中且怪物还活着\"的样本");
+            if (good != null)
+            {
+                Apply(tally, CheckPayloadFlow(good.Value, true, name + " " + StunLabel + " 身体命中"));
+            }
+        });
+        Guard(tally, name + " S05 载荷", () =>
+        {
+            foreach (bool cast in new[] { true, false })
+            {
+                PayloadObs? good = null;
+                foreach (int gap in w.FreezeGaps)
+                {
+                    PayloadObs o = SampleFreeze(w, gap, cast);
+                    if (o.Hits >= 1 && o.Alive)
+                    {
+                        good = o;
+                        break;
+                    }
+                }
+                string who = name + " " + FreezeLabel + (cast ? " 持有物的子弹" : " 没施放的普通子弹");
+                tally.Check(good != null, who + ":候选距离里没有一个取到\"打中且怪物还活着\"的样本");
+                if (good != null)
+                {
+                    Apply(tally, CheckPayloadFlow(good.Value, cast, who));
+                }
+            }
+        });
+        int added = tally.Failures - failuresBefore;
+        log?.Invoke(name + ":新增失败 " + added.ToString(CultureInfo.InvariantCulture));
+        return added;
+    }
+
+    // ------------------------------------------------------------------ 读本机数据:职业与枪
+
+    /// <summary>量纲读法的抽查(占位,不计失败):一串折出来的槽里几率读数是否都在 (0, 100] 内、持续读数是否都为正。只给布尔词,不给数值。</summary>
+    internal static (int Count, bool ChanceInPercent, bool DurationPositive) Health(IEnumerable<ActiveStatusEntry> entries)
+    {
+        int count = 0;
+        bool chance = true;
+        bool duration = true;
+        foreach (ActiveStatusEntry e in entries)
+        {
+            count++;
+            chance &= e.Probability > 0f && e.Probability <= 100f;
+            duration &= e.Duration > 0;
+        }
+        return (count, chance, duration);
+    }
+
+    private static string YesNo(bool value) => value ? "是" : "否";
+
+    /// <summary>一个职业:读技能目录、量纲抽查、每种枪造一个格子的会话来源并整套核对。</summary>
+    private static void StatusJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, RoomMonsterSpawn sample, int job, Options opts,
+        GunnerShoot.Tally tally)
+    {
+        string name = "职业 " + job;
+        Console.WriteLine(name + ":");
+        JobCombatProfile? profile = JobCombatProfile.For(job);
+        AvatarOutfit? baseOutfit = profile?.CreateBaseOutfit(assets);
+        tally.Check(profile != null && baseOutfit != null, name + " 没有档案或基础外观读不出");
+        if (profile == null || baseOutfit == null)
+        {
+            return;
+        }
+        SkillCatalog skills = SkillCatalog.Load(data, job);
+
+        var picks = new List<GunnerWireCheck.Pick>();
+        JobRecipeEntry? stun = SkillRecipes.Default.AllJobRecipes.FirstOrDefault(e => e.Job == job && e.Label == StunLabel);
+        SkillDef? stunDef = stun == null ? null : skills.Find(stun.Recipe.SkillId);
+        tally.Check(stun != null && stunDef != null, name + " " + StunLabel + " 在登记表或技能目录里找不到");
+        if (stun != null && stunDef != null)
+        {
+            picks.Add(new GunnerWireCheck.Pick { Label = StunLabel, SkillId = stun.Recipe.SkillId, Level = GunnerBuffsCheck.LearnableLevels(stunDef), Ammo = false });
+            var entries = new List<ActiveStatusEntry>();
+            for (int level = 1; level <= GunnerBuffsCheck.LearnableLevels(stunDef); level++)
+            {
+                entries.AddRange(MonsterStatusRules.FromRecipe(stun.Recipe, stunDef, level));
+            }
+            (int count, bool chance, bool duration) = Health(entries);
+            Console.WriteLine("  " + StunLabel + " 量纲抽查(占位,不计失败):带眩晕槽的等级 " + count + " 个,几率读数都在百分数范围内:" + YesNo(chance) + ",持续读数都为正:" + YesNo(duration));
+        }
+        GunnerWireCheck.Pick? freeze = GunnerWireCheck.FindPick(job, skills, FreezeLabel);
+        tally.Check(freeze != null, name + " " + FreezeLabel + " 在登记表或技能目录里找不到");
+        if (freeze != null)
+        {
+            picks.Add(freeze);
+            JobThrowEntry? entry = SkillRecipes.Default.AllJobThrows.FirstOrDefault(e => e.Job == job && e.Recipe.Label == FreezeLabel);
+            SkillDef? def = skills.Find(freeze.SkillId);
+            if (entry?.Recipe.Holding != null && def != null)
+            {
+                var entries = new List<ActiveStatusEntry>();
+                for (int level = 1; level <= GunnerBuffsCheck.LearnableLevels(def); level++)
+                {
+                    var values = new List<int>();
+                    foreach (UnwiredColumn c in entry.Recipe.Holding.List)
+                    {
+                        values.Add(c.IsStatic ? 0 : def.GetLevel(level, c.Index, false));
+                    }
+                    entries.AddRange(MonsterStatusRules.Fold(entry.Recipe.Holding.List, values));
+                }
+                (int count, bool chance, bool duration) = Health(entries);
+                Console.WriteLine("  " + FreezeLabel + " 量纲抽查(占位,不计失败):带冰冻槽的等级 " + count + " 个,几率读数都在百分数范围内:" + YesNo(chance) + ",持续读数都为正:" + YesNo(duration));
+            }
+        }
+        if (picks.Count != 2)
+        {
+            return;
+        }
+
+        Dictionary<int, ItemInfo> weapons = GunnerShoot.DrawableWeapons(assets, gear, profile, baseOutfit, out int usable, out int drawable);
+        Console.WriteLine("  武器:能穿 " + usable + " 把,副本里每个动作都画得全 " + drawable + " 把,覆盖枪的种类 " + weapons.Count + " 种");
+        bool first = true;
+        foreach (GunInfoRow row in table.Rows)
+        {
+            if (!weapons.TryGetValue(row.SubType, out ItemInfo? weapon))
+            {
+                tally.Check(false, name + " 枪 " + row.SubType + " 没有这个职业能穿、副本里每个动作都画得全的这种枪");
+                continue;
+            }
+            var rig = new GunnerWireCheck.Rig { Assets = assets, Data = data, MapPath = mapPath, Sample = sample, Job = job, Row = row, Weapon = weapon, Opts = opts };
+            StatusGun(rig, picks, first, tally);
+            first = false;
+        }
+    }
+
+    private static void StatusGun(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, bool full, GunnerShoot.Tally tally)
+    {
+        string name = "职业 " + rig.Job + " 枪 " + rig.GunKind;
+        try
+        {
+            bool ready = rig.Prepare();
+            tally.Check(ready, name + " 的联网主角会话造不出");
+            if (!ready)
+            {
+                return;
+            }
+            var ids = new Dictionary<string, int>();
+            foreach (GunnerWireCheck.Pick pick in picks)
+            {
+                ids[pick.Label] = pick.SkillId;
+            }
+            var world = new StatusWorld
+            {
+                Job = rig.Job,
+                Name = name,
+                Ids = ids,
+                Make = request => MakeSession(rig, picks, request),
+            };
+            int added = CheckWorld(world, tally, full, rig.Opts.Seed);
+            Console.WriteLine("  枪 " + rig.GunKind + (full ? "(含怪物侧整套)" : "(载荷流程)") + ":" + (added == 0 ? "通过" : "有 " + added + " 项失败"));
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            tally.Check(false, name + " 核对中抛了 " + e.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// 联网主角进度穿上 <paramref name="rig"/> 的武器、经服务端技能树把 <paramref name="picks"/> 全部学到并依次放进快捷格 0、1、……,
+    /// 怪物摆在出生点朝向一侧(同一深度),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
+    /// </summary>
+    private static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, StatusSessionRequest request)
+    {
+        var entries = new List<OnlineItemSlotEntry> { new OnlineItemSlotEntry((ushort)rig.Weapon.Part, (uint)rig.Weapon.Code) };
+        var hero = new OnlineHeroProfile(0, 9201, 9202, rig.Job, 0, 0, 0, rig.Level, "sts", "sts", entries.Count, null, default, null, true, entries);
+        HeroProgress? progress = HeroProgress.CreateOnline(rig.Data, null, hero);
+        if (progress == null)
+        {
+            return null;
+        }
+        var rows = new List<OnlineSkillRow>();
+        var quick = new List<int>();
+        for (int i = 0; i < picks.Count; i++)
+        {
+            rows.Add(new OnlineSkillRow(picks[i].SkillId, picks[i].Level, i));
+            quick.Add(picks[i].SkillId);
+        }
+        progress.ApplyOnlineSkills(new OnlineSkillSyncData(0, 0, rows, quick, null));
+        RoomMonsterSpawn s = rig.Sample;
+        Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan = _ =>
+        {
+            var placed = new List<RoomMonsterSpawn>();
+            foreach (int dx in request.MonsterDx)
+            {
+                double x = rig.StartX + (rig.StartFacingLeft ? -dx : dx);
+                placed.Add(new RoomMonsterSpawn(s.Code, s.FlagA, s.FlagB, (int)Math.Round(x), (int)Math.Round(rig.StartY), 0, s.Grade, s.FlagC, s.Placement, s.Class));
+            }
+            return placed;
+        };
+        RoomCombatSession? session = DemoCombat.CreateJobSession(rig.Assets, rig.MapPath, rig.Job, rig.Opts.Seed, request.Vitals, progress, plan);
+        if (session != null)
+        {
+            GunnerShoot.ApplyScatterPolicy(session, false);
+        }
+        return session;
+    }
+}

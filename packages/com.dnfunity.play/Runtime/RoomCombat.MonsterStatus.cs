@@ -22,7 +22,7 @@ namespace Dnf.Play
         }
 
         /// <summary>
-        /// 怪物侧状态的随机源(换件口:测试换成固定序列或会计数的源,检查命令换成固定种子的源);缺省是 <see cref="MonsterStatusSeedOf"/> 派生的那一条线。
+        /// 怪物侧状态的随机源(换件口,只给同一程序集与测试用:测试换成固定序列或会计数的源;检查命令走公开的 <see cref="MonsterStatusRolls"/> 计数与对怪物直接调 <see cref="MonsterActor.ApplyStatus"/>);缺省是 <see cref="MonsterStatusSeedOf"/> 派生的那一条线。
         /// 只在"这一击带着载荷"时抽,每个槽抽一个 [0, 1) 的数。
         /// </summary>
         internal Random MonsterStatusRandom
