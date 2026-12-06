@@ -215,6 +215,10 @@ public sealed class GunnerStatusInterruptCheckTests
         Trace swing = Good();
         swing.HeldSwings[k] = 8;
         RedWith(swing.Check(), "被打断之后受控的");
+
+        Trace swingDown = Good();                                                   // 出招次数往回退也是"变了"(`!=`,不是只看变大)
+        swingDown.HeldSwings[k] = 6;
+        RedWith(swingDown.Check(), "被打断之后受控的");
     }
 
     [Fact]
