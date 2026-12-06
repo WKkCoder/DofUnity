@@ -176,8 +176,10 @@ internal static partial class GunnerStatusCheck
     /// <summary>
     /// 一条登记的列:自己那一族的几率、等级、持续三个类别词各恰一项且都是 [level info] 的列;另一族的类别词一个也没有;
     /// 用互不相同的合成值按类别折一遍:折出恰一个槽,种类对,几率、等级、持续各落在自己的字段(少一项、多一项、种类交换、字段交换各红)。
+    /// <paramref name="fold"/> 缺省就是产品的折法,只有测试会换成故意漂移的替身,证明每一项落点判据各自会红。
     /// </summary>
-    internal static List<(bool Ok, string What)> CheckPayloadSource(PayloadSource src, string name)
+    internal static List<(bool Ok, string What)> CheckPayloadSource(PayloadSource src, string name,
+        Func<IReadOnlyList<UnwiredColumn>, IReadOnlyList<int>, ActiveStatusEntry[]>? fold = null)
     {
         var checks = new List<(bool, string)>();
         var own = Families.Where(f => f.Label == src.Label).ToList();
@@ -207,7 +209,7 @@ internal static partial class GunnerStatusCheck
                 : c == family.Duration || c == other.Duration ? FoldDuration
                 : 0;
         }
-        ActiveStatusEntry[] folded = MonsterStatusRules.Fold(src.Columns, values);
+        ActiveStatusEntry[] folded = (fold ?? MonsterStatusRules.Fold)(src.Columns, values);       // fold 只给测试塞替身用;命令行里恒是产品的折法
         checks.Add((folded.Length == 1, name + ":折出的槽应恰有一个(实际 " + folded.Length.ToString(CultureInfo.InvariantCulture) + " 个)"));
         if (folded.Length == 1)
         {

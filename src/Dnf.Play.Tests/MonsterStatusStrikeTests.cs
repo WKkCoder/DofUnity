@@ -242,6 +242,18 @@ public class MonsterStatusStrikeTests
         Assert.Equal(new[] { ActiveStatusKind.Stun }, m.Status.Active.Select(s => s.Kind).ToArray());
     }
 
+    [Theory]
+    [InlineData(false, 0)]                 // 有受击反应:睡着的怪物被打醒
+    [InlineData(true, 1)]                  // [damage reaction] 是 none:不叫醒
+    public void OnlyAHitWithAReactionWakesASleepingMonster(bool reactionNone, int sleepersLeft)
+    {
+        using var arena = Arena(new[] { 340 }, frozen: true, strikes: AllStages(new HeroStrikeInfo(0, 0, false, reactionNone: reactionNone)));
+        MonsterActor m = arena.Session.Monsters[0];
+        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Sleep, duration: 5000), Tab, 0.0));
+        RunToHit(arena.Session);
+        Assert.Equal(sleepersLeft, m.Status.Active.Count(s => s.Kind == ActiveStatusKind.Sleep));
+    }
+
     [Fact]
     public void ANonFireStrikeLeavesAnExistingFreezeAlone()
     {

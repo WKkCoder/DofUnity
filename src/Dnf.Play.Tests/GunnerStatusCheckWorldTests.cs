@@ -25,7 +25,7 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
         }
     }
 
-    private StatusWorld World(int job, Func<StatusSessionRequest, int, StatusSessionRequest> tweakRequest = null, bool withS33 = true, bool withFreeze = true, Action<RoomCombatSession> loadFreeze = null)
+    private StatusWorld World(int job, Func<StatusSessionRequest, int, StatusSessionRequest> tweakRequest = null, bool withS33 = true, bool withFreeze = true, Action<RoomCombatSession> loadFreeze = null, bool fixedDice = false)
     {
         int calls = 0;
         return new StatusWorld
@@ -44,6 +44,10 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
                 int[] xs = r.MonsterDx.Select(dx => (int)AttackRig.StartX + dx).ToArray();
                 AttackRig rig = AttackRig.Create(job, 0, xs, vitals: r.Vitals);
                 _rigs.Add(rig);
+                if (fixedDice)
+                {
+                    rig.S.MonsterStatusRandom = new ScriptedRandom(0.0);        // 掷骰恒为 0:几率为正就必中(采样器自己的计数才有确定的预期)
+                }
                 return rig.S;
             },
             LoadFreeze = withFreeze ? (loadFreeze ?? (s => s.Buffs.LoadHolding(MonsterStatusKit.FreezingHolding(1000, 0, 800, ammo: 50)))) : s => { },
@@ -75,6 +79,36 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
         (GunnerShoot.Tally tally, string output) = Run(World(job));
         Assert.True(tally.Failures == 0, output);
         Assert.Equal(151, tally.Checks);                                  // 合成世界里整套判据的总项数钉死(少了一组采样或判据就会变)
+    }
+
+    /// <summary>候选距离里第一个"打中且怪物还活着"的样本(与载荷流程取样挑好样本的口径一致)。</summary>
+    private static PayloadObs FirstGood(IEnumerable<int> gaps, Func<int, PayloadObs> sample)
+    {
+        foreach (int gap in gaps)
+        {
+            PayloadObs o = sample(gap);
+            if (o.Hits >= 1 && o.Alive)
+            {
+                return o;
+            }
+        }
+        throw new InvalidOperationException("没有好样本");
+    }
+
+    [Fact]
+    public void TheStunSampleStopsRightAtTheFirstHitAndCountsItsRollAndItsApplication()
+    {
+        StatusWorld world = World(JobCombatProfile.GunnerJob, fixedDice: true);
+        PayloadObs o = FirstGood(world.StunGaps, gap => SampleStun(world, gap));
+        Assert.Equal((1, 1, 1, true), (o.Hits, o.Rolls, o.Applied, o.Alive));       // 只数到第一次命中(打中之后不再多打),一次掷骰、一次挂上,怪物还活着
+    }
+
+    [Fact]
+    public void TheFreezeSampleStopsRightAtTheFirstBulletHitAndCountsItsRollAndItsApplication()
+    {
+        StatusWorld world = World(JobCombatProfile.GunnerJob, fixedDice: true);
+        PayloadObs o = FirstGood(world.FreezeGaps, gap => SampleFreeze(world, gap, cast: true));
+        Assert.Equal((1, 1, 1, true), (o.Hits, o.Rolls, o.Applied, o.Alive));
     }
 
     [Fact]

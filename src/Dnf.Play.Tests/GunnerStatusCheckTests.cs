@@ -419,6 +419,37 @@ public sealed class GunnerStatusCheckTests
         RedWith(CheckDuration(new List<DurationTrial> { new(750, 750.0), new(900, 900.0) }, 1000.0, "x"), "没有\"槽里没写持续\"");
     }
 
+    [Theory]
+    [InlineData("kind", "折出的槽种类不对")]
+    [InlineData("chance", "几率没有落在几率字段上")]
+    [InlineData("level", "等级没有落在等级字段上")]
+    [InlineData("duration", "持续没有落在持续字段上")]
+    public void AFoldThatDriftsInAnyOneFieldMakesThatLandingCriterionRedAndOnlyThat(string field, string fragment)
+    {
+        ActiveStatusEntry[] Drifted(IReadOnlyList<UnwiredColumn> columns, IReadOnlyList<int> values)
+        {
+            return MonsterStatusRules.Fold(columns, values).Select(e => ActiveStatusEntry.Create(
+                field == "kind" ? ActiveStatusKind.Stun : e.Kind,
+                e.Probability + (field == "chance" ? 0.5f : 0f),
+                e.Level + (field == "level" ? 1 : 0),
+                e.Duration + (field == "duration" ? 1 : 0))).ToArray();
+        }
+        var source = new PayloadSource(2, "S05", ActiveStatusKind.Freeze, FreezeColumns());
+        Green(CheckPayloadSource(source, "合成", Drifted).Where(c => !c.What.Contains(fragment)).ToList());      // 其余各项仍绿:漂移只让对应那一项红
+        RedWith(CheckPayloadSource(source, "合成", Drifted), fragment);
+    }
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(-0.5)]
+    [InlineData(0.01)]
+    public void AMeasuredDurationOffByAFractionOfAMillisecondIsRedAndTinyNoiseIsNot(double offBy)
+    {
+        RedWith(CheckDuration(new List<DurationTrial> { new(750, 750.0 + offBy), new(0, 1000.0), new(-5, 1000.0) }, 1000.0, "x"), "持续毫秒数不对");
+        RedWith(CheckDuration(new List<DurationTrial> { new(750, 750.0), new(0, 1000.0 + offBy), new(-5, 1000.0) }, 1000.0, "x"), "持续毫秒数不对");
+        Green(CheckDuration(new List<DurationTrial> { new(750, 750.0 + 1e-9), new(0, 1000.0 - 1e-9), new(-5, 1000.0) }, 1000.0, "x"));
+    }
+
     private static List<StackStep> GoodStacking() => new()
     {
         new StackStep(500, ActiveStatusApply.Applied, 500, 1),

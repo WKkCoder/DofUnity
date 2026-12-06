@@ -251,10 +251,30 @@ public class MonsterActorStatusTests
         m.ApplyStatus(Entry(ActiveStatusKind.Stun, duration: 5000), Tab, 0.0);
         Assert.True(m.ControlLocked);
         m.ActSelf.SetHp(0);                                                 // 脚本一类的死法(不走命中结算)
+        Assert.False(m.IsAlive);
+        Assert.False(m.ControlLocked);                                      // 清空要等下一步,但死了的怪物这一刻起就不算受控
+        Assert.Equal(ActiveStatusKind.None, m.ControlKind);
+        Assert.Equal(0.0, m.ControlRemainingMs);
         Run(arena.Session, 1);
         Assert.False(m.IsAlive);
         Assert.False(m.ControlLocked);
         Assert.Empty(m.Status.Active);                                       // Update 开头的清空兜底
+    }
+
+    [Fact]
+    public void AKindThatDoesNotLockControlIsNeverTheControlEvenWhenItOutlastsTheStun()
+    {
+        using var arena = Arena(new[] { 700 });
+        MonsterActor m = Monster(arena);
+        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Slow, duration: 500), Tab, 0.0));
+        Assert.Single(m.Status.Active);                                     // 挂上了,但减速不让怪物失去控制
+        Assert.False(m.ControlLocked);
+        Assert.Equal(ActiveStatusKind.None, m.ControlKind);
+        Assert.Equal(0.0, m.ControlRemainingMs);
+        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Stun, duration: 300), Tab, 0.0));
+        Assert.Equal(2, m.Status.Active.Count);
+        Assert.Equal(ActiveStatusKind.Stun, m.ControlKind);                 // 减速剩得更久(500 > 300),受控的种类仍是眩晕
+        Assert.Equal(300.0, m.ControlRemainingMs);
     }
 
     [Fact]

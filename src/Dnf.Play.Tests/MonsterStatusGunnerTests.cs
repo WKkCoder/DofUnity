@@ -125,6 +125,27 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     }
 
     [Fact]
+    public void AnActiveHoldingThatIsNotTheSessionsCurrentOneCarriesNoPayload()
+    {
+        using var arena = Gunner();
+        RoomCombatSession s = arena.Session;
+        GunnerHolding stranger = Kit.FreezingHolding(1000, 0, 800, skillId: AmmoSkillA);
+        var donor = new HeroBuffs();
+        donor.LoadHolding(Kit.FreezingHolding(1000, 0, 400, skillId: AmmoSkillB));
+        s.Buffs.CopyStateFrom(donor);                                                  // 会话身上的是抄来的另一个对象(换房间那条路),陌生的这个没被摘,仍在生效
+        Assert.NotNull(s.Buffs.Holding);
+        Assert.NotSame(stranger, s.Buffs.Holding);
+        Assert.True(stranger.Active);
+        var counter = new ScriptedRandom(0.0);
+        s.MonsterStatusRandom = counter;
+        Fire(arena, Bullet(Bullets(), Origin(stranger)));                               // 出身是陌生的持有物:不是会话此刻的那一个,不算
+        Assert.Equal((0, null), (counter.Draws, s.Monsters[0].Status));
+        Fire(arena, Bullet(Bullets(), Origin(s.Buffs.Holding)));                        // 会话此刻的那一个:算,时长取它的列表
+        Assert.Equal(1, counter.Draws);
+        Assert.Equal(400.0, s.Monsters[0].ControlRemainingMs);
+    }
+
+    [Fact]
     public void ABulletOfAHoldingThatHasBeenTakenOffNoLongerFreezes()
     {
         using var arena = Gunner();

@@ -210,6 +210,46 @@ public class MonsterActorControlledTests
         AssertFrozenThenTimeShifted(free, twin, frozenSteps, 40);
     }
 
+    // 停顿与受控都不是整步、并且在同一个 10 毫秒的小步里先后到期:这一步里先被停顿用掉一段,受控的尾巴再扣掉"超出停顿的那一部分",
+    // 所以怪物累计恰好比自由的那个少"两者中更久的那个"(并集),不是两者之和。
+    [Theory]
+    [InlineData(27, 25)]
+    [InlineData(25, 27)]
+    [InlineData(13, 17)]
+    [InlineData(37, 33)]
+    public void WhenThePauseAndTheControlEndInsideTheSameStepTheMonsterLosesExactlyTheirUnion(int controlMs, int pauseMs)
+    {
+        using var w = new Twins();
+        w.TwinMonster.ApplyStatus(Entry(ActiveStatusKind.Stun, duration: controlMs), Tab, 0.0);
+        w.TwinMonster.Pause(pauseMs);
+        Run(w.Free.Session, 8);
+        Run(w.Twin.Session, 8);
+        double union = Math.Max(controlMs, pauseMs);
+        Assert.Equal(union, w.FreeMonster.AiClockMs - w.TwinMonster.AiClockMs, 6);
+        Assert.Equal(union, w.FreeMonster.PhaseMs - w.TwinMonster.PhaseMs, 6);
+    }
+
+    [Fact]
+    public void AControlledMonsterMakesNoNewDecisionWhenTheHeroWalksIntoItsRangeWhileTheFreeOneDoes()
+    {
+        using var w = new Twins();                                         // 两个房间里怪物都在远处(x = 900)发呆,主角在 (300, 100)
+        MonsterActor free = w.FreeMonster;
+        double x0 = free.X;
+        double y0 = free.Y;
+        string frozen = Sig(w.TwinMonster);
+        Assert.Equal(ActiveStatusApply.Applied, w.TwinMonster.ApplyStatus(Entry(ActiveStatusKind.Stun, duration: 4000), Tab, 0.0));    // 400 步,走完下面的循环仍受控
+        bool freeMoved = false;
+        for (int i = 0; i < 300; i++)
+        {
+            w.Free.Session.Update(StepMs, 1, 0, false, false);             // 两个房间里主角都向怪物走去
+            w.Twin.Session.Update(StepMs, 1, 0, false, false);
+            freeMoved |= free.X != x0 || free.Y != y0;
+            Assert.True(w.TwinMonster.ControlLocked);
+            Assert.Equal(frozen, Sig(w.TwinMonster));                      // 受控的怪物一个字段也不变:没有发现主角、没有起步、没有出招
+        }
+        Assert.True(freeMoved);                                            // 非空洞:自由的那个发现了主角、走动了
+    }
+
     [Fact]
     public void AHitStopThatStartsInsideTheControlAndOutlastsItExtendsTheFreezeToTheEndOfTheHitStop()
     {
