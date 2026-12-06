@@ -404,6 +404,8 @@ namespace Dnf.Play
                     }
                 }
             }
+            WireShotAliases(_slots);            // 神枪手线 M5c-1:单发特殊射击的别名技能接上被别名的槽(魔法值、挥击因子的来源);两张槽表都装好之后才接
+            WireShotAliases(_commandSlots);
         }
 
         /// <summary>首职业(0)下这个技能编号有没有实现放法(兼容旧一参签名,等价于 <see cref="IsImplemented(int, int)"/> 传首职业;别的职业用两参的)。</summary>
@@ -415,7 +417,8 @@ namespace Dnf.Play
         /// <summary>
         /// 指定职业 <paramref name="job"/> 下技能编号 <paramref name="skillId"/> 有没有实现放法:
         /// 基类共享项(后跳、倒地起身与基类通用 0x11 增益)对全部非负职业生效;首职业手写项与旧的局部多段表仅对首职业生效;
-        /// 其余按 (job, skillId) 作用域查表(增益、防御姿态、投掷,以及 M5a 起职业作用域登记的普通多段 / 身体命中 / 放对象配方 <see cref="SkillRecipes.AllJobRecipes"/>)。
+        /// 其余按 (job, skillId) 作用域查表(增益、防御姿态、投掷,M5a 起职业作用域登记的普通多段 / 身体命中 / 放对象配方 <see cref="SkillRecipes.AllJobRecipes"/>,
+        /// 以及 M5c-1 起的单发特殊射击 <see cref="SkillRecipes.AllJobShots"/>)。
         /// </summary>
         public static bool IsImplemented(int job, int skillId)
         {
@@ -434,12 +437,13 @@ namespace Dnf.Play
             return SkillRecipes.Default.Find(job, skillId) != null
                 || SkillRecipes.Default.FindBuff(job, skillId) != null
                 || SkillRecipes.Default.FindGuard(job, skillId) != null
-                || SkillRecipes.Default.FindThrow(job, skillId) != null;
+                || SkillRecipes.Default.FindThrow(job, skillId) != null
+                || SkillRecipes.Default.FindShot(job, skillId) != null;
         }
 
         private static bool IsImplemented(int job, HeroSkillSlot slot)
         {
-            return slot.Recipe != null || slot.Buff != null || slot.Guard != null || slot.Throw != null || IsImplemented(job, slot.SkillId);
+            return slot.Recipe != null || slot.Buff != null || slot.Guard != null || slot.Throw != null || slot.Shot != null || IsImplemented(job, slot.SkillId);
         }
 
         /// <summary>
@@ -630,6 +634,12 @@ namespace Dnf.Play
             if (throwRecipe != null)
             {
                 BuildThrowSlot(slot, data, chr, def, throwRecipe, skillLevelOf, resolveSkill, registeredLinks);
+                return slot;
+            }
+            GunnerSpecialShotSpec shotSpec = table.FindShot(job, def.Id);   // 单发特殊射击类技能(M5c-1,第五类作用域登记):规格与折好的终结弹伤害数
+            if (shotSpec != null)
+            {
+                BuildShotSlot(slot, data, chr, def, shotSpec, skillLevelOf, resolveSkill, registeredLinks);
                 return slot;
             }
             if (job == EquipRules.SwordmanJob && def.Id == SkillIds.HardAttack)
@@ -887,7 +897,8 @@ namespace Dnf.Play
 
         /// <summary>
         /// 试着放这一个槽的技能;放出来就启动冷却,并(给了 <paramref name="vitals"/> 时)扣掉 [consume MP]。
-        /// 检查顺序:没绑定、没实现、冷却、魔法值(不够就不放),最后才是"此刻能不能开始"——技能没能开始(<see cref="SkillCastResult.Busy"/>)不扣蓝、不进冷却。
+        /// 检查顺序:没绑定、没实现、(别名的单发特殊射击:被别名的技能没学会就是没绑定)、冷却、魔法值(不够就不放),最后才是"此刻能不能开始"——技能没能开始(<see cref="SkillCastResult.Busy"/>)不扣蓝、不进冷却。
+        /// 魔法值按 <see cref="HeroSkillSlot.EffectiveConsumeMp"/> 查与扣(别名技能取被别名那一槽的,只扣一次),冷却永远是自己的。
         /// </summary>
         public SkillCastResult Cast(HeroSkillSlot slot, TownHero hero, HeroVitals vitals = null, int heldX = 0, int heldY = 0)
         {
@@ -899,11 +910,15 @@ namespace Dnf.Play
             {
                 return SkillCastResult.NotImplemented;
             }
+            if (slot.Shot != null && slot.Shot.IsAlias && slot.MpSourceSlot == null)
+            {
+                return SkillCastResult.NotBound;      // 别名技能借用被别名技能的魔法值与挥击因子:那一槽(已学会才有槽)不在,放不出(M5c-1)
+            }
             if (!slot.Ready)
             {
                 return SkillCastResult.Cooldown;
             }
-            if (vitals != null && (!vitals.IsAlive || vitals.Mp < slot.ConsumeMp))
+            if (vitals != null && (!vitals.IsAlive || vitals.Mp < slot.EffectiveConsumeMp))
             {
                 return SkillCastResult.NoMp;
             }
@@ -927,6 +942,7 @@ namespace Dnf.Play
                 began = slot.Recipe != null
                     ? (slot.Recipe.Dive != null ? BeginDive(slot, hero)
                         : (slot.Recipe.JumpAttack != null ? BeginJumpAttack(slot, hero) : BeginStage(slot, 0, hero, heldX, heldY, false, MultiHitWindows(slot))))
+                    : slot.Shot != null ? BeginSpecialShot(slot, hero, heldX, heldY)      // 单发特殊射击:主角的开枪链从挥击 2 的第 2 帧起手,一发终结弹(M5c-1);腾不出手或在特殊链里是 Busy
                     : slot.Throw != null ? BeginThrow(slot, hero)      // 投掷类:原地摆阶段 0 的姿势,对象与霸体由房间会话放(状态 0x0d 一族)
                     : slot.Guard != null ? hero.BeginGuard(slot.SkillId, slot.Guard.MotionIndex, slot.GuardMinHoldMs)   // 防御姿态类:原地摆姿势、动画定在第 0 帧,按住攻击键维持(M66,E-164)
                     : slot.Buff != null && hero.BeginBuffMotion(slot.SkillId);   // 增益类:原地播 [buff motion],施法正常结束时才挂增益(E-141,由房间会话挂)
@@ -935,7 +951,7 @@ namespace Dnf.Play
             {
                 return SkillCastResult.Busy;
             }
-            vitals?.TrySpendMp(slot.ConsumeMp);
+            vitals?.TrySpendMp(slot.EffectiveConsumeMp);
             slot.CooldownLeftMs = slot.CooldownMs;
             return SkillCastResult.Cast;
         }

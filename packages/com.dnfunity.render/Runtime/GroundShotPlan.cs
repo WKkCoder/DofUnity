@@ -79,6 +79,16 @@ namespace Dnf.Render
         /// <summary>步 3(终结弹)的 tEnd:tB + 100000 ÷ 换弹速度。到点无条件进换弹。</summary>
         public long FinisherEndMs => ReadyMs + FinisherTailBaseMs / ReloadPermille;
 
+        /// <summary>
+        /// 终结弹步的 tEnd,尾量的底数换成 <paramref name="baseValue"/>(技能自己的 [static data] 一项,神枪手线 M5c-1):tB + (long)底数 × 1000 ÷ 换弹速度;
+        /// 底数为负按 0。底数取 <c>FinisherTailBaseMs / 1000</c> 时与 <see cref="FinisherEndMs"/> 逐位相同(普通链的尾量就是这个底数的千倍)。
+        /// </summary>
+        public long FinisherEndMsFor(int baseValue)
+        {
+            long tail = baseValue < 0 ? 0L : baseValue;
+            return ReadyMs + tail * 1000L / ReloadPermille;
+        }
+
         /// <summary>两步挥击的动画速度倍数(1.0 = 原速)。</summary>
         public double SwingSpeed => SwingPermille / 1000.0;
 

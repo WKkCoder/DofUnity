@@ -416,12 +416,12 @@ public sealed class JobCombatSessionTests
         Assert.True(HeroLook.SameEquipPath(demoWeapon, HeroLook.WeaponPathOf(plain.Hero.Outfit)));   // 默认路径:没穿武器就退回演示武器(对照)
     }
 
-    // ------------------------------------------------------------------ 技能:基类共享的五个,加上神枪手线 M4 登记的增益九条、M5a 登记的主动技能(没有别的)
+    // ------------------------------------------------------------------ 技能:基类共享的五个,加上神枪手线 M4 登记的增益九条、M5a 登记的主动技能、M5c-1 登记的单发特殊射击(没有别的)
 
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
     [InlineData(JobCombatProfile.FemaleGunnerJob)]
-    public void Only_the_five_shared_base_skills_the_nine_registered_buffs_and_the_registered_attack_skills_are_castable_for_a_gunner(int job)
+    public void Only_the_five_shared_base_skills_the_nine_registered_buffs_the_registered_attack_skills_and_the_registered_special_shots_are_castable_for_a_gunner(int job)
     {
         var expected = new SortedSet<int> { SkillIds.BackStep, SkillIds.QuickStand };
         foreach (BuffRecipe buff in SkillRecipes.Default.AllBuffs)
@@ -454,6 +454,16 @@ public sealed class JobCombatSessionTests
                 attackSkills++;
             }
         }
+        // 神枪手线 M5c-1:另加这个职业登记的单发特殊射击(第五类作用域登记),同样按登记表取
+        int shotSkills = 0;
+        foreach (JobShotEntry entry in SkillRecipes.Default.AllJobShots)
+        {
+            if (entry.Job == job)
+            {
+                expected.Add(entry.Spec.SkillId);
+                shotSkills++;
+            }
+        }
         var actual = new SortedSet<int>();
         for (int id = -5; id <= 3000; id++)
         {
@@ -463,8 +473,9 @@ public sealed class JobCombatSessionTests
             }
         }
 
-        Assert.Equal(3, attackSkills);                      // 新登记恰好三条(数量钉死:多登一条或漏一条这里都变红)
-        Assert.Equal(5 + 9 + 3, expected.Count);            // 号不撞:五条共享 + 九条增益 + 三条主动技能,各不相同
+        Assert.Equal(3, attackSkills);                      // M5a 登记恰好三条(数量钉死:多登一条或漏一条这里都变红)
+        Assert.Equal(2, shotSkills);                        // M5c-1 登记的单发特殊射击(同样钉死数量)
+        Assert.Equal(5 + 9 + 3 + 2, expected.Count);        // 号不撞:五条共享 + 九条增益 + 三条主动技能 + 单发特殊射击,各不相同
         Assert.Equal(expected, actual);
     }
 

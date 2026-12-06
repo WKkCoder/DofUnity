@@ -56,7 +56,13 @@ public sealed class HeroSkillsSlotImplementedTests
 
         Assert.False(gunnerTable.IsSlotImplemented(null));
         Assert.True(gunnerTable.IsSlotImplemented(shared));
-        Assert.False(gunnerTable.IsSlotImplemented(slayerOnly));
+        // 鬼剑士手写的那个号不会漏给枪手:枪手表里"放得出来"当且仅当枪手这个职业自己登记过同一个号(神枪手线 M5c-1 起,枪手系在第五张表里登记的号可能与它同号)
+        bool gunnerRegisteredItself = SkillRecipes.Default.AllJobRecipes.Any(e => e.Job == DungeonSkillWorld.GunnerJob && e.Recipe.SkillId == SkillIds.HardAttack)
+            || SkillRecipes.Default.AllJobBuffs.Any(e => e.Job == DungeonSkillWorld.GunnerJob && e.Recipe.SkillId == SkillIds.HardAttack)
+            || SkillRecipes.Default.AllJobGuards.Any(e => e.Job == DungeonSkillWorld.GunnerJob && e.Recipe.SkillId == SkillIds.HardAttack)
+            || SkillRecipes.Default.AllJobThrows.Any(e => e.Job == DungeonSkillWorld.GunnerJob && e.Recipe.SkillId == SkillIds.HardAttack)
+            || SkillRecipes.Default.AllJobShots.Any(e => e.Job == DungeonSkillWorld.GunnerJob && e.Spec.SkillId == SkillIds.HardAttack);
+        Assert.Equal(gunnerRegisteredItself, gunnerTable.IsSlotImplemented(slayerOnly));
         Assert.False(gunnerTable.IsSlotImplemented(unknown));
         Assert.True(slayerTable.IsSlotImplemented(shared));
         Assert.True(slayerTable.IsSlotImplemented(slayerOnly));

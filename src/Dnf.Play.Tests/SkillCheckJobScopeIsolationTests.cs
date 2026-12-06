@@ -146,14 +146,15 @@ public sealed class SkillCheckJobScopeIsolationTests
         Assert.Equal((1, 0), Run(new[] { Other }, recipes, Only(SkillIds.BackStep, SkillIds.QuickStand, SharedBuff)));
     }
 
-    // ------------------------------------------------------------------ "这个职业自己登记过的号"不算泄漏:四张作用域表各自单独起作用,且只对登记它的职业起作用
+    // ------------------------------------------------------------------ "这个职业自己登记过的号"不算泄漏:五张作用域表各自单独起作用,且只对登记它的职业起作用(M5c-1 起多了单发特殊射击表)
 
     [Theory]
     [InlineData("jobRecipes")]
     [InlineData("jobBuffs")]
     [InlineData("jobGuards")]
     [InlineData("jobThrows")]
-    public void ANumberTheJobRegisteredItselfIsNotALeakInAnyOfTheFourScopedTables(string table)
+    [InlineData("jobShots")]
+    public void ANumberTheJobRegisteredItselfIsNotALeakInAnyOfTheFiveScopedTables(string table)
     {
         SkillRecipes first = new SkillRecipes(new[] { Plain(P1), Plain(P2) });
         SkillRecipes recipes = table switch
@@ -161,6 +162,7 @@ public sealed class SkillCheckJobScopeIsolationTests
             "jobRecipes" => first.WithJobScoped(jobRecipes: new[] { new JobRecipeEntry(Owner, Plain(P1), "X1") }),
             "jobBuffs" => first.WithJobScoped(jobBuffs: new[] { new JobBuffEntry(Owner, Buff(P1)) }),
             "jobGuards" => first.WithJobScoped(jobGuards: new[] { new JobGuardEntry(Owner, GuardOf(P1)) }),
+            "jobShots" => first.WithJobScoped(jobShots: new[] { new JobShotEntry(Owner, SkillRecipes.GunnerSpecialS46(P1), "X1") }),
             _ => first.WithJobScoped(jobThrows: new[] { new JobThrowEntry(Owner, ThrowOf(P1)) }),
         };
         // 首职业专属号 = 手写 2 个 + P1 + P2 = 4;登记了 P1 的职业只剩 3 个会算泄漏,别的职业仍是 4 个
@@ -201,6 +203,7 @@ public sealed class SkillCheckJobScopeIsolationTests
         Assert.NotEmpty(r.AllGuards);
         Assert.NotEmpty(r.AllThrows);
         Assert.NotEmpty(r.AllJobRecipes);
+        Assert.NotEmpty(r.AllJobShots);
 
         for (int job = 1; job <= 10; job++)
         {
@@ -209,6 +212,7 @@ public sealed class SkillCheckJobScopeIsolationTests
             own.UnionWith(r.AllJobGuards.Where(e => e.Job == job).Select(e => e.Recipe.SkillId));
             own.UnionWith(r.AllJobThrows.Where(e => e.Job == job).Select(e => e.Recipe.SkillId));
             own.UnionWith(r.AllJobRecipes.Where(e => e.Job == job).Select(e => e.Recipe.SkillId));
+            own.UnionWith(r.AllJobShots.Where(e => e.Job == job).Select(e => e.Spec.SkillId));      // M5c-1:第五类作用域登记
             int expected = exclusive.Count(id => !own.Contains(id));
             Assert.Equal((1, expected), Run(new[] { job }, r, Everything));
         }

@@ -666,7 +666,8 @@ public sealed class CrossJobSkillTests
             SkillRecipes.Default.AllJobBuffs.Any(e => e.Job == job && e.Recipe.SkillId == skillId)
             || SkillRecipes.Default.AllJobGuards.Any(e => e.Job == job && e.Recipe.SkillId == skillId)
             || SkillRecipes.Default.AllJobThrows.Any(e => e.Job == job && e.Recipe.SkillId == skillId)
-            || SkillRecipes.Default.AllJobRecipes.Any(e => e.Job == job && e.Recipe.SkillId == skillId);      // 神枪手线 M5a 起:普通配方表也是作用域登记
+            || SkillRecipes.Default.AllJobRecipes.Any(e => e.Job == job && e.Recipe.SkillId == skillId)      // 神枪手线 M5a 起:普通配方表也是作用域登记
+            || SkillRecipes.Default.AllJobShots.Any(e => e.Job == job && e.Spec.SkillId == skillId);        // 神枪手线 M5c-1 起:单发特殊射击表是第五类作用域登记
         for (int job = 1; job <= 10; job++)
         {
             Assert.Equal(ScopedRegistered(job, SkillIds.HardAttack), HeroSkills.IsImplemented(job, SkillIds.HardAttack));
@@ -707,7 +708,7 @@ public sealed class CrossJobSkillTests
     {
         // 与 skill-check 第 11 项(SkillCheck.CrossJob)里职业作用域隔离自检同一个判据,但逐号覆盖首职业的全部专属号
         // (那一项要读本机游戏数据、进不了常规测试;这里用代码里写死的登记表就够):
-        // 非首职业上,首职业专属的任何一个号"已实现"当且仅当这个职业自己在增益、防御姿态、投掷、普通配方四张作用域表里登记过它。
+        // 非首职业上,首职业专属的任何一个号"已实现"当且仅当这个职业自己在增益、防御姿态、投掷、普通配方、单发特殊射击五张作用域表里登记过它(M5c-1 起第五张)。
         var firstJobOnly = new HashSet<int> { SkillIds.HardAttack, SkillIds.UpperSlash };
         foreach (SkillRecipe r in SkillRecipes.Default.All)
         {
@@ -734,7 +735,8 @@ public sealed class CrossJobSkillTests
                 bool registeredByThisJob = SkillRecipes.Default.AllJobBuffs.Any(e => e.Job == job && e.Recipe.SkillId == id)
                     || SkillRecipes.Default.AllJobGuards.Any(e => e.Job == job && e.Recipe.SkillId == id)
                     || SkillRecipes.Default.AllJobThrows.Any(e => e.Job == job && e.Recipe.SkillId == id)
-                    || SkillRecipes.Default.AllJobRecipes.Any(e => e.Job == job && e.Recipe.SkillId == id);
+                    || SkillRecipes.Default.AllJobRecipes.Any(e => e.Job == job && e.Recipe.SkillId == id)
+                    || SkillRecipes.Default.AllJobShots.Any(e => e.Job == job && e.Spec.SkillId == id);
                 Assert.Equal(registeredByThisJob, HeroSkills.IsImplemented(job, id));
                 checkedPairs++;
             }

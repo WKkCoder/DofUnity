@@ -260,8 +260,16 @@ namespace Dnf.Play
         /// <summary>是被打中了东西才消失的(<see cref="Vanish"/> 带着 <c>true</c> 调过)。</summary>
         public bool Hit { get; private set; }
 
-        /// <summary>命中用的攻击信息。</summary>
-        public HeroStrikeInfo Strike => _template.Strike;
+        /// <summary>
+        /// 命中用的攻击信息:缺省取模板的;会话给单发特殊射击放出来的那一发写了 <see cref="StrikeOverride"/>(神枪手线 M5c-1)时取它。
+        /// </summary>
+        public HeroStrikeInfo Strike => StrikeOverride ?? _template.Strike;
+
+        /// <summary>
+        /// 这一颗子弹自己的攻击信息(只换伤害数:模板的攻击信息 <see cref="HeroStrikeInfo.WithSkillDamage"/> 一份);缺省 null = 用模板的。
+        /// 会话在子弹放进场之后写、命中结算时读;不参与飞行、寿命、散布与角度。
+        /// </summary>
+        public HeroStrikeInfo? StrikeOverride { get; internal set; }
 
         /// <summary>
         /// 这颗子弹的出身(M4W:是不是跳射、枪种、技能号、从哪个持有物里扣了那一发弹药)。会话在子弹放进场之后写、命中结算时读;不参与飞行、寿命、散布与角度。

@@ -827,9 +827,10 @@ namespace Dnf.Render
 
         /// <summary>
         /// 这一击从动画第几帧起判命中:放腾空悬停俯冲类技能时动画是直接定在最后一帧的,前面的帧没有播过,不能算命中过(证据 E-149);其它情况是 0。
-        /// 命中判定在新的一击开始时用它当"已判到的帧"的起点。
+        /// 命中判定在新的一击开始时用它当"已判到的帧"的起点。地面开枪链的特殊射击(M5c-1)起手在挥击 2 的第 <see cref="SpecialShotPlan.StartFrame"/> 帧,也报那一帧;
+        /// 普通链与别的状态是 0。
         /// </summary>
-        public int StrikeFirstFrame => Motion == HeroMotion.Skill ? _strikeFirstFrame : 0;
+        public int StrikeFirstFrame => Motion == HeroMotion.Skill ? _strikeFirstFrame : GroundShotStrikeFirstFrame;
 
         /// <summary>
         /// 正在防御姿态里(M66,证据 E-164;客户端状态 0x13,技能号是 <see cref="SkillId"/>):动画是两帧、每帧停留很久的姿势动作,
@@ -867,7 +868,8 @@ namespace Dnf.Render
         /// 放技能 <paramref name="skillId"/> 的这个入口此刻能不能进(神枪手线 M5a):<see cref="CanBeginSkill"/> 为真就能;
         /// 另外,地面开枪链在走(<see cref="GroundShotActive"/>)、没有腾空、受伤、倒地,而且 <see cref="ShotCancelGate"/> 认这个技能(无条件取消),也能进——
         /// 进的时候链作废(<see cref="BeginSkillMotion"/> 里清链状态),在飞的子弹不受影响。没挂闸门(默认)时与 <see cref="CanBeginSkill"/> 完全一样。
-        /// 只有 <see cref="BeginSkillMotion"/> 用它;别的入口不放宽。
+        /// 一轮特殊射击链(<see cref="GroundShotSpecialActive"/>,M5c-1)在走时闸门整条关闭:不再问 <see cref="ShotCancelGate"/>,任何技能都不放行(链继续)。
+        /// 只有 <see cref="BeginSkillMotion"/> 与 <see cref="BeginSpecialShot"/> 用它;别的入口不放宽。
         /// </summary>
         public bool CanBeginSkillFor(int skillId)
         {
@@ -875,7 +877,7 @@ namespace Dnf.Render
             {
                 return true;
             }
-            return GroundShotActive && !IsAirborne && !IsHurt && !IsDown && ShotCancelGate != null && ShotCancelGate(skillId);
+            return GroundShotActive && !GroundShotSpecialActive && !IsAirborne && !IsHurt && !IsDown && ShotCancelGate != null && ShotCancelGate(skillId);
         }
 
         /// <summary>
