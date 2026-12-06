@@ -31,6 +31,7 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
         return new Dictionary<string, int>
         {
             ["S46"] = SpecialShotData.S46Id,
+            ["S48"] = SpecialShotData.S48Id,
             ["S49"] = SpecialShotData.S49Id,
             ["S58"] = AttackSkillData.S58Id,
             ["S33"] = AttackSkillData.S33Id,
@@ -103,18 +104,20 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
         (GunnerShoot.Tally tally, List<string> lines) = Run(World(job));
         Assert.Equal(0, tally.Failures);
         Assert.True(tally.Checks > 150, "判据数太少:" + tally.Checks);
-        Assert.Equal(3, lines.Count);                  // 两条技能各一行加取消一行
+        Assert.Equal(4, lines.Count);                  // 三条技能各一行加取消一行
         Assert.All(lines, l => Assert.DoesNotContain("失败", l));
         Assert.StartsWith("S46:", lines[0].TrimStart());
-        Assert.StartsWith("S49:", lines[1].TrimStart());
+        Assert.StartsWith("S48:", lines[1].TrimStart());
+        Assert.StartsWith("S49:", lines[2].TrimStart());
     }
 
     // ------------------------------------------------------------------ 故意做错一处:对应那一组红,别的组与另一条技能不受牵连
 
-    private static GunnerSpecialShotSpec Respec(GunnerSpecialShotSpec s, int? rate = null, int? fixedColumn = null, int? factor = null, int? baseIndex = null, bool? endsStanding = null)
+    private static GunnerSpecialShotSpec Respec(GunnerSpecialShotSpec s, int? rate = null, int? fixedColumn = null, int? factor = null, int? baseIndex = null, bool? endsStanding = null,
+        bool keepAlias = true)
     {
         return new GunnerSpecialShotSpec(s.SkillId, rate ?? s.RateColumn, fixedColumn ?? s.FixedColumn, factor ?? s.SwingFactorColumn, baseIndex ?? s.FinisherBaseStaticIndex,
-            endsStanding ?? s.EndsStanding);
+            endsStanding ?? s.EndsStanding, keepAlias ? s.AliasOfSkillId : 0, s.Unwired.ToArray());
     }
 
     /// <summary>每个会话里(学到了这条技能的)把 <paramref name="label"/> 那一格改一下;没学到的会话不动。</summary>
@@ -137,10 +140,12 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
     {
         (GunnerShoot.Tally tally, List<string> lines) = Run(World(job, OnSlot("S46", s => s.ShotRatePercent += 1)));
         AssertRedGroups(lines, "S46", "子弹");
+        AssertRedGroups(lines, "S48");
         AssertRedGroups(lines, "S49");
         Assert.True(tally.Failures >= 1);
         (_, List<string> low) = Run(World(job, OnSlot("S49", s => s.ShotRatePercent -= 1)));
         AssertRedGroups(low, "S46");
+        AssertRedGroups(low, "S48");
         AssertRedGroups(low, "S49", "子弹");
     }
 
@@ -152,9 +157,11 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
         (_, List<string> high) = Run(World(job, OnSlot("S49", s => s.ShotFixed += 1)));
         AssertRedGroups(high, "S49", "子弹");
         AssertRedGroups(high, "S46");
+        AssertRedGroups(high, "S48");
         (_, List<string> low) = Run(World(job, OnSlot("S49", s => s.ShotFixed -= 1)));
         AssertRedGroups(low, "S49", "子弹");
         AssertRedGroups(low, "S46");
+        AssertRedGroups(low, "S48");
     }
 
     [Theory]
@@ -164,6 +171,7 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
     {
         (_, List<string> lines) = Run(World(job, OnSlot("S46", s => s.Shot = Respec(s.Shot, rate: -1, fixedColumn: -1))));
         AssertRedGroups(lines, "S46", "子弹");
+        AssertRedGroups(lines, "S48");
         AssertRedGroups(lines, "S49");
     }
 
@@ -174,6 +182,7 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
     {
         (_, List<string> lines) = Run(World(job, OnSlot("S46", s => s.Shot = Respec(s.Shot, endsStanding: true))));
         AssertRedGroups(lines, "S46", "链形状", "取消");        // 取消那一组要探测换弹步,链里没有这一步,探测摆不出
+        AssertRedGroups(lines, "S48");
         AssertRedGroups(lines, "S49");
     }
 
@@ -185,6 +194,7 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
         (_, List<string> lines) = Run(World(job, OnSlot("S49", s => s.Shot = Respec(s.Shot, endsStanding: false))));
         AssertRedGroups(lines, "S49", "链形状");
         AssertRedGroups(lines, "S46");
+        AssertRedGroups(lines, "S48");
     }
 
     [Theory]
@@ -194,9 +204,11 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
     {
         (_, List<string> lines) = Run(World(job, OnSlot("S46", s => s.Shot = Respec(s.Shot, factor: 0))));         // 列 0 是伤害百分比,不是挥击因子
         AssertRedGroups(lines, "S46", "链形状");
+        AssertRedGroups(lines, "S48");
         AssertRedGroups(lines, "S49");
         (_, List<string> none) = Run(World(job, OnSlot("S46", s => s.Shot = Respec(s.Shot, factor: -1))));          // 没有因子列:因子恒为 1.0,而数据里有因子
         AssertRedGroups(none, "S46", "链形状");
+        AssertRedGroups(none, "S48");
         AssertRedGroups(none, "S49");
     }
 
@@ -208,6 +220,7 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
         (_, List<string> lines) = Run(World(job, OnSlot("S49", s => s.Shot = Respec(s.Shot, baseIndex: -1))));        // 退回普通链的尾量
         AssertRedGroups(lines, "S49", "时长");
         AssertRedGroups(lines, "S46");
+        AssertRedGroups(lines, "S48");
     }
 
     [Theory]
@@ -217,6 +230,7 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
     {
         (_, List<string> lines) = Run(World(job, rig => rig.Hero.ShotCancelGate = _ => false));
         AssertRedGroups(lines, "S46", "取消");
+        AssertRedGroups(lines, "S48");                    // 条件类本来就该在链里被挡:闸门全关它的取消那一组仍是绿的
         AssertRedGroups(lines, "S49", "取消");
         string summary = lines[^1];
         Assert.Contains("放得出、特殊链起来 失败", summary);
@@ -235,6 +249,81 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
         Assert.Contains("特殊链每一步按别的键被挡 通过", summary);
         Assert.DoesNotContain("特殊链每一步按别的键被挡 失败", summary);
         Assert.True(tally.Checks > 150);
+        // 闸门全开时条件类也被放进了普通链:S48 在链里不再是忙,它那一行的取消组红,而无条件的两条仍是绿的
+        AssertRedGroups(lines, "S46");
+        AssertRedGroups(lines, "S48", "取消");
+        AssertRedGroups(lines, "S49");
+        Assert.Contains("被挡 失败", summary);
+    }
+
+    // ------------------------------------------------------------------ 别名技能(S48)的专门故障
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void AnAliasWhoseMpSourceIsItselfCostsItsOwnNothingAndOnlyItsOwnGroupsGoRed(int job)
+    {
+        // 别名的"魔法值来源"指回自己:耗蓝成了自己的 0(数据里没有这一项),而检查按 S46 那一槽自己的耗蓝给期望值;同时挥击因子也改取自己的列(自己没有因子列)
+        (_, List<string> lines) = Run(World(job, OnSlot("S48", s => s.MpSourceSlot = s)));
+        Assert.True(Red(lines, "S48:", "放出"));
+        Assert.True(Red(lines, "S48:", "链形状"));
+        AssertRedGroups(lines, "S46");
+        AssertRedGroups(lines, "S49");
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void AnAliasThatLostItsAliasMarkerCastsWithoutItsSourceAndOnlyTheCastGroupGoesRed(int job)
+    {
+        // 规格丢了别名号:S46 没学会时按 S48 的键不再是"没绑定",而是照放(耗自己的 0),"放出"那一组里的"没学会"样本红
+        (_, List<string> lines) = Run(World(job, OnSlot("S48", s => s.Shot = Respec(s.Shot, keepAlias: false))));
+        AssertRedGroups(lines, "S46");
+        AssertRedGroups(lines, "S48", "放出");
+        AssertRedGroups(lines, "S49");
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void AnAliasWithoutItsOwnRateColumnIsRedOnTheBulletGroupOnly(int job)
+    {
+        (_, List<string> lines) = Run(World(job, OnSlot("S48", s => s.Shot = Respec(s.Shot, rate: -1))));
+        AssertRedGroups(lines, "S46");
+        AssertRedGroups(lines, "S48", "子弹");
+        AssertRedGroups(lines, "S49");
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob, 0)]
+    [InlineData(JobCombatProfile.GunnerJob, -1)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, 0)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, -1)]
+    public void AnAliasWhoseSwingFactorColumnIsWrongOrMissingIsRedOnTheShapeGroupOnly(int job, int column)
+    {
+        (_, List<string> lines) = Run(World(job, OnSlot("S48", s => s.Shot = Respec(s.Shot, factor: column))));       // 列 0 是伤害百分比;-1 没有因子列
+        AssertRedGroups(lines, "S46");
+        AssertRedGroups(lines, "S48", "链形状");
+        AssertRedGroups(lines, "S49");
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void ARegisteredCancelClassThatDoesNotMatchTheExpectedOneIsSeenInTheNormalChainOnBothSides(int job)
+    {
+        // 条件类被登记成无条件:S48 在普通链里放得出来了,它的取消组红(期望是忙)
+        (_, List<string> up) = Run(World(job, OnSlot("S48", s => s.ShotCancel = GunnerShotCancelClass.Unconditional)));
+        AssertRedGroups(up, "S46");
+        AssertRedGroups(up, "S48", "取消");
+        AssertRedGroups(up, "S49");
+        Assert.Contains("被挡 失败", up[^1]);
+        // 无条件被登记成条件类:S46 在普通链里被挡了,它的取消组红(期望放得出),别的不受牵连
+        (_, List<string> down) = Run(World(job, OnSlot("S46", s => s.ShotCancel = GunnerShotCancelClass.ConditionalOnObject)));
+        AssertRedGroups(down, "S46", "取消");
+        AssertRedGroups(down, "S48");
+        AssertRedGroups(down, "S49");
+        Assert.Contains("放得出、特殊链起来 失败", down[^1]);
     }
 
     // ------------------------------------------------------------------ 会话造不出或抛异常:每一组记一项失败,异常不逃出
@@ -245,11 +334,11 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
         SpecialWorld world = World(JobCombatProfile.GunnerJob);
         world.Make = _ => null;
         (GunnerShoot.Tally tally, List<string> lines) = Run(world);
-        // 两条技能各八组(放出、链形状、时长、子弹、取消三组、回归)+ 一个非成员 × 五个链步 = 21
-        Assert.Equal(21, tally.Failures);
-        Assert.Equal(21, tally.Checks);
-        Assert.Equal(3, lines.Count);
-        Assert.All(lines.Take(2), l => Assert.Equal(6, Regex.Matches(l, "失败").Count));
+        // 三条技能各八组(放出、链形状、时长、子弹、取消三组、回归)+ 一个非成员 × 五个链步 = 29
+        Assert.Equal(29, tally.Failures);
+        Assert.Equal(29, tally.Checks);
+        Assert.Equal(4, lines.Count);
+        Assert.All(lines.Take(3), l => Assert.Equal(6, Regex.Matches(l, "失败").Count));
     }
 
     [Fact]
@@ -258,8 +347,8 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
         SpecialWorld world = World(JobCombatProfile.FemaleGunnerJob);
         world.Make = _ => throw new InvalidOperationException("合成的故障");
         (GunnerShoot.Tally tally, List<string> lines) = Run(world);
-        Assert.Equal(21, tally.Failures);
-        Assert.Equal(3, lines.Count);
+        Assert.Equal(29, tally.Failures);
+        Assert.Equal(4, lines.Count);
     }
 
     [Fact]
@@ -281,8 +370,9 @@ public sealed class GunnerSpecialCheckWorldTests : IDisposable
     {
         (_, List<string> lines) = Run(World(JobCombatProfile.GunnerJob));
         Assert.Equal("    S46:放出 通过、链形状 通过、时长 通过、子弹 通过、取消 通过、回归 通过", lines[0]);
-        Assert.Equal("    S49:放出 通过、链形状 通过、时长 通过、子弹 通过、取消 通过、回归 通过", lines[1]);
-        Assert.Equal("    取消:普通链五步按成员 S46 S49 放得出、特殊链起来 通过;按非成员 S21 被挡 通过;成员被冷却或蓝量挡住时链继续 通过;特殊链每一步按别的键被挡 通过", lines[2]);
+        Assert.Equal("    S48:放出 通过、链形状 通过、时长 通过、子弹 通过、取消 通过、回归 通过", lines[1]);
+        Assert.Equal("    S49:放出 通过、链形状 通过、时长 通过、子弹 通过、取消 通过、回归 通过", lines[2]);
+        Assert.Equal("    取消:普通链五步按成员 S46 S49 放得出、特殊链起来 通过;按非成员 S21 与条件类 S48 被挡 通过;成员被冷却或蓝量挡住时链继续 通过;特殊链每一步按别的键被挡 通过", lines[3]);
         Assert.All(lines, l => Assert.DoesNotMatch(@"\d", Regex.Replace(l, @"S\d\d", "")));       // 去掉匿名号(S 加两位数)之后一行里没有任何数字:不打印数值、技能号、枪表整数
     }
 

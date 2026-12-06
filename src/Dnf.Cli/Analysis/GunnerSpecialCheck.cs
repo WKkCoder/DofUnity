@@ -14,18 +14,19 @@ namespace Dnf.Cli.Analysis;
 /// 对两个枪手职业(2、5)× 枪资料表里的每种枪,走<b>真实的链路</b>(联网主角进度 → 职业档案会话 → 按键放技能 → 主角的地面开枪链从挥击 2 的第 2 帧起手 → 一发终结弹 → 命中结算),
 /// 对本批登记的每条技能做七类核对,每个比较位置两侧都有失败样例(M4W-F1 的教训:只拦一侧的判据会放过另一侧的同类错误):
 /// <list type="number">
-/// <item>登记:本批登记集合恰等于预期集合(多一条与少一条都红)、每条带匿名号与取消类别(S46 与 S49 是无条件取消,类别互换会红)、职业作用域里没有越界项,
-/// 也没有一条同时登记在另一张作用域表里。</item>
+/// <item>登记:本批登记集合恰等于预期集合(多一条与少一条都红)、每条带匿名号与取消类别(S46 与 S49 是无条件取消、S48 是条件类取消,类别互换会红)、
+/// 职业作用域里没有越界项,也没有一条同时登记在另一张作用域表里。</item>
 /// <item>放出:放得出;耗蓝恰好一次(少扣、多扣各红;魔法值恰等于耗蓝能放、少一点放不出);冷却启动且起点等于登记值;冷却内再按返回冷却且不再耗蓝;
-/// 腾空、受伤、倒地、已在放别的技能时放不出(忙,不扣蓝、不进冷却、链不起)。</item>
-/// <item>链形状:步序 S46 = 挥击 2 → 终结弹 → 换弹 → 站立,S49 = 挥击 2 → 终结弹 → 站立(S49 出现换弹、S46 缺换弹各红);第一步必须是挥击 2(出现挥击 1 或连发红);
+/// 腾空、受伤、倒地、已在放别的技能时放不出(忙,不扣蓝、不进冷却、链不起)。S48 是 S46 的别名:耗蓝按 S46 那一槽的(耗成自己的 0 会红)、冷却是自己的、
+/// S46 没学会时按键是没绑定(什么也不动)、S46 与 S48 的冷却互相独立(谁先放都不拦对方、也不动对方的冷却)。</item>
+/// <item>链形状:步序 S46 与 S48 = 挥击 2 → 终结弹 → 换弹 → 站立,S49 = 挥击 2 → 终结弹 → 站立(S49 出现换弹、S46 缺换弹各红);第一步必须是挥击 2(出现挥击 1 或连发红);
 /// 放行恰好一次(0 次与 2 次都红)、放在终结弹步的 tA 处(早、晚各红);首帧落在起点帧或其后一帧(从更早的帧起红);链里不挪位、不转身;
-/// 挥击 2 的时长与"同方案、因子 1.0"的参照链之比等于 1 ÷ 因子(偏快、偏慢各红;S49 的因子恒为 1)。</item>
+/// 挥击 2 的时长与"同方案、因子 1.0"的参照链之比等于 1 ÷ 因子(偏快、偏慢各红;S49 的因子恒为 1;S48 的因子取 S46 的列与等级)。</item>
 /// <item>时长:终结弹步的时长等于公式(S46 用普通尾量,S49 用技能自己的底数;偏短、偏长各红,差在一步之内)。</item>
-/// <item>子弹与伤害:一次特殊射击恰好一颗子弹;它带技能伤害覆盖,率与固定值等于槽上折好的数,槽上折好的数又等于技能数据列(各比一次大与小);
+/// <item>子弹与伤害:一次特殊射击恰好一颗子弹;它带技能伤害覆盖,率与固定值等于槽上折好的数,槽上折好的数又等于技能数据列(各比一次大与小;S48 取自己的第 0 列);
 /// 同一会话里的普通链子弹不带覆盖、不是技能伤害(特殊射击之前与之后各一遍);前方的怪被这颗子弹打到且只一次、身后的怪不被打到。</item>
 /// <item>取消:普通链五步每一步按成员(S46、S49)放得出、特殊链起来(第一步是挥击 2)、耗蓝一次、进冷却、特殊链结束后攻击键仍按着则从第 1 步重新起手;
-/// 按非成员(S21、S04)被挡住、蓝不变、链继续;成员被冷却或蓝量挡住时链继续;特殊链的每一步(挥击 2、终结弹、换弹)按任何别的技能键都被挡住
+/// 按非成员(S21、S04)与条件类(S48)被挡住、蓝不变、链继续;成员被冷却或蓝量挡住时链继续;特殊链的每一步(挥击 2、终结弹、换弹)按任何别的技能键都被挡住
 /// (蓝不变、冷却不动、特殊链继续),按它自己的键是冷却(冷却检查在忙之前)。</item>
 /// <item>回归:同一个会话里,特殊射击之前与之后各走一轮完整的普通链,步序、每步时长、子弹数逐位一致,子弹都不带覆盖,特殊标记全程为假。</item>
 /// </list>
@@ -68,7 +69,10 @@ internal static class GunnerSpecialCheck
     internal const double Epsilon = 1e-9;
 
     /// <summary>本批登记的单发特殊射击(预期集合,按匿名号);每个枪手职业登记同一份。</summary>
-    internal static readonly string[] Labels = { "S46", "S49" };
+    internal static readonly string[] Labels = { "S46", "S48", "S49" };
+
+    /// <summary>别名技能(S48)借用的那一条:魔法值、挥击因子的列与等级、"学会了"的判断都取它那一槽的。</summary>
+    internal const string AliasSourceLabel = "S46";
 
     /// <summary>"别的技能键"的代表:第一批主动技能(成员)与 M4 的限时增益、弹药制增益(非成员)。特殊链里按它们都该被挡住。</summary>
     internal static IEnumerable<string> OtherKeyLabels => GunnerAttackCheck.MemberLabels.Concat(GunnerAttackCheck.OutsiderLabels);
@@ -81,13 +85,24 @@ internal static class GunnerSpecialCheck
 
     // ------------------------------------------------------------------ 期望表(按匿名号独立写,不读登记表)
 
-    /// <summary>这条技能在射击链里的取消类别期望:S46 与 S49 都是"无条件"(站着、冲刺、普通链里都能放)。</summary>
-    internal static GunnerShotCancelClass ExpectedCancel(string label) => GunnerShotCancelClass.Unconditional;
+    /// <summary>
+    /// 这条技能在射击链里的取消类别期望:S46 与 S49 是"无条件"(站着、冲刺、普通链里都能放);S48 是条件类(M5a 不接线:站着、冲刺放得出,普通链里放不出)。
+    /// </summary>
+    internal static GunnerShotCancelClass ExpectedCancel(string label) => label == "S48" ? GunnerShotCancelClass.ConditionalOnObject : GunnerShotCancelClass.Unconditional;
+
+    /// <summary>这条技能是不是别名(S48 借 S46 的魔法值与挥击因子)。</summary>
+    internal static bool IsAlias(string label) => label == "S48";
+
+    /// <summary>这条技能能不能在普通开枪链里取消出来(取消类别是无条件);不能的在链里按键得到忙。</summary>
+    internal static bool CancelsNormalChain(string label) => ExpectedCancel(label) == GunnerShotCancelClass.Unconditional;
+
+    /// <summary>采样时要学的技能(按快捷格顺序):别名技能先学它借用的那一条再学自己,别的只学自己。</summary>
+    internal static IReadOnlyList<string> LearnFor(string label) => IsAlias(label) ? new[] { AliasSourceLabel, label } : new[] { label };
 
     /// <summary>终结弹步结束后直接回站立(不换弹):S49;S46 进换弹一步再回站立。</summary>
     internal static bool ExpectedEndsStanding(string label) => label == "S49";
 
-    /// <summary>这条技能有没有挥击因子(S46 有;S49 的因子恒为 1.0)。</summary>
+    /// <summary>这条技能有没有挥击因子(S46 有、S48 取 S46 的;S49 的因子恒为 1.0)。</summary>
     internal static bool HasSwingFactor(string label) => label != "S49";
 
     /// <summary>终结弹步的尾量底数取技能自己的 [static data]:S49;S46 用普通链的尾量。</summary>
@@ -161,6 +176,13 @@ internal static class GunnerSpecialCheck
 
     /// <summary>普通链一整轮(挥击 1 起到换弹结束)的观察:每一步连续占了多少个步(按出现顺序),放出的子弹数、带覆盖的个数、技能伤害的个数,特殊标记有没有出现过。</summary>
     internal readonly record struct NormalFacts(IReadOnlyList<(GroundShotStep Step, int Ticks)> Steps, int Bullets, int Overridden, int SkillDamage, bool AnySpecial);
+
+    /// <summary>
+    /// 别名技能的独立性观察。被别名的技能先放、正在冷却时按别名技能的键:结果、是否起了特殊链、被别名技能的冷却在这一步前后的值与这一步过去的毫秒数;
+    /// 别名技能先放、走完之后:被别名技能的冷却值、紧接着按被别名技能的键的结果。
+    /// </summary>
+    internal readonly record struct AliasObs(SkillCastResult AliasWhileSourceCooling, bool AliasInSpecial, double SourceCooldownBefore, double SourceCooldownAfter, int ElapsedMs,
+        double SourceCooldownAfterAliasFirst, SkillCastResult SourceAfterAliasFirst);
 
     /// <summary>忙的几种情形(腾空、受伤、倒地、已在放别的技能)。</summary>
     internal enum BusyScenario
@@ -446,6 +468,23 @@ internal static class GunnerSpecialCheck
     }
 
     /// <summary>
+    /// 别名技能的独立性核对(S48 与 S46):被别名的技能在冷却中,别名技能照放(冷却是各自的)、起得了特殊链,放出时被别名技能的冷却没被动过(没重置、没重新启动,前后之差等于过去的毫秒数);
+    /// 别名技能先放时没有启动被别名技能的冷却,被别名技能紧接着放得出。样本摆不出(被别名技能放完没进冷却)也红。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckAlias(AliasObs o, string name)
+    {
+        return new List<(bool Ok, string What)>
+        {
+            (o.AliasWhileSourceCooling == SkillCastResult.Cast, name + " 被别名的技能在冷却中时别名技能放不出来(结果是 " + o.AliasWhileSourceCooling + ")"),
+            (o.AliasInSpecial, name + " 被别名的技能在冷却中时放出别名技能没有起特殊链"),
+            (o.SourceCooldownBefore > 0, name + " 被别名的技能放出之后没有进冷却(冷却独立性的样本没摆出来)"),
+            (Math.Abs((o.SourceCooldownBefore - o.SourceCooldownAfter) - o.ElapsedMs) <= StepMs, name + " 放别名技能时被别名技能的冷却被动过(重置或重新启动)"),
+            (o.SourceCooldownAfterAliasFirst <= 0, name + " 别名技能放出后被别名技能的冷却被启动了"),
+            (o.SourceAfterAliasFirst == SkillCastResult.Cast, name + " 别名技能放出后被别名技能放不出来(结果是 " + o.SourceAfterAliasFirst + ")"),
+        };
+    }
+
+    /// <summary>
     /// 回归核对:特殊射击之前与之后各走一轮完整的普通链(都从挥击 1 起、五步齐全),步序与每步占的步数逐项一致、子弹数一致;
     /// 两轮的子弹都有、都不带覆盖、都不是技能伤害;特殊标记全程为假。
     /// </summary>
@@ -565,6 +604,15 @@ internal static class GunnerSpecialCheck
         return slot;
     }
 
+    /// <summary>
+    /// 放出来该耗的魔法值(期望值):别名技能取被别名那一条的槽自己的耗蓝(S48 借 S46 的),别的技能取自己的。
+    /// 不读槽上的 <see cref="HeroSkillSlot.EffectiveConsumeMp"/>:检查不拿被测的实现给自己出期望值(别名耗成自己的 0 要红)。
+    /// </summary>
+    private static int CostOf(Probe p, SpecialWorld w, string label, HeroSkillSlot slot)
+    {
+        return IsAlias(label) ? SlotOf(p, w, AliasSourceLabel).ConsumeMp : slot.ConsumeMp;
+    }
+
     private static HeroVitals VitalsOf(Probe p)
     {
         return p.S.Vitals ?? throw new SampleFailed("主角没有生命魔法值");
@@ -640,7 +688,7 @@ internal static class GunnerSpecialCheck
     /// <summary>满蓝放一次、在冷却内再按一次、等特殊链结束:放出观察与冷却内再按的观察。进"技能动作"在这里指特殊链起来了。</summary>
     internal static (GunnerAttackCheck.CastObs Cast, GunnerAttackCheck.RefusalObs Again) SampleCast(SpecialWorld w, string label)
     {
-        Probe p = Open(w, true, One(label), w.FarDx);
+        Probe p = Open(w, true, LearnFor(label), w.FarDx);
         HeroSkillSlot slot = SlotOf(p, w, label);
         HeroVitals v = VitalsOf(p);
         p.Idle(SettleSteps);
@@ -657,17 +705,17 @@ internal static class GunnerSpecialCheck
         p.Tick(cast: slot.Key);
         var again = new GunnerAttackCheck.RefusalObs(p.S.Skills.LastCastResult, p.Hero.Motion == HeroMotion.Skill, mpBeforeAgain, v.Mp, cooldownBeforeAgain, slot.CooldownLeftMs, StepMs);
         RunOutChain(p);
-        var cast = new GunnerAttackCheck.CastObs(result, inSkill, mpBefore, mpAfter, v.Mp, slot.EffectiveConsumeMp, cooldownAfter, slot.CooldownMs);
+        var cast = new GunnerAttackCheck.CastObs(result, inSkill, mpBefore, mpAfter, v.Mp, CostOf(p, w, label, slot), cooldownAfter, slot.CooldownMs);
         return (cast, again);
     }
 
     /// <summary>魔法值的两个边界:恰等于耗蓝(放得出,放完恰好扣光)与比耗蓝少一点(放不出,不动冷却)。</summary>
     internal static (GunnerAttackCheck.CastObs Exact, GunnerAttackCheck.RefusalObs Short) SampleMpEdges(SpecialWorld w, string label)
     {
-        Probe exact = Open(w, true, One(label), w.FarDx);
+        Probe exact = Open(w, true, LearnFor(label), w.FarDx);
         HeroSkillSlot slot = SlotOf(exact, w, label);
         HeroVitals v = VitalsOf(exact);
-        int cost = slot.EffectiveConsumeMp;
+        int cost = CostOf(exact, w, label, slot);
         if (cost < 1)
         {
             throw new SampleFailed("登记的耗蓝不是正数,魔法值边界摆不出");
@@ -679,7 +727,7 @@ internal static class GunnerSpecialCheck
         exact.Tick(cast: slot.Key);
         var edge = new GunnerAttackCheck.CastObs(exact.S.Skills.LastCastResult, exact.Hero.GroundShotSpecialActive, before, v.Mp, v.Mp, cost, slot.CooldownLeftMs, slot.CooldownMs);
 
-        Probe low = Open(w, true, One(label), w.FarDx);
+        Probe low = Open(w, true, LearnFor(label), w.FarDx);
         HeroSkillSlot lowSlot = SlotOf(low, w, label);
         HeroVitals lowVitals = VitalsOf(low);
         low.Idle(SettleSteps);
@@ -697,7 +745,7 @@ internal static class GunnerSpecialCheck
     /// </summary>
     internal static SpecialCancelObs SampleBusy(SpecialWorld w, string label, BusyScenario scenario)
     {
-        var learn = new List<string> { label };
+        var learn = new List<string>(LearnFor(label));
         if (scenario == BusyScenario.OtherSkill)
         {
             learn.Add(GunnerAttackCheck.MemberLabels[1]);
@@ -748,6 +796,67 @@ internal static class GunnerSpecialCheck
         return new SpecialCancelObs(press, GroundShotStep.None, p.Hero.GroundShotStep, p.Hero.GroundShotActive, p.Hero.GroundShotSpecialActive, GroundShotStep.None);
     }
 
+    /// <summary>
+    /// 别名技能在"被别名的技能没学会"时按键(只学别名技能自己,魔法值补满):按键那一步的结果与状态;期望是没绑定、什么也没动。
+    /// </summary>
+    internal static GunnerAttackCheck.RefusalObs SampleAliasWithoutSource(SpecialWorld w, string label)
+    {
+        Probe p = Open(w, true, One(label), w.FarDx);
+        HeroSkillSlot slot = SlotOf(p, w, label);
+        HeroVitals v = VitalsOf(p);
+        p.Idle(SettleSteps);
+        v.Restore();
+        int mpBefore = v.Mp;
+        double cooldownBefore = slot.CooldownLeftMs;
+        p.Tick(cast: slot.Key);
+        return new GunnerAttackCheck.RefusalObs(p.S.Skills.LastCastResult, p.Hero.GroundShotSpecialActive || p.Hero.GroundShotActive, mpBefore, v.Mp, cooldownBefore, slot.CooldownLeftMs, StepMs);
+    }
+
+    /// <summary>
+    /// 别名技能与被别名技能的冷却独立性:(一)被别名的技能先放、走完、冷却中,按别名技能的键;(二)另起一个会话,别名技能先放、走完,看被别名技能的冷却,再按被别名技能的键。
+    /// 每次放之前魔法值补满(这里只看冷却,不看耗蓝)。
+    /// </summary>
+    internal static AliasObs SampleAliasIndependence(SpecialWorld w, string label)
+    {
+        Probe first = Open(w, true, LearnFor(label), w.FarDx);
+        HeroSkillSlot alias = SlotOf(first, w, label);
+        HeroSkillSlot source = SlotOf(first, w, AliasSourceLabel);
+        HeroVitals v = VitalsOf(first);
+        first.Idle(SettleSteps);
+        v.Restore();
+        first.Tick(cast: source.Key);
+        if (first.S.Skills.LastCastResult != SkillCastResult.Cast)
+        {
+            throw new SampleFailed(AliasSourceLabel + " 放不出来(结果是 " + first.S.Skills.LastCastResult + ")");
+        }
+        RunOutChain(first);
+        first.Idle(SettleSteps);
+        v.Restore();
+        double sourceBefore = source.CooldownLeftMs;
+        first.Tick(cast: alias.Key);
+        SkillCastResult aliasResult = first.S.Skills.LastCastResult;
+        bool inSpecial = first.Hero.GroundShotSpecialActive;
+        double sourceAfter = source.CooldownLeftMs;
+
+        Probe second = Open(w, true, LearnFor(label), w.FarDx);
+        HeroSkillSlot alias2 = SlotOf(second, w, label);
+        HeroSkillSlot source2 = SlotOf(second, w, AliasSourceLabel);
+        HeroVitals v2 = VitalsOf(second);
+        second.Idle(SettleSteps);
+        v2.Restore();
+        second.Tick(cast: alias2.Key);
+        if (second.S.Skills.LastCastResult != SkillCastResult.Cast)
+        {
+            throw new SampleFailed(label + " 放不出来(结果是 " + second.S.Skills.LastCastResult + ")");
+        }
+        RunOutChain(second);
+        second.Idle(SettleSteps);
+        double sourceAfterAliasFirst = source2.CooldownLeftMs;
+        v2.Restore();
+        second.Tick(cast: source2.Key);
+        return new AliasObs(aliasResult, inSpecial, sourceBefore, sourceAfter, StepMs, sourceAfterAliasFirst, second.S.Skills.LastCastResult);
+    }
+
     // ------------------------------------------------------------------ 采样:链
 
     /// <summary>一次特殊链的整段观察:逐步时间线、放出的子弹快照、算出的开枪方案、技能槽。</summary>
@@ -773,7 +882,7 @@ internal static class GunnerSpecialCheck
     }
 
     /// <summary>某条技能的数据列在技能数据里的取值(按匿名号用引擎常量的列号读);没有这一项的列记 0。</summary>
-    private static (int Rate, int Fixed, int FactorColumn, int FinisherBase) DataColumns(HeroSkillSlot slot, string label)
+    private static (int Rate, int Fixed, int FactorColumn, int FinisherBase) DataColumns(HeroSkillSlot slot, string label, HeroSkillSlot? source)
     {
         SkillDef? def = slot.Def;
         if (def == null)
@@ -785,6 +894,13 @@ internal static class GunnerSpecialCheck
             return (def.GetLevel(slot.Level, GunnerSpecialRules.S49RateColumn, false), def.GetLevel(slot.Level, GunnerSpecialRules.S49FixedColumn, false), 0,
                 def.GetStatic(GunnerSpecialRules.S49FinisherBaseStaticIndex, false));
         }
+        if (label == "S48")
+        {
+            // 伤害百分比取 S48 自己的第 0 列;挥击因子取被别名的 S46 那一槽的第 1 列与 S46 的等级(不是 S48 自己的)
+            SkillDef? sourceDef = source?.Def;
+            int factorColumn = source == null || sourceDef == null ? 0 : sourceDef.GetLevel(source.Level, GunnerSpecialRules.S46SwingFactorColumn, false);
+            return (def.GetLevel(slot.Level, GunnerSpecialRules.S48RateColumn, false), 0, factorColumn, -1);
+        }
         return (def.GetLevel(slot.Level, GunnerSpecialRules.S46RateColumn, false), 0, def.GetLevel(slot.Level, GunnerSpecialRules.S46SwingFactorColumn, false), -1);
     }
 
@@ -794,8 +910,9 @@ internal static class GunnerSpecialCheck
     /// </summary>
     internal static ChainRun SampleChain(SpecialWorld w, string label)
     {
-        Probe p = Open(w, true, One(label), w.FarDx);
+        Probe p = Open(w, true, LearnFor(label), w.FarDx);
         HeroSkillSlot slot = SlotOf(p, w, label);
+        HeroSkillSlot? source = IsAlias(label) ? SlotOf(p, w, AliasSourceLabel) : null;
         HeroVitals v = VitalsOf(p);
         p.Idle(SettleSteps);
         v.Restore();
@@ -804,8 +921,8 @@ internal static class GunnerSpecialCheck
         {
             throw new SampleFailed("开枪方案算不出来");
         }
-        var run = new ChainRun { Plan = plan, Cost = slot.EffectiveConsumeMp, SlotRate = slot.ShotRatePercent, SlotFixed = slot.ShotFixed };
-        (run.DataRate, run.DataFixed, run.FactorColumn, run.FinisherBase) = DataColumns(slot, label);
+        var run = new ChainRun { Plan = plan, Cost = CostOf(p, w, label, slot), SlotRate = slot.ShotRatePercent, SlotFixed = slot.ShotFixed };
+        (run.DataRate, run.DataFixed, run.FactorColumn, run.FinisherBase) = DataColumns(slot, label, source);
         double x0 = p.Hero.X;
         double y0 = p.Hero.Y;
         bool left0 = p.Hero.FacingLeft;
@@ -951,7 +1068,7 @@ internal static class GunnerSpecialCheck
     /// <summary>回归采样:同一个会话里,先走一轮普通链,再放一次特殊射击(站着放、走完),再走一轮普通链;返回前后两轮的观察与中间那颗特殊子弹的快照个数。</summary>
     internal static (NormalFacts Before, NormalFacts After, int SpecialBullets) SampleRegression(SpecialWorld w, string label)
     {
-        Probe p = Open(w, true, One(label), w.FarDx);
+        Probe p = Open(w, true, LearnFor(label), w.FarDx);
         HeroSkillSlot slot = SlotOf(p, w, label);
         HeroVitals v = VitalsOf(p);
         p.Idle(SettleSteps);
@@ -986,7 +1103,7 @@ internal static class GunnerSpecialCheck
     /// </summary>
     internal static int SampleHitCount(SpecialWorld w, string label, int gap, bool behind)
     {
-        Probe p = Open(w, false, One(label), gap);
+        Probe p = Open(w, false, LearnFor(label), gap);
         HeroSkillSlot slot = SlotOf(p, w, label);
         p.Idle(HitSettleSteps);
         if (behind)
@@ -1040,11 +1157,12 @@ internal static class GunnerSpecialCheck
     /// </summary>
     internal static (SpecialCancelObs Obs, int Cost) SampleCancel(SpecialWorld w, string label, GroundShotStep step, CancelMode mode)
     {
-        Probe p = Open(w, true, One(label), w.FarDx);
+        Probe p = Open(w, true, LearnFor(label), w.FarDx);
         HeroSkillSlot slot = SlotOf(p, w, label);
         HeroVitals v = VitalsOf(p);
         p.Idle(SettleSteps);
         v.Restore();
+        int cost = CostOf(p, w, label, slot);
         if (mode == CancelMode.Cooling)
         {
             p.Tick(cast: slot.Key);
@@ -1066,7 +1184,7 @@ internal static class GunnerSpecialCheck
         }
         if (mode == CancelMode.NoMp)
         {
-            DrainMpTo(p, slot.EffectiveConsumeMp / 2);
+            DrainMpTo(p, cost / 2);
         }
         int mpBefore = v.Mp;
         double cooldownBefore = slot.CooldownLeftMs;
@@ -1091,7 +1209,7 @@ internal static class GunnerSpecialCheck
             p.Tick(held: true);
             restart = p.Hero.GroundShotStep;
         }
-        return (new SpecialCancelObs(press, step, after, active, special, restart), slot.EffectiveConsumeMp);
+        return (new SpecialCancelObs(press, step, after, active, special, restart), cost);
     }
 
     /// <summary>
@@ -1100,10 +1218,13 @@ internal static class GunnerSpecialCheck
     /// </summary>
     internal static SpecialCancelObs SampleCancelInSpecial(SpecialWorld w, string owner, GroundShotStep step, string other)
     {
-        var learn = new List<string> { owner };
-        if (other != owner)
+        var learn = new List<string>(LearnFor(owner));
+        foreach (string extra in LearnFor(other))
         {
-            learn.Add(other);
+            if (!learn.Contains(extra))
+            {
+                learn.Add(extra);
+            }
         }
         Probe p = Open(w, true, learn, w.FarDx);
         HeroSkillSlot ownerSlot = SlotOf(p, w, owner);
@@ -1204,6 +1325,12 @@ internal static class GunnerSpecialCheck
                 {
                     checks.AddRange(CheckBusyHero(SampleBusy(w, label, scenario), who + " 主角忙(" + scenario + ")时"));
                 }
+                if (IsAlias(label))
+                {
+                    // 别名技能:被别名的技能没学会就是没绑定(什么也不动);两者的冷却互相独立
+                    checks.AddRange(GunnerAttackCheck.CheckRefusal(SampleAliasWithoutSource(w, label), SkillCastResult.NotBound, true, who + " 被别名的 " + AliasSourceLabel + " 没学会时"));
+                    checks.AddRange(CheckAlias(SampleAliasIndependence(w, label), who));
+                }
                 return checks;
             });
             words.Add("放出 " + Word(cast));
@@ -1245,16 +1372,34 @@ internal static class GunnerSpecialCheck
             });
             words.Add("子弹 " + Word(bullets));
 
-            bool cancelAllowed = Group(tally, who + " 取消(允许)", () =>
+            bool cancelAllowed = true;
+            bool cancelDenied = true;
+            if (CancelsNormalChain(label))
             {
-                var checks = new List<(bool Ok, string What)>();
-                foreach (GroundShotStep step in ChainSteps)
+                cancelAllowed = Group(tally, who + " 取消(允许)", () =>
                 {
-                    (SpecialCancelObs o, int cost) = SampleCancel(w, label, step, CancelMode.Member);
-                    checks.AddRange(CheckCancelAllowed(o, cost, who + " 取消 链" + StepName(step)));
-                }
-                return checks;
-            });
+                    var checks = new List<(bool Ok, string What)>();
+                    foreach (GroundShotStep step in ChainSteps)
+                    {
+                        (SpecialCancelObs o, int cost) = SampleCancel(w, label, step, CancelMode.Member);
+                        checks.AddRange(CheckCancelAllowed(o, cost, who + " 取消 链" + StepName(step)));
+                    }
+                    return checks;
+                });
+            }
+            else
+            {
+                // 条件类(M5a 不接线):普通开枪链的任何一步里按它的键都是忙,链继续
+                cancelDenied = Group(tally, who + " 取消(条件类,链里被挡)", () =>
+                {
+                    var checks = new List<(bool Ok, string What)>();
+                    foreach (GroundShotStep step in ChainSteps)
+                    {
+                        checks.AddRange(CheckCancelDenied(SampleCancel(w, label, step, CancelMode.Outsider).Obs, SkillCastResult.Busy, who + " 条件类取消 链" + StepName(step)));
+                    }
+                    return checks;
+                });
+            }
             bool cancelBlocked = Group(tally, who + " 取消(冷却或魔法不足)", () =>
             {
                 var checks = new List<(bool Ok, string What)>();
@@ -1280,8 +1425,9 @@ internal static class GunnerSpecialCheck
                 }
                 return checks;
             });
-            words.Add("取消 " + Word(cancelAllowed && cancelBlocked && cancelClosed));
+            words.Add("取消 " + Word(cancelAllowed && cancelDenied && cancelBlocked && cancelClosed));
             allowed &= cancelAllowed;
+            denied &= cancelDenied;
             blocked &= cancelBlocked;
             closed &= cancelClosed;
 
@@ -1307,7 +1453,10 @@ internal static class GunnerSpecialCheck
                 denied &= Group(tally, who, () => CheckCancelDenied(SampleCancel(w, outsider, step, CancelMode.Outsider).Obs, SkillCastResult.Busy, who));
             }
         }
-        log("    取消:普通链五步按成员 " + string.Join(" ", present) + " 放得出、特殊链起来 " + Word(allowed) + ";按非成员 " + string.Join(" ", outsiders) + " 被挡 " + Word(denied)
+        string members = string.Join(" ", present.Where(CancelsNormalChain));
+        string conditional = string.Join(" ", present.Where(l => !CancelsNormalChain(l)));
+        log("    取消:普通链五步按成员 " + members + " 放得出、特殊链起来 " + Word(allowed) + ";按非成员 " + string.Join(" ", outsiders)
+            + (conditional.Length > 0 ? " 与条件类 " + conditional : "") + " 被挡 " + Word(denied)
             + ";成员被冷却或蓝量挡住时链继续 " + Word(blocked) + ";特殊链每一步按别的键被挡 " + Word(closed));
     }
 

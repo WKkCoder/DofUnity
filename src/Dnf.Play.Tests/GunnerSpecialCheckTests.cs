@@ -51,13 +51,14 @@ public sealed class GunnerSpecialCheckTests
     public void TheExpectedLabelSetIsPinnedAsALiteral()
     {
         // 预期集合是数据驱动循环的源头:表缩水时下面所有"逐条"测试一起缩水,所以集合本身钉成字面量
-        Assert.Equal(new[] { "S46", "S49" }, Labels);
+        Assert.Equal(new[] { "S46", "S48", "S49" }, Labels);
         Assert.Equal(new[] { "S58", "S33", "S30", "S21", "S04" }, OtherKeyLabels.ToArray());
         Assert.Equal(new[] { GroundShotStep.Swing1, GroundShotStep.Burst, GroundShotStep.Swing2, GroundShotStep.Finisher, GroundShotStep.Reload }, ChainSteps);
     }
 
     [Theory]
     [InlineData("S46", GunnerShotCancelClass.Unconditional, false, true, false, true)]
+    [InlineData("S48", GunnerShotCancelClass.ConditionalOnObject, false, true, false, true)]
     [InlineData("S49", GunnerShotCancelClass.Unconditional, true, false, true, false)]
     public void TheExpectationTablePerLabelIsPinnedAsALiteral(string label, GunnerShotCancelClass cancel, bool endsStanding, bool hasFactor, bool ownBase, bool reload)
     {
@@ -69,9 +70,25 @@ public sealed class GunnerSpecialCheckTests
     }
 
     [Fact]
+    public void TheAliasHelpersArePinnedAsALiteral()
+    {
+        Assert.Equal("S46", AliasSourceLabel);
+        Assert.True(IsAlias("S48"));
+        Assert.False(IsAlias("S46"));
+        Assert.False(IsAlias("S49"));
+        Assert.False(CancelsNormalChain("S48"));
+        Assert.True(CancelsNormalChain("S46"));
+        Assert.True(CancelsNormalChain("S49"));
+        Assert.Equal(new[] { "S46", "S48" }, LearnFor("S48").ToArray());           // 别名技能先学它借用的那一条
+        Assert.Equal(new[] { "S46" }, LearnFor("S46").ToArray());
+        Assert.Equal(new[] { "S49" }, LearnFor("S49").ToArray());
+    }
+
+    [Fact]
     public void TheSpecialChainStepsToProbeIncludeTheReloadStepOnlyForTheReloadingKind()
     {
         Assert.Equal(new[] { GroundShotStep.Swing2, GroundShotStep.Finisher, GroundShotStep.Reload }, SpecialSteps("S46").ToArray());
+        Assert.Equal(new[] { GroundShotStep.Swing2, GroundShotStep.Finisher, GroundShotStep.Reload }, SpecialSteps("S48").ToArray());
         Assert.Equal(new[] { GroundShotStep.Swing2, GroundShotStep.Finisher }, SpecialSteps("S49").ToArray());
     }
 
@@ -142,13 +159,16 @@ public sealed class GunnerSpecialCheckTests
 
     private static readonly int[] Jobs = { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob };
 
-    private static readonly string[] Expected = { "S46", "S49" };
+    private static readonly string[] Expected = { "S46", "S48", "S49" };
+
+    /// <summary>登记表里每条技能该有的取消类别(这里独立再写一遍,与检查里的期望表互相印证):S48 是条件类,别的是无条件。</summary>
+    private static GunnerShotCancelClass ClassOf(string label) => label == "S48" ? GunnerShotCancelClass.ConditionalOnObject : GunnerShotCancelClass.Unconditional;
 
     private static readonly ShotScopeProbe Clean = new ShotScopeProbe(0, 0, 0);
 
     private static List<RegisteredShot> FullRegistration()
     {
-        return Jobs.SelectMany(j => Expected.Select(l => new RegisteredShot(j, l, GunnerShotCancelClass.Unconditional))).ToList();
+        return Jobs.SelectMany(j => Expected.Select(l => new RegisteredShot(j, l, ClassOf(l)))).ToList();
     }
 
     private static List<(bool Ok, string What)> Registration(IReadOnlyList<RegisteredShot> entries, ShotScopeProbe probe)
@@ -164,25 +184,29 @@ public sealed class GunnerSpecialCheckTests
 
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob, "S46")]
+    [InlineData(JobCombatProfile.GunnerJob, "S48")]
     [InlineData(JobCombatProfile.GunnerJob, "S49")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S46")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S48")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S49")]
     public void ARegistrationMissingOneEntryOfOneJobIsRed(int job, string label)
     {
         List<RegisteredShot> entries = FullRegistration();
-        entries.Remove(new RegisteredShot(job, label, GunnerShotCancelClass.Unconditional));
+        entries.Remove(new RegisteredShot(job, label, ClassOf(label)));
         AssertOnly(Registration(entries, Clean), "职业 " + job + " 的登记里少了 " + label);
     }
 
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob, "S46")]
+    [InlineData(JobCombatProfile.GunnerJob, "S48")]
     [InlineData(JobCombatProfile.GunnerJob, "S49")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S46")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S48")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S49")]
     public void ARegistrationWithOneEntryTwiceIsRed(int job, string label)
     {
         List<RegisteredShot> entries = FullRegistration();
-        entries.Add(new RegisteredShot(job, label, GunnerShotCancelClass.Unconditional));
+        entries.Add(new RegisteredShot(job, label, ClassOf(label)));
         AssertOnly(Registration(entries, Clean), "职业 " + job + " 的登记里 " + label + " 重复了");
     }
 
@@ -219,20 +243,24 @@ public sealed class GunnerSpecialCheckTests
     }
 
     [Theory]
-    [InlineData(JobCombatProfile.GunnerJob, "S46", GunnerShotCancelClass.None)]
-    [InlineData(JobCombatProfile.GunnerJob, "S46", GunnerShotCancelClass.ConditionalOnObject)]
-    [InlineData(JobCombatProfile.GunnerJob, "S49", GunnerShotCancelClass.None)]
-    [InlineData(JobCombatProfile.GunnerJob, "S49", GunnerShotCancelClass.ConditionalOnObject)]
-    [InlineData(JobCombatProfile.FemaleGunnerJob, "S46", GunnerShotCancelClass.None)]
-    [InlineData(JobCombatProfile.FemaleGunnerJob, "S46", GunnerShotCancelClass.ConditionalOnObject)]
-    [InlineData(JobCombatProfile.FemaleGunnerJob, "S49", GunnerShotCancelClass.None)]
-    [InlineData(JobCombatProfile.FemaleGunnerJob, "S49", GunnerShotCancelClass.ConditionalOnObject)]
-    public void AnEntryWhoseCancelClassIsNotTheExpectedOneIsRedWhicheverWrongClassItHas(int job, string label, GunnerShotCancelClass wrong)
+    [InlineData(JobCombatProfile.GunnerJob, "S46", GunnerShotCancelClass.None, "Unconditional")]
+    [InlineData(JobCombatProfile.GunnerJob, "S46", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
+    [InlineData(JobCombatProfile.GunnerJob, "S48", GunnerShotCancelClass.None, "ConditionalOnObject")]
+    [InlineData(JobCombatProfile.GunnerJob, "S48", GunnerShotCancelClass.Unconditional, "ConditionalOnObject")]
+    [InlineData(JobCombatProfile.GunnerJob, "S49", GunnerShotCancelClass.None, "Unconditional")]
+    [InlineData(JobCombatProfile.GunnerJob, "S49", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S46", GunnerShotCancelClass.None, "Unconditional")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S46", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S48", GunnerShotCancelClass.None, "ConditionalOnObject")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S48", GunnerShotCancelClass.Unconditional, "ConditionalOnObject")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S49", GunnerShotCancelClass.None, "Unconditional")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S49", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
+    public void AnEntryWhoseCancelClassIsNotTheExpectedOneIsRedWhicheverWrongClassItHas(int job, string label, GunnerShotCancelClass wrong, string expectedName)
     {
         List<RegisteredShot> entries = FullRegistration();
-        entries.Remove(new RegisteredShot(job, label, GunnerShotCancelClass.Unconditional));
+        entries.Remove(new RegisteredShot(job, label, ClassOf(label)));
         entries.Add(new RegisteredShot(job, label, wrong));
-        AssertOnly(Registration(entries, Clean), "职业 " + job + " 的 " + label + " 的取消类别不是预期的 Unconditional");
+        AssertOnly(Registration(entries, Clean), "职业 " + job + " 的 " + label + " 的取消类别不是预期的 " + expectedName);
     }
 
     [Theory]
@@ -248,7 +276,7 @@ public sealed class GunnerSpecialCheckTests
     }
 
     [Fact]
-    public void TheDefaultRegistryPassesTheRegistrationCheckAndListsExactlyTheFourExpectedEntries()
+    public void TheDefaultRegistryPassesTheRegistrationCheckAndListsExactlyTheSixExpectedEntries()
     {
         (List<RegisteredShot> entries, ShotScopeProbe probe) = SampleRegistration(SkillRecipes.Default);
         Assert.Equal(new ShotScopeProbe(0, 0, 0), probe);
@@ -256,12 +284,14 @@ public sealed class GunnerSpecialCheckTests
             new HashSet<RegisteredShot>
             {
                 new(JobCombatProfile.GunnerJob, "S46", GunnerShotCancelClass.Unconditional),
+                new(JobCombatProfile.GunnerJob, "S48", GunnerShotCancelClass.ConditionalOnObject),
                 new(JobCombatProfile.GunnerJob, "S49", GunnerShotCancelClass.Unconditional),
                 new(JobCombatProfile.FemaleGunnerJob, "S46", GunnerShotCancelClass.Unconditional),
+                new(JobCombatProfile.FemaleGunnerJob, "S48", GunnerShotCancelClass.ConditionalOnObject),
                 new(JobCombatProfile.FemaleGunnerJob, "S49", GunnerShotCancelClass.Unconditional),
             },
             entries.ToHashSet());
-        Assert.Equal(4, entries.Count);
+        Assert.Equal(6, entries.Count);
         AssertGreen(Registration(entries, probe));
     }
 
@@ -280,7 +310,7 @@ public sealed class GunnerSpecialCheckTests
         // 探测对每个非枪手职业(0 到 10)都问一遍:S46 这个号在枪手两职业各一条、再加这一条越界的,每条都被越界的职业查到 → 3 次
         (List<RegisteredShot> entries, ShotScopeProbe probe) = SampleRegistration(WithShotUnder(job));
         Assert.Equal(new ShotScopeProbe(3, 0, 0), probe);
-        Assert.Equal(5, entries.Count);
+        Assert.Equal(7, entries.Count);
         List<(bool Ok, string What)> checks = Registration(entries, probe);
         AssertFails(checks, "被别的职业或不带职业的查询查到了 3 次");
         AssertFails(checks, "登记在枪手系之外的职业下的项有 1 条");
@@ -958,6 +988,101 @@ public sealed class GunnerSpecialCheckTests
         AssertOnly(CheckBusyHero(BusyHero(cooldownAfter: 6000), "T"), "被挡住时冷却被动过");
         AssertOnly(CheckBusyHero(BusyHero(active: true), "T"), "主角忙的时候特殊链起来了");
         AssertOnly(CheckBusyHero(BusyHero(special: true), "T"), "主角忙的时候特殊链起来了");
+    }
+
+    // ------------------------------------------------------------------ 别名(S48 借 S46)
+
+    private static AliasObs Alias(SkillCastResult aliasResult = SkillCastResult.Cast, bool inSpecial = true, double before = 3000, double after = 2990, int elapsed = StepMs,
+        double afterAliasFirst = 0, SkillCastResult sourceResult = SkillCastResult.Cast)
+    {
+        return new AliasObs(aliasResult, inSpecial, before, after, elapsed, afterAliasFirst, sourceResult);
+    }
+
+    [Fact]
+    public void ACleanAliasObservationIsGreen()
+    {
+        AssertGreen(CheckAlias(Alias(), "T"));
+    }
+
+    [Theory]
+    [InlineData(SkillCastResult.Cooldown)]
+    [InlineData(SkillCastResult.NoMp)]
+    [InlineData(SkillCastResult.Busy)]
+    [InlineData(SkillCastResult.NotBound)]
+    public void AnAliasThatCannotBeCastWhileTheSourceCoolsIsRedWhateverTheRefusalIs(SkillCastResult result)
+    {
+        AssertOnly(CheckAlias(Alias(aliasResult: result), "T"), "被别名的技能在冷却中时别名技能放不出来(结果是 " + result + ")");
+    }
+
+    [Fact]
+    public void AnAliasCastWhileTheSourceCoolsThatDidNotStartTheSpecialChainIsRed()
+    {
+        AssertOnly(CheckAlias(Alias(inSpecial: false), "T"), "被别名的技能在冷却中时放出别名技能没有起特殊链");
+    }
+
+    [Theory]
+    [InlineData(10, 0, true)]               // 放出之后还剩一点冷却:样本摆得出来
+    [InlineData(1, 0, true)]                // 最小的正数
+    [InlineData(0, 0, false)]               // 放出之后没进冷却:样本摆不出来
+    public void TheSourceMustBeCoolingForTheIndependenceSampleToCountAndTheBoundaryIsExact(double before, double after, bool green)
+    {
+        List<(bool Ok, string What)> checks = CheckAlias(Alias(before: before, after: after), "T");
+        if (green)
+        {
+            AssertGreen(checks);
+        }
+        else
+        {
+            AssertOnly(checks, "被别名的技能放出之后没有进冷却");
+        }
+    }
+
+    [Theory]
+    [InlineData(3000, 2990, true)]          // 恰好过去一步
+    [InlineData(3000, 2980, true)]          // 容差一步:偏小的边界
+    [InlineData(3000, 2979, false)]         // 偏小再差一点:红
+    [InlineData(3000, 3000, true)]          // 一步没走:偏大的边界
+    [InlineData(3000, 3001, false)]         // 反倒变多了:红(重新启动)
+    [InlineData(3000, 6000, false)]         // 重新启动成整段冷却
+    [InlineData(3000, 0, false)]            // 重置成 0
+    public void TheSourceCooldownMustOnlyRunDownByTheElapsedTimeAndBothSidesOfTheToleranceAreChecked(double before, double after, bool green)
+    {
+        List<(bool Ok, string What)> checks = CheckAlias(Alias(before: before, after: after), "T");
+        if (green)
+        {
+            AssertGreen(checks);
+        }
+        else
+        {
+            AssertOnly(checks, "放别名技能时被别名技能的冷却被动过");
+        }
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]                  // 最小的正数:被启动了
+    [InlineData(6000, false)]
+    public void CastingTheAliasFirstMustNotStartTheCooldownOfTheSource(double sourceCooldown, bool green)
+    {
+        List<(bool Ok, string What)> checks = CheckAlias(Alias(afterAliasFirst: sourceCooldown), "T");
+        if (green)
+        {
+            AssertGreen(checks);
+        }
+        else
+        {
+            AssertOnly(checks, "别名技能放出后被别名技能的冷却被启动了");
+        }
+    }
+
+    [Theory]
+    [InlineData(SkillCastResult.Cooldown)]
+    [InlineData(SkillCastResult.NoMp)]
+    [InlineData(SkillCastResult.Busy)]
+    [InlineData(SkillCastResult.NotBound)]
+    public void TheSourceCastRightAfterTheAliasMustWorkWhateverTheRefusalIs(SkillCastResult result)
+    {
+        AssertOnly(CheckAlias(Alias(sourceResult: result), "T"), "别名技能放出后被别名技能放不出来(结果是 " + result + ")");
     }
 
     // ------------------------------------------------------------------ 回归

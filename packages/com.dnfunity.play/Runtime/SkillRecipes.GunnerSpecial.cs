@@ -1,10 +1,11 @@
+using System;
 using System.Collections.Generic;
 using Dnf.Game;
 
 // 神枪手线 M5c-1(枪手主动技能第二批,机制类 ② B1"单发特殊射击"):枪手系两个职业(神枪手、女神枪手)的第五类作用域登记(JobShotEntry,SkillRecipes.CrossJob.cs)。
 // 匿名号 S46(枪手系状态 8 的链内起手:挥击 2 第 2 帧起 → 一发终结弹 → 换弹一步 → 站立,挥击因子来自技能数据一列)与 S49(同一条链,终结弹步的尾量用技能自己的静态数据一项,
-// 收尾直接站立,不换弹);第二优先的 S48(S46 的变体入口,借用 S46 的魔法值、挥击因子的列与等级,自己只有冷却与伤害列)与第三优先的 S47(特殊的起手步与挥击变速)
-// 在 S46、S49 的规则与测试全绿之后依次登记。枪手系的状态号与剑魂的编号不是一套,别拿去对。
+// 收尾直接站立,不换弹);第二优先的 S48(S46 的变体入口:借用 S46 的魔法值、挥击因子的列与等级、"学会了"的判断,自己只有冷却与伤害列;取消类别是条件类,链里放不出)
+// 在 S46、S49 的规则与测试全绿之后登记;第三优先的 S47(特殊的起手步与挥击变速)在 S48 之后登记。枪手系的状态号与剑魂的编号不是一套,别拿去对。
 //
 // 这个文件与 SkillRecipes.Gunner.cs、SkillRecipes.GunnerAttack.cs 一样,是仓库里仅有的出现真实 (职业, 技能号) 键的地方(GunnerSpecialKeys);
 // 每一条登记都带匿名号备注与机器可读的 Label 字段,别处(其他源码、测试、检查命令的输出)只用匿名号。
@@ -34,6 +35,9 @@ namespace Dnf.Play
         /// <summary>S49 的固定伤害列。</summary>
         public const int S49FixedColumn = 3;
 
+        /// <summary>S48 自己的 [level info] 里伤害百分比所在的列(它自己的脚本只有这一列;没有固定值列;挥击因子取被别名的 S46 的列与等级,不是 S48 自己的)。</summary>
+        public const int S48RateColumn = 0;
+
         /// <summary>S49 终结弹步尾量底数所在的 [static data] 下标(tEnd = tB + 这一项 × 1000 ÷ 换弹速度千分,见 <c>GroundShotPlan.FinisherEndMsFor</c>)。</summary>
         public const int S49FinisherBaseStaticIndex = 0;
 
@@ -50,13 +54,15 @@ namespace Dnf.Play
         private static class GunnerSpecialKeys
         {
             public const int S46 = 5;
+            public const int S48 = 20;
             public const int S49 = 47;
         }
 
         /// <summary>
         /// 追加枪手系两个职业(<see cref="JobCombatProfile.GunnerJob"/>、<see cref="JobCombatProfile.FemaleGunnerJob"/>)的单发特殊射击登记;
         /// 在 <see cref="AttachCrossJobDefaults"/> 末尾、主动技能第一批之后链进默认表。注意不能引用 <see cref="Default"/>(它正在初始化)。
-        /// 每条都登记为"射击链里无条件取消"(<see cref="GunnerShotCancelClass.Unconditional"/>):站着、冲刺、连按普攻的链里都能放。
+        /// S46、S49 登记为"射击链里无条件取消"(<see cref="GunnerShotCancelClass.Unconditional"/>):站着、冲刺、连按普攻的链里都能放;
+        /// S48 登记为条件类(<see cref="GunnerShotCancelClass.ConditionalOnObject"/>,M5a 不接线):站着、冲刺放得出,连按普攻的链里放不出(<see cref="SkillCastResult.Busy"/>)。
         /// </summary>
         private static SkillRecipes AttachGunnerSpecialDefaults(SkillRecipes baseRecipes)
         {
@@ -65,6 +71,7 @@ namespace Dnf.Play
             {
                 shots.Add(new JobShotEntry(job, GunnerSpecialS46(GunnerSpecialKeys.S46), "S46", GunnerShotCancelClass.Unconditional));
                 shots.Add(new JobShotEntry(job, GunnerSpecialS49(GunnerSpecialKeys.S49), "S49", GunnerShotCancelClass.Unconditional));
+                shots.Add(new JobShotEntry(job, GunnerSpecialS48(GunnerSpecialKeys.S48, GunnerSpecialKeys.S46), "S48", GunnerShotCancelClass.ConditionalOnObject));
             }
             return baseRecipes.WithJobScoped(jobShots: shots);
         }
@@ -77,6 +84,28 @@ namespace Dnf.Play
         {
             return new GunnerSpecialShotSpec(skillId, rateColumn: GunnerSpecialRules.S46RateColumn, fixedColumn: GunnerSpecialShotSpec.NoColumn,
                 swingFactorColumn: GunnerSpecialRules.S46SwingFactorColumn, finisherBaseStaticIndex: GunnerSpecialShotSpec.NoColumn, endsStanding: false,
+                unwired: new[]
+                {
+                    GunnerSpecialUnwired.ScreenFlash, GunnerSpecialUnwired.EffectObjects, GunnerSpecialUnwired.StartSound,
+                    GunnerSpecialUnwired.VariantSound, GunnerSpecialUnwired.SlotMarker,
+                });
+        }
+
+        /// <summary>
+        /// S48(S46 的变体入口):别名 <paramref name="aliasOfSkillId"/>(各自职业里 S46 的号):魔法值取 S46 那一槽的(只扣一次)、挥击因子取 S46 的第 1 列与 S46 的等级(列号在规格里是 1,
+        /// 读的是被别名那一槽)、"S46 学会了(等级 &gt; 0)"是放出来的前提,冷却用自己的;终结弹的伤害百分比取 S48 自己的 [level info] 第 0 列(没有固定值列);
+        /// 链与 S46 一样(挥击 2 第 2 帧起 → 一发终结弹 → 换弹一步 → 站立,终结弹步用普通尾量)。变体旗恒假(与原版等价);未接线项同 S46。
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">别名号不为正(S48 必须别名一个技能)、或别名自己、技能号不为正。</exception>
+        public static GunnerSpecialShotSpec GunnerSpecialS48(int skillId, int aliasOfSkillId)
+        {
+            if (aliasOfSkillId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(aliasOfSkillId), aliasOfSkillId, "S48 必须别名一个技能(被别名的技能号为正)");
+            }
+            return new GunnerSpecialShotSpec(skillId, rateColumn: GunnerSpecialRules.S48RateColumn, fixedColumn: GunnerSpecialShotSpec.NoColumn,
+                swingFactorColumn: GunnerSpecialRules.S46SwingFactorColumn, finisherBaseStaticIndex: GunnerSpecialShotSpec.NoColumn, endsStanding: false,
+                aliasOfSkillId: aliasOfSkillId,
                 unwired: new[]
                 {
                     GunnerSpecialUnwired.ScreenFlash, GunnerSpecialUnwired.EffectObjects, GunnerSpecialUnwired.StartSound,

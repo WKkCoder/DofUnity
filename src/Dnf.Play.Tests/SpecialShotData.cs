@@ -22,6 +22,8 @@ internal static class SpecialShotData
 
     public static int S46Id => Entry("S46", JobCombatProfile.GunnerJob).Spec.SkillId;
 
+    public static int S48Id => Entry("S48", JobCombatProfile.GunnerJob).Spec.SkillId;
+
     public static int S49Id => Entry("S49", JobCombatProfile.GunnerJob).Spec.SkillId;
 
     /// <summary>按匿名号与职业取那一条登记。</summary>
@@ -42,6 +44,14 @@ internal static class SpecialShotData
     /// 挥击速度增加率 25、50、100 → 因子 1.25、1.5、2.0。
     /// </summary>
     public static readonly int[][] S46Levels = { new[] { 210, 25, 7, 8 }, new[] { 230, 50, 7, 8 }, new[] { 250, 100, 7, 8 } };
+
+    /// <summary>
+    /// S48(S46 的变体入口)的冷却(毫秒):它自己没有耗蓝(脚本里没有 [consume MP]:耗蓝借 S46 的),只有自己的冷却(与 S46 的 <see cref="S46CoolMs"/> 不同,看得出启动的是谁的)。
+    /// </summary>
+    public const int S48CoolMs = 4000;
+
+    /// <summary>S48 的 [level info](每级只有 1 列:第 0 列伤害百分比;没有挥击速度列,它的挥击因子取被别名的 S46 的列与等级),第 1 到 3 级各一行。</summary>
+    public static readonly int[][] S48Levels = { new[] { 410 }, new[] { 440 }, new[] { 470 } };
 
     /// <summary>S49:耗蓝与冷却(毫秒)。</summary>
     public const int S49Mp = 17;
@@ -91,6 +101,8 @@ internal sealed partial class GunnerShapedFixture
 
     private const string S49Skl = "gs/s_f.skl";
 
+    private const string S48Skl = "gs/s_g.skl";
+
     /// <summary>
     /// M5c-1(只有 <see cref="GunShotSpec.WithSpecialShots"/> 一类的规格才调,在 <see cref="AddAttackSkillCatalog"/> 里):单发特殊射击各技能在技能列表里的两个登记项(技能号 + .skl 路径)。
     /// </summary>
@@ -98,6 +110,7 @@ internal sealed partial class GunnerShapedFixture
     {
         yield return (SpecialShotData.S46Id, S46Skl);
         yield return (SpecialShotData.S49Id, S49Skl);
+        yield return (SpecialShotData.S48Id, S48Skl);
     }
 
     /// <summary>
@@ -135,5 +148,17 @@ internal sealed partial class GunnerShapedFixture
             f.AddRange(row.Select((v, i) => Int(i == 2 || i == 3 ? v : v * unwired)));          // 第 0、1、4 列是没人读的填充
         }
         put("skill/" + S49Skl, f.ToArray());
+
+        var g = new List<(byte Type, int Value)>                                      // S48:没有 [consume MP],只有自己的冷却与 1 列 [level info]
+        {
+            Tag("[type]"), Str("[active]"), Tag("[maximum level]"), Int(SpecialShotData.MaxLevel),
+            Tag("[cool time]"), Int(SpecialShotData.S48CoolMs), Int(SpecialShotData.S48CoolMs),
+            Tag("[level info]"), Int(1),
+        };
+        foreach (int[] row in SpecialShotData.S48Levels)
+        {
+            g.AddRange(row.Select(Int));
+        }
+        put("skill/" + S48Skl, g.ToArray());
     }
 }

@@ -474,8 +474,8 @@ public sealed class JobCombatSessionTests
         }
 
         Assert.Equal(3, attackSkills);                      // M5a 登记恰好三条(数量钉死:多登一条或漏一条这里都变红)
-        Assert.Equal(2, shotSkills);                        // M5c-1 登记的单发特殊射击(同样钉死数量)
-        Assert.Equal(5 + 9 + 3 + 2, expected.Count);        // 号不撞:五条共享 + 九条增益 + 三条主动技能 + 单发特殊射击,各不相同
+        Assert.Equal(3, shotSkills);                        // M5c-1 登记的单发特殊射击:S46、S49 与第二优先的 S48(同样钉死数量)
+        Assert.Equal(5 + 9 + 3 + 3, expected.Count);        // 号不撞:五条共享 + 九条增益 + 三条主动技能 + 三条单发特殊射击,各不相同
         Assert.Equal(expected, actual);
     }
 

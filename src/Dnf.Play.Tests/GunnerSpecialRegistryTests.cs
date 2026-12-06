@@ -19,6 +19,7 @@ public class GunnerSpecialRegistryTests
     {
         ("S46", GunnerShotCancelClass.Unconditional),
         ("S49", GunnerShotCancelClass.Unconditional),
+        ("S48", GunnerShotCancelClass.ConditionalOnObject),
     };
 
     private static JobShotEntry Entry(int job, string label)
@@ -45,7 +46,7 @@ public class GunnerSpecialRegistryTests
         var set = new HashSet<(int, string)>(Registry.AllJobShots.Select(e => (e.Job, e.Label)));
         Assert.True(set.SetEquals(new HashSet<(int, string)>
         {
-            (2, "S46"), (2, "S49"), (5, "S46"), (5, "S49"),
+            (2, "S46"), (2, "S49"), (2, "S48"), (5, "S46"), (5, "S49"), (5, "S48"),
         }));
         Assert.Equal(2, JobCombatProfile.GunnerJob);
         Assert.Equal(5, JobCombatProfile.FemaleGunnerJob);
@@ -234,10 +235,45 @@ public class GunnerSpecialRegistryTests
     }
 
     [Fact]
+    public void S48IsAnAliasOfTheSameJobsS46TakesItsOwnRateColumnZeroAndTheSwingFactorColumnOfS46()
+    {
+        foreach (int job in GunnerJobs)
+        {
+            GunnerSpecialShotSpec s = Entry(job, "S48").Spec;
+            GunnerSpecialShotSpec s46 = Entry(job, "S46").Spec;
+            Assert.Equal((0, -1, 1, -1, false), (s.RateColumn, s.FixedColumn, s.SwingFactorColumn, s.FinisherBaseStaticIndex, s.EndsStanding));
+            Assert.True(s.IsAlias);
+            Assert.Equal(s46.SkillId, s.AliasOfSkillId);                              // 别名的是各自职业里的 S46
+            Assert.NotEqual(s.SkillId, s.AliasOfSkillId);
+            Assert.Same(s46, Registry.FindShot(job, s.AliasOfSkillId));               // 被别名的那一条在同一职业的第五张表里
+            Assert.False(s46.IsAlias);                                                // 不成链:被别名的不是别名
+            Assert.Equal(s46.SwingFactorColumn, s.SwingFactorColumn);                 // 挥击因子的列与 S46 一致(读的是 S46 那一槽)
+            Assert.True(s.HasDamage);
+            Assert.False(s.HasFinisherBase);
+            Assert.Equal(new[]
+            {
+                GunnerSpecialUnwired.ScreenFlash, GunnerSpecialUnwired.EffectObjects, GunnerSpecialUnwired.StartSound,
+                GunnerSpecialUnwired.VariantSound, GunnerSpecialUnwired.SlotMarker,
+            }, s.Unwired.ToArray());
+            Assert.Equal(5, GunnerSpecialRules.PlaceholderCount(s));
+        }
+    }
+
+    [Fact]
+    public void OnlyS48IsAnAliasAmongTheRegisteredShots()
+    {
+        foreach (JobShotEntry e in Registry.AllJobShots)
+        {
+            Assert.Equal(e.Label == "S48", e.Spec.IsAlias);
+        }
+    }
+
+    [Fact]
     public void TheEngineConstantsAreTheLiteralColumnsAndIndices()
     {
         Assert.Equal(0, GunnerSpecialRules.S46RateColumn);
         Assert.Equal(1, GunnerSpecialRules.S46SwingFactorColumn);
+        Assert.Equal(0, GunnerSpecialRules.S48RateColumn);
         Assert.Equal(2, GunnerSpecialRules.S49RateColumn);
         Assert.Equal(3, GunnerSpecialRules.S49FixedColumn);
         Assert.Equal(0, GunnerSpecialRules.S49FinisherBaseStaticIndex);
@@ -250,9 +286,18 @@ public class GunnerSpecialRegistryTests
     {
         GunnerSpecialShotSpec a = SkillRecipes.GunnerSpecialS46(900301);
         GunnerSpecialShotSpec b = SkillRecipes.GunnerSpecialS49(900302);
-        Assert.Equal((900301, 900302), (a.SkillId, b.SkillId));
+        GunnerSpecialShotSpec c = SkillRecipes.GunnerSpecialS48(900303, 900301);
+        Assert.Equal((900301, 900302, 900303, 900301), (a.SkillId, b.SkillId, c.SkillId, c.AliasOfSkillId));
         Assert.Equal(ShapeOf(Entry(JobCombatProfile.GunnerJob, "S46").Spec), ShapeOf(a));
         Assert.Equal(ShapeOf(Entry(JobCombatProfile.GunnerJob, "S49").Spec), ShapeOf(b));
+        // S48 的形状里只有别名号随传入的号变(登记里的别名号是该职业 S46 的号),其余同登记
+        Assert.Equal(ShapeOf(Entry(JobCombatProfile.GunnerJob, "S48").Spec).Item1, ShapeOf(c).Item1);
+        Assert.Equal(ShapeOf(Entry(JobCombatProfile.GunnerJob, "S48").Spec).Item3, ShapeOf(c).Item3);
+        Assert.Equal(ShapeOf(Entry(JobCombatProfile.GunnerJob, "S48").Spec).Item7, ShapeOf(c).Item7);
+        Assert.Throws<ArgumentOutOfRangeException>(() => SkillRecipes.GunnerSpecialS48(900303, 900303));      // 别名自己:规格构造拒绝
+        Assert.Throws<ArgumentOutOfRangeException>(() => SkillRecipes.GunnerSpecialS48(900303, -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SkillRecipes.GunnerSpecialS48(900303, 0));            // 别名号 0 = 不是别名:S48 不许登记成这样
+        Assert.Throws<ArgumentOutOfRangeException>(() => SkillRecipes.GunnerSpecialS48(0, 900301));
     }
 
     [Fact]

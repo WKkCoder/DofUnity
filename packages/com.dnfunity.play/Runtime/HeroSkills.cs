@@ -897,7 +897,7 @@ namespace Dnf.Play
 
         /// <summary>
         /// 试着放这一个槽的技能;放出来就启动冷却,并(给了 <paramref name="vitals"/> 时)扣掉 [consume MP]。
-        /// 检查顺序:没绑定、没实现、(别名的单发特殊射击:被别名的技能没学会就是没绑定)、冷却、魔法值(不够就不放),最后才是"此刻能不能开始"——技能没能开始(<see cref="SkillCastResult.Busy"/>)不扣蓝、不进冷却。
+        /// 检查顺序:没绑定、没实现、(别名的单发特殊射击:被别名的技能没学会、没有槽,就是没绑定)、冷却、魔法值(不够就不放),最后才是"此刻能不能开始"——技能没能开始(<see cref="SkillCastResult.Busy"/>)不扣蓝、不进冷却。
         /// 魔法值按 <see cref="HeroSkillSlot.EffectiveConsumeMp"/> 查与扣(别名技能取被别名那一槽的,只扣一次),冷却永远是自己的。
         /// </summary>
         public SkillCastResult Cast(HeroSkillSlot slot, TownHero hero, HeroVitals vitals = null, int heldX = 0, int heldY = 0)
@@ -912,7 +912,9 @@ namespace Dnf.Play
             }
             if (slot.Shot != null && slot.Shot.IsAlias && slot.MpSourceSlot == null)
             {
-                return SkillCastResult.NotBound;      // 别名技能借用被别名技能的魔法值与挥击因子:那一槽(已学会才有槽)不在,放不出(M5c-1)
+                // 别名技能借用被别名技能的魔法值与挥击因子:被别名的那一槽不在(没学会),放不出(M5c-1)。原版的前提是"被别名技能的等级 > 0":
+                // 本项目里槽只给学会了的技能建(技能簿的快捷栏与指令槽都要求等级 ≥ 1,槽的等级下限也是 1),所以"槽在"就等于"等级 > 0",不另写一个够不着的等级分支
+                return SkillCastResult.NotBound;
             }
             if (!slot.Ready)
             {
