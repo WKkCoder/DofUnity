@@ -307,72 +307,13 @@ internal static partial class SkillCheck
             }
         }
 
-        // 职业作用域隔离自检:对角色表全部职业逐一核对共享基类项与非首职业碰撞隔离
+        // 职业作用域隔离自检:对角色表全部职业逐一核对共享基类项与非首职业碰撞隔离(判定逻辑在 CheckJobScopeIsolation,不读游戏数据,有单元测试)
         IReadOnlyDictionary<int, string>? charList = data.ReadList(GameData.CharacterListPath);
         int isolationJobsChecked = 0;
         int isolationViolations = 0;
-        var job0ExclusiveIds = new HashSet<int> { SkillIds.HardAttack, SkillIds.UpperSlash };
-        foreach (SkillRecipe r in SkillRecipes.Default.All)
-        {
-            job0ExclusiveIds.Add(r.SkillId);
-        }
-        foreach (BuffRecipe r in SkillRecipes.Default.AllClassBuffs)
-        {
-            job0ExclusiveIds.Add(r.SkillId);
-        }
-        foreach (GuardRecipe r in SkillRecipes.Default.AllGuards)
-        {
-            job0ExclusiveIds.Add(r.SkillId);
-        }
-        foreach (ThrowRecipe r in SkillRecipes.Default.AllThrows)
-        {
-            job0ExclusiveIds.Add(r.SkillId);
-        }
         if (charList != null)
         {
-            foreach (int job in charList.Keys.OrderBy(k => k))
-            {
-                isolationJobsChecked++;
-                if (!HeroSkills.IsImplemented(job, SkillIds.BackStep) || !HeroSkills.IsImplemented(job, SkillIds.QuickStand)
-                    || SkillRecipes.Default.AllBuffs.Any(b => !HeroSkills.IsImplemented(job, b.SkillId)))
-                {
-                    isolationViolations++;
-                }
-                if (job == EquipRules.SwordmanJob)
-                {
-                    continue;
-                }
-                var scopedIds = new HashSet<int>();
-                foreach (JobBuffEntry b in SkillRecipes.Default.AllJobBuffs)
-                {
-                    if (b.Job == job) scopedIds.Add(b.Recipe.SkillId);
-                }
-                foreach (JobGuardEntry g in SkillRecipes.Default.AllJobGuards)
-                {
-                    if (g.Job == job) scopedIds.Add(g.Recipe.SkillId);
-                }
-                foreach (JobThrowEntry t in SkillRecipes.Default.AllJobThrows)
-                {
-                    if (t.Job == job) scopedIds.Add(t.Recipe.SkillId);
-                }
-                // 神枪手线 M5a:按职业作用域登记的普通(多段 / 身体命中 / 放对象)配方也是"这个职业自己登记过的号"。
-                // 漏了它,枪手系登记的号只要与首职业专属号撞号,就会被这里误报成越界泄漏(黄金命令比对时 skill-check 正是这样失败的)。
-                foreach (JobRecipeEntry r in SkillRecipes.Default.AllJobRecipes)
-                {
-                    if (r.Job == job) scopedIds.Add(r.Recipe.SkillId);
-                }
-                foreach (int exId in job0ExclusiveIds)
-                {
-                    if (scopedIds.Contains(exId))
-                    {
-                        continue;
-                    }
-                    if (HeroSkills.IsImplemented(job, exId))
-                    {
-                        isolationViolations++;
-                    }
-                }
-            }
+            (isolationJobsChecked, isolationViolations) = CheckJobScopeIsolation(charList.Keys.OrderBy(k => k), SkillRecipes.Default, HeroSkills.IsImplemented);
         }
         if (isolationViolations > 0)
         {
@@ -389,5 +330,81 @@ internal static partial class SkillCheck
             "跨职业状态族配方(阶段 2a):覆盖 " + jobsSeen.Count + " 个职业、共 " + totalEntries + " 条(增益 " + buffChecked + " 条/" + buffLevels + " 级/额外属性 " + buffExtras
             + " 项、防御姿态 " + guardChecked + " 条/" + guardLevels + " 级、投掷 " + throwChecked + " 条/" + throwLevels + " 级/对象 " + throwObjects
             + " 个)在真实 PVF 与按职业建槽中全部读得通;全 " + isolationJobsChecked + " 个职业的基类共享与编号碰撞隔离违例 " + isolationViolations + " 处(问题 " + problems.Count + " 条)");
+    }
+
+    /// <summary>
+    /// 职业作用域隔离自检的判定逻辑(只读 <paramref name="recipes"/> 与 <paramref name="isImplemented"/>,不读任何游戏数据,所以能脱离本机数据单测):
+    /// 对 <paramref name="jobs"/> 里的每个职业——
+    /// (1)基类共享项:后跳、倒地起身与 <paramref name="recipes"/> 里全部基类增益都必须"已实现",缺任何一项该职业记一处违例(一个职业最多记一处);
+    /// (2)首职业(<see cref="EquipRules.SwordmanJob"/>)之外的职业不得误继承首职业专属号。首职业专属号 = 手写的两个技能,加上 <paramref name="recipes"/> 里的
+    ///    全部普通配方、基类增益、防御姿态与投掷;这个职业自己登记过的号(增益、防御姿态、投掷三张作用域表与神枪手线 M5a 起的普通配方表
+    ///    <see cref="SkillRecipes.AllJobRecipes"/> 里 <c>Job</c> 等于该职业的条目)不算,其余的号只要 <paramref name="isImplemented"/> 答"已实现"就记一处越界泄漏。
+    /// 返回核对过的职业个数与违例总处数。
+    /// </summary>
+    internal static (int JobsChecked, int Violations) CheckJobScopeIsolation(IEnumerable<int> jobs, SkillRecipes recipes, Func<int, int, bool> isImplemented)
+    {
+        var job0ExclusiveIds = new HashSet<int> { SkillIds.HardAttack, SkillIds.UpperSlash };
+        foreach (SkillRecipe r in recipes.All)
+        {
+            job0ExclusiveIds.Add(r.SkillId);
+        }
+        foreach (BuffRecipe r in recipes.AllClassBuffs)
+        {
+            job0ExclusiveIds.Add(r.SkillId);
+        }
+        foreach (GuardRecipe r in recipes.AllGuards)
+        {
+            job0ExclusiveIds.Add(r.SkillId);
+        }
+        foreach (ThrowRecipe r in recipes.AllThrows)
+        {
+            job0ExclusiveIds.Add(r.SkillId);
+        }
+        int jobsChecked = 0;
+        int violations = 0;
+        foreach (int job in jobs)
+        {
+            jobsChecked++;
+            if (!isImplemented(job, SkillIds.BackStep) || !isImplemented(job, SkillIds.QuickStand)
+                || recipes.AllBuffs.Any(b => !isImplemented(job, b.SkillId)))
+            {
+                violations++;
+            }
+            if (job == EquipRules.SwordmanJob)
+            {
+                continue;
+            }
+            var scopedIds = new HashSet<int>();
+            foreach (JobBuffEntry b in recipes.AllJobBuffs)
+            {
+                if (b.Job == job) scopedIds.Add(b.Recipe.SkillId);
+            }
+            foreach (JobGuardEntry g in recipes.AllJobGuards)
+            {
+                if (g.Job == job) scopedIds.Add(g.Recipe.SkillId);
+            }
+            foreach (JobThrowEntry t in recipes.AllJobThrows)
+            {
+                if (t.Job == job) scopedIds.Add(t.Recipe.SkillId);
+            }
+            // 神枪手线 M5a:按职业作用域登记的普通(多段 / 身体命中 / 放对象)配方也是"这个职业自己登记过的号"。
+            // 漏了它,枪手系登记的号只要与首职业专属号撞号,就会被这里误报成越界泄漏(黄金命令比对时 skill-check 正是这样失败的)。
+            foreach (JobRecipeEntry r in recipes.AllJobRecipes)
+            {
+                if (r.Job == job) scopedIds.Add(r.Recipe.SkillId);
+            }
+            foreach (int exId in job0ExclusiveIds)
+            {
+                if (scopedIds.Contains(exId))
+                {
+                    continue;
+                }
+                if (isImplemented(job, exId))
+                {
+                    violations++;
+                }
+            }
+        }
+        return (jobsChecked, violations);
     }
 }
