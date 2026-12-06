@@ -39,6 +39,12 @@ internal sealed class SpecialChainRig
 
     public readonly List<(int DirX, int DirY, bool Finisher)> StanceAsked = new List<(int, int, bool)>();
 
+    /// <summary>选姿势委托回的偏航修正(整数度;缺省 0,改了以后下一次选择才读到)。</summary>
+    public int StanceYaw;
+
+    /// <summary>选姿势委托回的俯仰修正(整数度;缺省 0)。</summary>
+    public int StancePitch;
+
     private int _step = -1;
 
     /// <param name="attachGate">为假时不挂取消闸门(缺省:链里什么都不放行)。</param>
@@ -71,7 +77,7 @@ internal sealed class SpecialChainRig
         Hero.GroundShotStanceSource = (hero, dirX, dirY, finisher) =>
         {
             StanceAsked.Add((dirX, dirY, finisher));
-            return new GroundStanceChoice(GroundStance.Up, 0, 0);
+            return new GroundStanceChoice(GroundStance.Up, StanceYaw, StancePitch);
         };
     }
 

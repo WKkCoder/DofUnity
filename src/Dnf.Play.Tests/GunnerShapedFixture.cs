@@ -1106,7 +1106,13 @@ internal sealed partial class GunnerShapedFixture : IDisposable
 
     public string OneAttackChrPath { get; private set; }
 
+    /// <summary>变异补测:第一段普攻只有一帧(沿用主角色脚本里一帧的受击动画)、第二段是 attack2 的小角色脚本;只有地面链的规格有。</summary>
+    public string OneFrameFirstSwingChrPath { get; private set; }
+
     public string SwappedAttackChrPath { get; private set; }
+
+    /// <summary>变异补测:普攻有三段的小角色脚本(attack1、attack2、再来一遍 attack1;挥击 1、挥击 2 取前两段,第三段起手用不到);只有地面链的规格有。</summary>
+    public string ThreeAttackChrPath { get; private set; }
 
     /// <summary>变异补测:第二段普攻动画只有两帧的小角色脚本(挥击 1 用 attack1,挥击 2 用上面"看护动作集合"夹具里那份两帧的动画);只有地面链的规格有。</summary>
     public string TwoFrameSecondSwingChrPath { get; private set; }
@@ -1466,11 +1472,15 @@ internal sealed partial class GunnerShapedFixture : IDisposable
             // 变异补测:只有 [rest motion](读完普攻是 0 段)、只有一段普攻、两段对调的小角色脚本;动画沿用主角色脚本的 attack1 / attack2
             NoAttackChrPath = ChrDir + "g1bnoatk.chr";
             OneAttackChrPath = ChrDir + "g1bone.chr";
+            OneFrameFirstSwingChrPath = ChrDir + "g1bone1frame.chr";
             SwappedAttackChrPath = ChrDir + "g1bswap.chr";
+            ThreeAttackChrPath = ChrDir + "g1bthree.chr";
             TwoFrameSecondSwingChrPath = ChrDir + "g1btwoframe.chr";
             scripts.Add((NoAttackChrPath, NewScript().Tag("[rest motion]").Str("animation/g1b_a.ani").Build()));
             scripts.Add((OneAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Build()));
+            scripts.Add((OneFrameFirstSwingChrPath, NewScript().Tag("[attack motion]").Str("animation/damage1.ani").Str("animation/attack2.ani").Build()));
             scripts.Add((SwappedAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack2.ani").Str("animation/attack1.ani").Build()));
+            scripts.Add((ThreeAttackChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Str("animation/attack2.ani").Str("animation/attack1.ani").Build()));
             scripts.Add((TwoFrameSecondSwingChrPath, NewScript().Tag("[attack motion]").Str("animation/attack1.ani").Str("animation/g1b_c.ani").Build()));
         }
 

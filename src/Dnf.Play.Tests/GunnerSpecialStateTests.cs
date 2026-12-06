@@ -147,6 +147,32 @@ public class GunnerSpecialStateTests : IDisposable
         Assert.All(rig.Log.Skip(s0), s => Assert.False(s.FacingLeft));
     }
 
+    /// <summary>链里取消进特殊链:上一段链(普通链)存下的偏航与俯仰修正在起手这一刻作废,特殊链自己的第一次选择(进终结弹)之前读到的是 0;进终结弹时再存下选择的值。</summary>
+    [Fact]
+    public void CancellingIntoTheSpecialShotClearsTheStoredAimCorrectionsUntilItsOwnFirstSelection()
+    {
+        var rig = NewRig();
+        rig.StanceYaw = 7;
+        rig.StancePitch = -5;
+        rig.StartNormalChain();
+        rig.Held = true;
+        for (int guard = 0; rig.Hero.GroundShotStep != GroundShotStep.Burst && guard < 200; guard++)
+        {
+            rig.Step();
+        }
+        Assert.Equal((GroundShotStep.Burst, 7, -5), (rig.Hero.GroundShotStep, rig.Hero.GroundShotAimYaw, rig.Hero.GroundShotAimPitch));      // 进连发时选姿势存下了两个修正
+
+        Assert.True(rig.Hero.BeginSpecialShot(Special(), 0, 0));
+
+        Assert.Equal((GroundShotStep.Swing2, 0, 0), (rig.Hero.GroundShotStep, rig.Hero.GroundShotAimYaw, rig.Hero.GroundShotAimPitch));    // 起手作废旧存值,挥击步不选
+        rig.Held = false;
+        for (int guard = 0; rig.Hero.GroundShotStep != GroundShotStep.Finisher && guard < 200; guard++)
+        {
+            rig.Step();
+        }
+        Assert.Equal((GroundShotStep.Finisher, 7, -5), (rig.Hero.GroundShotStep, rig.Hero.GroundShotAimYaw, rig.Hero.GroundShotAimPitch));   // 进终结弹的选择再存下新值
+    }
+
     [Fact]
     public void CancellingOutOfABufferedNormalChainDropsTheBuffer()
     {
@@ -276,6 +302,19 @@ public class GunnerSpecialStateTests : IDisposable
         Assert.Equal((HeroMotion.Rest, false, 0, false), (rig.Hero.Motion, rig.Hero.GroundShotActive, rig.PlanAsked, rig.Hero.FacingLeft));
     }
 
+    /// <summary>特殊链刚起手(还在挥击 2、近战判定起算帧是第 2 帧)就被打断(受击):链不算活了,命中起算帧回到 0,不带着特殊链的值。</summary>
+    [Fact]
+    public void TheStrikeStartFrameOfTheSpecialChainIsOnlyReportedWhileTheChainIsActive()
+    {
+        var rig = NewRig();
+        Assert.True(rig.Hero.BeginSpecialShot(Special(), 0, 0));
+        Assert.Equal((true, 2), (rig.Hero.GroundShotActive, rig.Hero.StrikeFirstFrame));
+
+        Assert.True(rig.Hero.BeginHurt(100, 0, 100, false));
+
+        Assert.Equal((false, 0), (rig.Hero.GroundShotActive, rig.Hero.StrikeFirstFrame));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -287,6 +326,18 @@ public class GunnerSpecialStateTests : IDisposable
         Assert.False(rig.Hero.BeginSpecialShot(Special(), 1, 0));
 
         Assert.Equal((HeroMotion.Rest, false, 0), (rig.Hero.Motion, rig.Hero.GroundShotActive, rig.PlanAsked));
+    }
+
+    /// <summary>普攻多于两段(这里三段)的角色照样能放:闸门只要求"至少两段",挥击 2 取第二段;把条件写成"不等于两段"就会把它挡掉。</summary>
+    [Fact]
+    public void AHeroWithMoreThanTwoMeleeSegmentsStillStartsTheSpecialShotFromItsSecondSegment()
+    {
+        var rig = NewRig(attackChr: _w.Fx.ThreeAttackChrPath);
+        Assert.Equal(3, rig.Hero.AttackCount);
+
+        Assert.True(rig.Hero.BeginSpecialShot(Special(), 1, 0));
+
+        Assert.Equal((HeroMotion.Attack, GroundShotStep.Swing2, true, 1), (rig.Hero.Motion, rig.Hero.GroundShotStep, rig.Hero.GroundShotSpecialActive, rig.PlanAsked));
     }
 
     /// <summary>每种"腾不出手"的状态:起手被拒、动作不变、不去问方案、取消闸门不被问。</summary>

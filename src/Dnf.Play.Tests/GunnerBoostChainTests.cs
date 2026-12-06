@@ -72,6 +72,31 @@ public class GunnerBoostChainTests : IDisposable
         Assert.Empty(rig.GateAsked);                                             // 站立起手:闸门不被问
     }
 
+    /// <summary>
+    /// 特殊链(因子 2.0、底数 150、收尾站立)被打断(受击;受击不走 GroundShotAbort,特殊方案还留在字段里),受击结束后起一轮挥击变速:
+    /// 起手时的 GroundShotAbort 负责把残留的特殊方案清掉——这一轮是普通链,不是特殊链,放行记录不带技能号,终结弹步后有换弹("收尾站立"没有残留)。
+    /// </summary>
+    [Fact]
+    public void ASpecialChainInterruptedByAHitDoesNotLeakItsPlanIntoTheNextBoostedChain()
+    {
+        var rig = NewRig();
+        Assert.True(rig.Hero.BeginSpecialShot(new SpecialShotPlan(SpecialChainRig.OtherSkill, 2.0, 150, true), 0, 0));
+        rig.Run(10);
+        Assert.True(rig.Hero.GroundShotSpecialActive);
+        Assert.True(rig.Hero.BeginHurt(100, 0, 100, false));
+        rig.Run(40);
+        Assert.Equal((HeroMotion.Rest, false), (rig.Hero.Motion, rig.Hero.GroundShotActive));
+
+        Assert.True(rig.Hero.BeginBoostedShot(SpecialChainRig.Skill, 300, 0, 0));
+        int s0 = rig.NextStep;
+
+        Assert.Equal((true, false, GroundShotStep.Swing1), (rig.Hero.GroundShotActive, rig.Hero.GroundShotSpecialActive, rig.Hero.GroundShotStep));
+        rig.Run(300, held: true);
+        Assert.All(rig.Log.Skip(s0), s => Assert.False(s.Special));
+        Assert.All(rig.Log.Skip(s0), s => Assert.Equal(0, s.ReleaseSkill));
+        Assert.True(rig.FirstStepIn(GroundShotStep.Reload, s0) > s0);
+    }
+
     [Fact]
     public void TheBoostedChainIsNeverASpecialChainAndNoReleaseCarriesASkillNumber()
     {
@@ -537,6 +562,42 @@ public class GunnerBoostChainTests : IDisposable
         Assert.Equal((HeroMotion.Rest, false, 0, false), (rig.Hero.Motion, rig.Hero.GroundShotActive, rig.PlanAsked, rig.Hero.FacingLeft));
     }
 
+    /// <summary>
+    /// 挥击 1 恰在"动画长度 ÷ 速度"毫秒处结束(世界里挥击 1 的最后一帧起点是 200 毫秒):提前 0.03 毫秒还在挥击 1,再走 0.04 毫秒就进连发。
+    /// 十毫秒一步的手算时间轴看不出千分之一的速度偏差(整步边界不变),这里用亚毫秒探针:速度差千分之一(加项多一或少一)都会让其中一侧提前或推后。
+    /// </summary>
+    [Theory]
+    [InlineData(1000, 1000, 100.0)]      // 速度 2.0:200 ÷ 2.0
+    [InlineData(1000, -500, 400.0)]      // 速度 0.5:200 ÷ 0.5
+    [InlineData(1000, 250, 160.0)]       // 速度 1.25:200 ÷ 1.25
+    public void TheFirstSwingEndsExactlyAtTheAnimationLengthDividedByTheBoostedSpeed(int swing, int add, double endMs)
+    {
+        var rig = NewRig(swing);
+        Assert.True(rig.Hero.BeginBoostedShot(SpecialChainRig.Skill, add, 0, 0));
+
+        rig.Step(deltaMs: endMs - 0.03);
+        Assert.Equal(GroundShotStep.Swing1, rig.Hero.GroundShotStep);
+
+        rig.Step(deltaMs: 0.04);
+        Assert.Equal(GroundShotStep.Burst, rig.Hero.GroundShotStep);
+    }
+
+    /// <summary>
+    /// 起手这一步不耗时间(时间由接着的 Update 走):第一段普攻只有一帧(挥击 1 没有时间可花)时,起手之后仍在挥击 1、计数器 1,下一次 Update 才换进连发;
+    /// 起手后多推进一次零毫秒会让它当场换步。
+    /// </summary>
+    [Fact]
+    public void TheBoostStartSpendsNoTimeEvenWhenTheFirstSwingHasNoTimeToSpend()
+    {
+        var rig = NewRig(attackChr: _w.Fx.OneFrameFirstSwingChrPath);
+        Assert.True(rig.Hero.BeginBoostedShot(SpecialChainRig.Skill, 0, 0, 0));
+        Assert.Equal((GroundShotStep.Swing1, 1), (rig.Hero.GroundShotStep, rig.Hero.GroundShotCount));
+
+        rig.Step();
+
+        Assert.Equal((GroundShotStep.Burst, 2), (rig.Hero.GroundShotStep, rig.Hero.GroundShotCount));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -548,6 +609,38 @@ public class GunnerBoostChainTests : IDisposable
         Assert.False(rig.Hero.BeginBoostedShot(SpecialChainRig.Skill, 1000, 1, 0));
 
         Assert.Equal((HeroMotion.Rest, false, 0), (rig.Hero.Motion, rig.Hero.GroundShotActive, rig.PlanAsked));
+    }
+
+    /// <summary>普攻多于两段(这里三段)的角色照样能放:闸门只要求"至少两段",从挥击 1 起手;把条件写成"不等于两段"就会把它挡掉。</summary>
+    [Fact]
+    public void AHeroWithMoreThanTwoMeleeSegmentsStillStartsTheBoostFromTheFirstSwing()
+    {
+        var rig = NewRig(attackChr: _w.Fx.ThreeAttackChrPath);
+        Assert.Equal(3, rig.Hero.AttackCount);
+
+        Assert.True(rig.Hero.BeginBoostedShot(SpecialChainRig.Skill, 1000, 1, 0));
+
+        Assert.Equal((HeroMotion.Attack, GroundShotStep.Swing1, false, 1), (rig.Hero.Motion, rig.Hero.GroundShotStep, rig.Hero.GroundShotSpecialActive, rig.PlanAsked));
+    }
+
+    /// <summary>链里取消进挥击变速:上一段链存下的偏航与俯仰修正在起手这一刻作废(新一轮从挥击 1 起手,挥击步不选姿势,读到的是 0)。</summary>
+    [Fact]
+    public void CancellingIntoTheBoostClearsTheStoredAimCorrectionsOfTheChainItReplaced()
+    {
+        var rig = NewRig();
+        rig.StanceYaw = 7;
+        rig.StancePitch = -5;
+        rig.StartNormalChain();
+        rig.Held = true;
+        for (int guard = 0; rig.Hero.GroundShotStep != GroundShotStep.Burst && guard < 200; guard++)
+        {
+            rig.Step();
+        }
+        Assert.Equal((GroundShotStep.Burst, 7, -5), (rig.Hero.GroundShotStep, rig.Hero.GroundShotAimYaw, rig.Hero.GroundShotAimPitch));
+
+        Assert.True(rig.Hero.BeginBoostedShot(SpecialChainRig.Skill, 1000, 0, 0));
+
+        Assert.Equal((GroundShotStep.Swing1, 0, 0), (rig.Hero.GroundShotStep, rig.Hero.GroundShotAimYaw, rig.Hero.GroundShotAimPitch));
     }
 
     [Theory]
