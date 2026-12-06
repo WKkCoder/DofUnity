@@ -62,7 +62,7 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
         return new GunInfoTable(rows);
     }
 
-    private (int Placeholders, GunnerShoot.Tally Tally, List<string> Lines) RunJob(GunInfoTable table, string mapPath)
+    private (int Placeholders, GunnerShoot.Tally Tally, List<string> Lines) RunJob(GunInfoTable table, string mapPath, GameData data = null)
     {
         var tally = new GunnerShoot.Tally();
         TextWriter old = Console.Out;
@@ -71,7 +71,7 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
         int placeholders;
         try
         {
-            placeholders = AttackJob(_world.Assets, _world.Data, table, _gear, mapPath, _sample, Job, new Options(), tally);
+            placeholders = AttackJob(_world.Assets, data ?? _world.Data, table, _gear, mapPath, _sample, Job, new Options(), tally);
         }
         finally
         {
@@ -130,6 +130,28 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
         Assert.Contains(perGun, l => l.Contains("枪 " + KindB));
         Assert.Equal(1 + 2, tally.Failures);                           // 加上固有的"S04 找不到"
         Assert.DoesNotContain(lines, l => l.StartsWith("    S58:", StringComparison.Ordinal));      // 会话都造不出,没有哪一组跑得起来
+    }
+
+    [Fact]
+    public void AGunWhoseHeroSessionIsReportedUnbuildableByThePreparationStepIsRecordedAsAFailureAndGetsNoSection()
+    {
+        // 读不到鬼剑士的角色脚本(联网主角进度的成长曲线取自它,读不到就造不出进度):预备步骤返回假而不是抛异常——和上一条的坏房间路径不是同一支。
+        // 这一支必须记一项失败,而不是悄悄什么都不核对就返回(那样整把枪的核对全部落空、命令还显示通过)
+        CharacterDef sword = _world.Data.GetCharacter(EquipRules.SwordmanJob);
+        Assert.NotNull(sword);
+        var masked = new GameData(new MaskedScriptSource(_world.Data.Source, sword.Path));
+        Assert.Null(masked.GetCharacter(EquipRules.SwordmanJob));
+
+        (int _, GunnerShoot.Tally tally, List<string> lines) = RunJob(TableOf(KindA, KindB), GunnerShapedFixture.RoomMapPath, masked);
+
+        string[] perGun = lines.Where(l => l.Contains("[失败]") && l.Contains("职业 " + Job + " 枪 ")).ToArray();
+        Assert.Equal(new[]
+        {
+            "  [失败] 职业 " + Job + " 枪 " + KindA + " 的联网主角会话造不出",
+            "  [失败] 职业 " + Job + " 枪 " + KindB + " 的联网主角会话造不出",
+        }, perGun);
+        Assert.Equal(1 + 2, tally.Failures);                           // 加上固有的"S04 找不到"
+        Assert.DoesNotContain(lines, l => l.StartsWith("  枪 ", StringComparison.Ordinal));          // 没有造出会话,不打小节标题
     }
 
     // ------------------------------------------------------------------ AttackJob:武器行与未接线行

@@ -1,5 +1,6 @@
 using Dnf.Cli.Analysis;
 using Dnf.Game;
+using Dnf.Game.Act;
 using Dnf.Render;
 using static Dnf.Cli.Analysis.GunnerAttackCheck;
 
@@ -11,8 +12,8 @@ namespace Dnf.Play.Tests;
 /// (1)魔法值边界的两个探测先把魔法值补满、再压到"恰等于耗蓝"与"比耗蓝少一点(少 1)",主角出生时魔法值不满也一样落在边界上(判据只看"放不放得出",摆偏了判据仍绿,所以要看观察值);
 /// (2)放出探测同样先补满魔法值;(3)站稳与冷却内再按之前的空走是真的在会话里走了步(拿预先塞进技能槽的冷却当秒表:会话每走一步冷却少一步);
 /// (5)取消探测同样先补满魔法值,"魔法不足"的模式压到耗蓝的一半(向下取整);(6)没有对象的技能,对象观察与保持公式的数都停在缺省值上;
-/// (7)冷却内再按的那一步第一次的技能动作还在放;(8)每个采样器向造会话函数提的要求(有没有生命魔法值、怪物摆在哪);(9)探测不给方向键,主角原地"站着"。
-/// 没有钉的一件事:怪物每步被钉回出生位置——合成世界里的怪物既不走动也不被击退,钉不钉看不出区别。
+/// (7)冷却内再按的那一步第一次的技能动作还在放;(8)每个采样器向造会话函数提的要求(有没有生命魔法值、怪物摆在哪);(9)探测不给方向键,主角原地"站着";
+/// (10)探测的每一步先把怪物钉回出生位置(合成世界里的怪物既不走动也不被击退,经采样器看不出钉不钉,所以直接动手推开怪物再走一步)。
 /// 全部是合成世界(<see cref="AttackRig"/>),没有真实数字。
 /// </summary>
 public sealed class GunnerAttackCheckProbeTests : IDisposable
@@ -258,5 +259,32 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
         Assert.Equal(AttackRig.StartX, hero.X);
         Assert.Equal(AttackRig.StartY, hero.Y);
         Assert.False(hero.FacingLeft);
+    }
+
+    // ------------------------------------------------------------------ (10) 探测的每一步先把怪物钉回出生位置
+
+    [Fact]
+    public void EveryStepOfAProbeFirstPutsEachMonsterBackWhereItStoodWhenTheProbeWasOpened()
+    {
+        // 合成世界里的怪物既不走动也不被击退,所以直接把它们推开一段(位置与离地高度都动),再走一步,看有没有被拉回原位
+        RoomCombatSession session = World().Make(new AttackSessionRequest(false, new[] { 160, 260 }));
+        var probe = new Probe(session);
+        Assert.Equal(2, session.Monsters.Count);
+        IActEntity near = session.Monsters[0].ActSelf;
+        IActEntity far = session.Monsters[1].ActSelf;
+        (float X, float Y) nearHome = (near.X, near.Y);
+        (float X, float Y) farHome = (far.X, far.Y);
+        Assert.True(nearHome.X != farHome.X && nearHome.X != nearHome.Y && farHome.X != farHome.Y, "前提:两只怪的横纵坐标互不相同,钉错坐标看得出");
+
+        near.ForcePosition(nearHome.X + 70, nearHome.Y + 15, 9f);
+        far.ForcePosition(farHome.X - 55, farHome.Y - 12, 4f);
+        Assert.True(near.X == nearHome.X + 70 && far.X == farHome.X - 55, "前提:推开生效");
+
+        probe.Tick();
+
+        Assert.Equal(nearHome, (near.X, near.Y));
+        Assert.Equal(farHome, (far.X, far.Y));
+        Assert.Equal(0f, near.Z);
+        Assert.Equal(0f, far.Z);
     }
 }
