@@ -11,9 +11,10 @@ namespace Dnf.Play.Tests;
 /// 检查命令 <c>gunner-check buffs</c> 的入口 <see cref="GunnerBuffsCheck.Run"/>(参数校验、按职业逐个核对、计数、终端输出与退出码)。
 /// 对着合成数据目录跑:目录里没有两个枪手职业的角色脚本与技能目录,所以"角色脚本读不到"与逐条核对都会失败;
 /// 期望的行与项数用同一份纯逻辑 <see cref="GunnerBuffsCheck.CheckJob"/> 与 <see cref="GunnerBuffsCheck.Describe"/> 对着空目录算出来,这里只钉入口自己做的事。
-/// 不读真数据,不联网;终端输出用 <see cref="Console.SetOut"/> 临时截取(别的测试都不写控制台)。
+/// 不读真数据,不联网;终端输出用 <see cref="Console.SetOut"/> 临时截取。
+/// 放在 <see cref="GlobalStateCollection"/>(不与别的测试并行):别的测试类里有会往控制台写失败行的用例,原因见 <see cref="GunnerAttackCheckRunTests"/>。
 /// </summary>
-[Collection("ConsoleCapture")]
+[Collection(GlobalStateCollection.Name)]
 public sealed class GunnerBuffsCheckRunTests
 {
     private static readonly Regex SummaryLine = new(@"^核对 (\d+) 项,失败 (\d+) 项\(用时 \d+\.\d 秒\)$", RegexOptions.CultureInvariant);

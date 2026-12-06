@@ -13,7 +13,7 @@ namespace Dnf.Play.Tests;
 /// 角色脚本路径、职业标签与装备根目录由构造函数给出(缺省是合成名;端到端测试传"档案给出的名字"进来,好让数据放在生产代码会去读的位置上,而测试源码里不出现这些真名)。
 /// 动画帧的时长全是手算的字面数,见 <see cref="Attack1Delays"/>、<see cref="Attack2Delays"/>。
 /// </summary>
-internal sealed class GunnerShapedFixture : IDisposable
+internal sealed partial class GunnerShapedFixture : IDisposable
 {
     /// <summary>角色目录(character.lst)里登记的职业编号:合成数据里"职业 2"。</summary>
     public const int Job = 2;
@@ -1010,7 +1010,15 @@ internal sealed class GunnerShapedFixture : IDisposable
         void Put(string path, params (byte Type, int Value)[] tokens) => source.AddBytes(path, TestData.BuildTokenScript(tokens));
 
         Put(Dnf.Game.GameData.CharacterListPath, Int(Dnf.Game.EquipRules.SwordmanJob), Str("swordman/test.chr"));
-        Put("character/swordman/test.chr", Tag("[job]"), Str("[swordman]"));
+        if (Shots != null && Shots.AttackSkills)
+        {
+            // M5a:联网主角(退回鬼剑士的角色脚本)的初始值:生命 1000、魔法 HeroMp(没有魔法恢复速度,所以魔法只减不增,"耗蓝一次"看得准)
+            Put("character/swordman/test.chr", Tag("[job]"), Str("[swordman]"), Tag("[initial value]"), Tag("[HP MAX]"), Int(1000), Tag("[MP MAX]"), Int(AttackSkillData.HeroMp));
+        }
+        else
+        {
+            Put("character/swordman/test.chr", Tag("[job]"), Str("[swordman]"));
+        }
         Put(Dnf.Game.ExpTable.Path, Enumerable.Range(1, 99).Select(i => Int(i * 100)).ToArray());
         var spTable = new List<(byte Type, int Value)> { Tag("[sp table]") };
         for (int level = 1; level <= 60; level++)
@@ -1035,6 +1043,12 @@ internal sealed class GunnerShapedFixture : IDisposable
             }
         }
         Put(Dnf.Game.ItemCatalog.EquipmentListPath, list.ToArray());
+
+        // M5a:枪手主动技能第一批的技能目录(职业 2 与 5 的技能列表与两个 .skl);别的规格不放,这份数据逐字节不变
+        if (Shots != null && Shots.AttackSkills)
+        {
+            AddAttackSkillCatalog(Intern2, Put);
+        }
 
         // 字符串表最后生成(标记流里存的是它的序号)
         source.AddBytes(Dnf.Game.GameData.StringTablePath, TestData.BuildStringTable(pool.Select(s => Encoding.ASCII.GetBytes(s)).ToList()));
@@ -1479,6 +1493,13 @@ internal sealed class GunnerShapedFixture : IDisposable
             scripts.Add((Dnf.Game.GunInfoTable.Path, etc.Build()));
         }
 
+        // M5a 追加:枪手主动技能第一批的合成数据(只有 WithAttackSkills 一类的规格才放;对象行要在下面的追加之前进 objectList)
+        if (spec.AttackSkills)
+        {
+            string attackBodyImage = "Character/" + ChrDir.Substring("character/".Length).TrimEnd('/') + "/Equipment/Avatar/skin/gt_body0000.img";
+            AddAttackSkillData(scripts, objectList, chrPath, attackBodyImage);
+        }
+
         // passiveobject.lst 末尾追加上面的被动对象(出口物件那十行不动)
         int listAt = scripts.FindIndex(t => t.Name == "passiveobject/passiveobject.lst");
         scripts[listAt] = (scripts[listAt].Name, SpliceScripts(scripts[listAt].Data, objectList.Build()));
@@ -1533,9 +1554,13 @@ internal sealed class GunnerShapedFixture : IDisposable
                     ground[g] = spec.BrokenGroundMotion == g ? "animation/gs_missing.ani" : files[g];
                 }
             }
-            scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[etc motion]")
-                .Str(ground[0], ground[1], ground[2], ground[3], ground[4],
-                    Etc(5, GunShots.ReadyAni), Etc(6, GunShots.RightAni), Etc(7, GunShots.LeftAni), Etc(8, GunShots.EndAni)).Build()));
+            string[] etcPaths = { ground[0], ground[1], ground[2], ground[3], ground[4],
+                Etc(5, GunShots.ReadyAni), Etc(6, GunShots.RightAni), Etc(7, GunShots.LeftAni), Etc(8, GunShots.EndAni) };
+            if (spec.AttackSkills)
+            {
+                etcPaths = AttackSkillEtcMotions(etcPaths);      // M5a:补到 S58 的动作下标(其余规格不走这一行,脚本逐字节不变)
+            }
+            scripts[chrAt] = (chrPath, SpliceScripts(scripts[chrAt].Data, NewScript().Tag("[etc motion]").Str(etcPaths).Build()));
         }
         // ---- M3b-2b 追加:第二种怪物(编号 WideMonsterCode):动画与迷你怪物共用,只多一个 [width](两个奇数);monster.lst 末尾追加一行,迷你怪物那一行不动
         if (spec.AimMonsters)

@@ -100,6 +100,32 @@ namespace Dnf.Play
 
         /// <summary>冰冻持续时间。</summary>
         FreezeDuration,
+
+        // ---- 以下是神枪手线 M5a(主动技能第一批)追加的类别词:加在末尾,既有数值不变 ----
+
+        /// <summary>眩晕几率(命中侧的消费者没读到、怪物侧没有眩晕机制)。</summary>
+        StunChance,
+
+        /// <summary>眩晕等级。</summary>
+        StunLevel,
+
+        /// <summary>眩晕持续时间。</summary>
+        StunDuration,
+
+        /// <summary>击退时间比率。</summary>
+        KnockbackRatio,
+
+        /// <summary>敌人僵直时间比率。</summary>
+        StiffnessRatio,
+
+        /// <summary>放出的对象的创建参数(对象的运动与行为在原生对象类里,没读;项目里只放不动的带攻击框的动画)。</summary>
+        ObjectParam,
+
+        /// <summary>对象的"攻击次数上限"([static data] 的一位):项目的对象按"每个目标只打一次"算,这一位不大于 1 时与它等价,大于 1 就是占位。</summary>
+        ObjectHitCap,
+
+        /// <summary>登记了但原版用途没读通的数据位(例如某个技能进入块里存进一个未读字段的列)。</summary>
+        ReservedColumn,
     }
 
     /// <summary>一个"已落表、未接线"的数据位:[level info] 的某一列或 [static data] 的某一位,加上类别词。</summary>

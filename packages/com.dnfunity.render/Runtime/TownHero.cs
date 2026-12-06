@@ -856,10 +856,27 @@ namespace Dnf.Render
         public bool IsAttacking => Motion == HeroMotion.Attack || Motion == HeroMotion.DashAttack || Motion == HeroMotion.JumpAttack || Motion == HeroMotion.Skill;
 
         /// <summary>
-        /// 主角此刻腾得出手放技能:没有腾空、挥击(含放技能)、受伤、倒地。<see cref="BeginSkillMotion"/> 等放技能的入口共用这个前提;
-        /// 界面的技能槽也据此变灰(证据 E-112:基线里挥击、放技能与被击中的那几帧,三个槽的图标与小字同时变灰)。
+        /// 主角此刻腾得出手放技能:没有腾空、挥击(含放技能)、受伤、倒地。放技能的入口(<see cref="BeginBuffMotion"/>、<see cref="BeginGuard"/>、
+        /// <see cref="BeginSkillWindup"/>、<see cref="BeginSkillStrike"/> 等)共用这个前提,只有 <see cref="BeginSkillMotion"/> 在开枪链里对"无条件取消"的技能放宽
+        /// (见 <see cref="CanBeginSkillFor"/>,神枪手线 M5a);界面的技能槽仍按这一条变灰(证据 E-112:基线里挥击、放技能与被击中的那几帧,三个槽的图标与小字同时变灰),
+        /// 所以开枪链里能取消的技能槽图标也是灰的(这一版不做亮起)。
         /// </summary>
         public bool CanBeginSkill => !(IsAirborne || IsAttacking || IsHurt || IsDown);
+
+        /// <summary>
+        /// 放技能 <paramref name="skillId"/> 的这个入口此刻能不能进(神枪手线 M5a):<see cref="CanBeginSkill"/> 为真就能;
+        /// 另外,地面开枪链在走(<see cref="GroundShotActive"/>)、没有腾空、受伤、倒地,而且 <see cref="ShotCancelGate"/> 认这个技能(无条件取消),也能进——
+        /// 进的时候链作废(<see cref="BeginSkillMotion"/> 里清链状态),在飞的子弹不受影响。没挂闸门(默认)时与 <see cref="CanBeginSkill"/> 完全一样。
+        /// 只有 <see cref="BeginSkillMotion"/> 用它;别的入口不放宽。
+        /// </summary>
+        public bool CanBeginSkillFor(int skillId)
+        {
+            if (CanBeginSkill)
+            {
+                return true;
+            }
+            return GroundShotActive && !IsAirborne && !IsHurt && !IsDown && ShotCancelGate != null && ShotCancelGate(skillId);
+        }
 
         /// <summary>
         /// 先转向再出手:按着方向键放技能时,主角这一步先转向那个方向(与走路、跳跃、普攻按着方向键时先转身一致)。
@@ -1291,6 +1308,27 @@ namespace Dnf.Render
         }
 
         /// <summary>
+        /// [etc motion] 第 <paramref name="index"/> 项的第 <paramref name="frame"/> 帧(从 0 数)开头以前的动画毫秒(前面各帧时长之和,不折播放倍率);
+        /// 帧号越界夹在 [0, 最后一帧](<see cref="AniTimeline.StartMs"/> 的规则);读不到动画返回 0。神枪手线 M5a:从某帧起算的状态结束时刻用它。
+        /// </summary>
+        public int EtcFrameStartMs(int index, int frame)
+        {
+            EtcMotion m = EtcAt(index);
+            if (m == null)
+            {
+                return 0;
+            }
+            long start = m.Timeline.StartMs(frame);
+            return start > int.MaxValue ? int.MaxValue : (int)start;
+        }
+
+        /// <summary>
+        /// 当前技能的"状态结束墙钟毫秒":状态计时器(<see cref="MotionMs"/>)走到它技能就结束。来自 <see cref="BeginSkillMotion"/>、<see cref="ChainSkillMotion"/> 的
+        /// <c>endMs</c>,或 <c>endFrame</c> 折出来的结束时刻;没设、或不在放技能时为 -1。按帧结束的老技能也有值,玩法层里"从某帧起算的保持"(<c>SkillHoldKind.FromFrameStart</c>)认它。
+        /// </summary>
+        public double SkillStateEndMs => Motion == HeroMotion.Skill ? _skillEndMs : -1.0;
+
+        /// <summary>
         /// 直接放一个技能:播 [etc motion] 第 <paramref name="etcIndex"/> 项,沿朝向以 <paramref name="slideSpeed"/>(像素/秒)起滑,
         /// 加速度 <paramref name="slideAccel"/>(像素/秒²,通常为负),速度减到 0 为止。读不到动画时返回 false,不改变状态。
         /// 只在地面站立、行走、奔跑时能放。<paramref name="holdFirstFrameMs"/> 不小于 0 时,动画第 0 帧的停留换成这个毫秒数(施法蓄力,证据 E-135)。
@@ -1300,11 +1338,16 @@ namespace Dnf.Render
         /// 每次响就让命中名单重新武装(<see cref="HitRearmNumber"/> 加 1);0 表示没有。
         /// <paramref name="rise"/> 不为空时这一段是脚本升空(证据 E-163,见 <see cref="SkillRisePlan"/>)。
         /// <paramref name="leap"/> 不为空时这一段是脚本前冲(状态 0x2d 模式 1,见 <see cref="SkillLeapPlan"/>)。
+        /// <paramref name="rateScale"/> 是这一段动画的变速系数(乘在攻击速度的播放倍率上,不为正按 1;神枪手线 M5a),默认 1.0 与以前逐位一致;
+        /// 变速系数在算结束时刻、多段命中间隔、脚本前冲落地时刻之前先落定,它们用的播放倍率都含它;技能结束或换段时恢复 1。
+        /// <paramref name="endMs"/> 不小于 0 时,状态计时器走到这个墙钟毫秒就结束(早于动画总时长就截断动画,晚于它由 <c>SkillFollowUp</c> 的保持接着占着),
+        /// 取代 <paramref name="endFrame"/> 算出的结束时刻(两者不要同时给);默认 -1 不设(神枪手线 M5a,见 <see cref="SkillStateEndMs"/>)。
+        /// 正处在地面开枪链里时,<see cref="ShotCancelGate"/> 认这个技能就能放(<see cref="CanBeginSkillFor"/>):放下去之前先把链作废,子弹不受影响。
         /// </summary>
         public bool BeginSkillMotion(int skillId, int etcIndex, double slideSpeed, double slideAccel, int holdFirstFrameMs = -1, int endFrame = -1,
-            int rearmWindows = 0, SkillRisePlan rise = null, SkillLeapPlan leap = null)
+            int rearmWindows = 0, SkillRisePlan rise = null, SkillLeapPlan leap = null, double rateScale = 1.0, double endMs = -1.0)
         {
-            if (!CanBeginSkill)
+            if (!CanBeginSkillFor(skillId))
             {
                 return false;
             }
@@ -1313,8 +1356,13 @@ namespace Dnf.Render
             {
                 return false;
             }
+            if (!CanBeginSkill)
+            {
+                GroundShotAbort();      // 只在开枪链里被取消放行的这一条路上清链:别的路径不动链的字段(与以前逐位一致)
+            }
             StartSkill(skillId, -1, 0, m, slideSpeed, slideAccel);
-            _skillEndMs = EndMsOf(m, endFrame);
+            _skillRateScale = rateScale > 0.0 ? rateScale : 1.0;
+            _skillEndMs = endMs >= 0.0 ? endMs : EndMsOf(m, endFrame);
             StartStageRearm(m, rearmWindows);
             StartRise(rise);
             StartLeap(m, leap);
@@ -1536,9 +1584,10 @@ namespace Dnf.Render
         /// <paramref name="rateScale"/> 是这一段动画的变速系数(乘在攻击速度的播放倍率上),技能结束或换段时恢复 1。
         /// <paramref name="rise"/> 不为空时这一段是脚本升空(M65,证据 E-163,见 <see cref="SkillRisePlan"/>)。
         /// <paramref name="leap"/> 不为空时这一段是脚本前冲(状态 0x2d 模式 1,见 <see cref="SkillLeapPlan"/>):水平与高度都由动画时间脚本化,落地计入 <see cref="LeapLandings"/>。
+        /// <paramref name="endMs"/> 的含义同 <see cref="BeginSkillMotion"/>(神枪手线 M5a);默认 -1 不设。
         /// </summary>
         public bool ChainSkillMotion(int skillId, int etcIndex, double slideSpeed, double slideAccel, int holdFirstFrameMs = -1, int endFrame = -1,
-            SkillHopPlan hop = null, double rateScale = 1.0, int rearmWindows = 0, SkillRisePlan rise = null, SkillLeapPlan leap = null)
+            SkillHopPlan hop = null, double rateScale = 1.0, int rearmWindows = 0, SkillRisePlan rise = null, SkillLeapPlan leap = null, double endMs = -1.0)
         {
             if (Motion != HeroMotion.Skill || SkillId != skillId || _skillWindupStage >= 0 || _skillMotion == null)
             {
@@ -1552,7 +1601,7 @@ namespace Dnf.Render
             _skillMotion = m;
             _skillThen = m;
             _skillRateScale = rateScale > 0.0 ? rateScale : 1.0;
-            _skillEndMs = EndMsOf(m, endFrame);
+            _skillEndMs = endMs >= 0.0 ? endMs : EndMsOf(m, endFrame);
             _skillSlideV0 = slideSpeed;
             _skillSlideAccel = slideAccel;
             _skillSlideV = slideSpeed;
