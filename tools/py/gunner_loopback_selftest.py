@@ -1870,6 +1870,88 @@ def _t_keys_validate(t: _T, m) -> None:
     t.check("类别词里没有 secretmarker 这样的样本文字", all("secretmarker" not in r for r in reasons.values()))
 
 
+# 多处错误并存时先报哪一类:类别词由"哪一道检查先拒"决定(上面的样本表都只有单一错误,管不到这个)。顺序与宿主、与 validate_keys 的文档一致:
+#   空白 → 长度 → 出招指令的键 → 逐项解析 → 项数 1..64 → 时刻 0..3600 秒。
+# 其中"出招指令的键"是对每一项各做一次:取第一个冒号之后、用 + 拆词,有 z / buff / holdz 就拒;**没有冒号的项对这一道没有意义,只是跳过、接着查后面的项**
+# (宿主写的是 continue,不是就此结束);"逐项解析"按项的先后一项一项来,同一项里先看"恰好一个冒号且时刻是十进制数"(格式)、再看动作词(词),
+# 第一个坏项决定类别,所以前面的项先于后面的项;项数与时刻范围是整张表读完之后才查的。
+# 下面每一行的期望都是从这个顺序手推出来的,第三列写明为什么,不是抄的运行结果;表的条数与类别覆盖另外钉住(数据驱动的循环会随数据一起缩水)。
+_KEYS_SIXTY_FOUR = ",".join(["0:none"] * 64)  # 64 个合法项、447 个字符:项数与长度都没超
+_KEYS_ORDER = (
+    # ---- 出招指令键 对 没有冒号的项:没有冒号的项只是被跳过。(把 continue 换成"就此结束"后,它后面的 z / buff / holdz 就查不到了)
+    ("abc,1:z", "COMMAND", "没有冒号的项在前:指令键检查对 abc 只是跳过,接着查到 1:z → 指令键;若在 abc 就停了,会落到逐项解析里 abc 的'格式'"),
+    ("abc,1:buff", "COMMAND", "同上,第二个指令键 buff"),
+    ("abc,1:holdz", "COMMAND", "同上,第三个指令键 holdz"),
+    ("1:z,abc", "COMMAND", "没有冒号的项在后:1:z 先被查到 → 指令键;逐项解析里 abc 的'格式'错根本没轮到"),
+    ("1:buff,abc", "COMMAND", "同上,buff"),
+    ("1:holdz,abc", "COMMAND", "同上,holdz"),
+    ("1:none,abc,2:z", "COMMAND", "没有冒号的项夹在中间:跳过它,继续查到 2:z → 指令键"),
+    ("1:none,abc,2:holdz", "COMMAND", "同上,holdz"),
+    ("abc,def,1:buff", "COMMAND", "前面连着两个没有冒号的项:都只是跳过,查到后面的 1:buff → 指令键"),
+    # ---- 光秃秃的指令键词(自己成项、没有冒号)不是"第一个冒号之后的词":指令键检查不认,逐项解析时它因没有冒号落到格式
+    ("z,1:none", "FORMAT", "z 单独成项、没有冒号:指令键检查跳过它;逐项解析里它没有冒号 → 格式"),
+    ("buff,1:none", "FORMAT", "同上,buff"),
+    ("1:none,holdz", "FORMAT", "同上,holdz 在后面(前一项合法,轮到 holdz 才拒:格式)"),
+    ("a+z,1:none", "FORMAT", "没有冒号的项里有 + 拆出来的指令键词(a+z):指令键只看'第一个冒号之后',没有冒号就没有'之后',整项跳过;逐项解析里它没有冒号 → 格式"),
+    # ---- 冒号在第一位(时刻是空的):"第一个冒号之后"仍然有词;只有找不到冒号才算没有冒号
+    (":z", "COMMAND", "第一个冒号在开头(下标 0,不算'没有冒号'):它之后是 z → 指令键,先于逐项解析里'时刻是空的'的格式错"),
+    (":jump", "FORMAT", "对照:冒号在开头但之后没有指令键:逐项解析里时刻是空的(不是十进制数) → 格式"),
+    # ---- 指令键只认原样的词(宿主是 word == "z" 的逐字比较,不剥空白):带空白的 " z" 不是 z,指令键检查放过它,逐项解析里它不在白名单 → 动作词
+    ("1: z", "WORD", "冒号之后是 ' z'(前面一个空格),不是指令键 z:指令键检查放过;逐项解析里 ' z' 不在白名单 → 动作词"),
+    ("1:z ", "WORD", "冒号之后是 'z '(后面一个空格):同上 → 动作词"),
+    ("1:attack+ buff", "WORD", "+ 拆出来的第二个词是 ' buff'(带空格),不是 buff:指令键检查放过;逐项解析 → 动作词"),
+    # ---- 指令键先于逐项解析里的格式错与动作词错,更先于项数与时刻范围
+    ("1:fire,2:z", "COMMAND", "前一项动作词不认识(逐项解析里算'动作词'),后一项有 z:指令键检查在逐项解析之前 → 指令键"),
+    ("1:jump:2,3:z", "COMMAND", "前一项有两个冒号(逐项解析里算'格式'),后一项有 z → 指令键"),
+    ("x:z", "COMMAND", "时刻不是数(逐项解析里算'格式'),但第一个冒号之后是 z:指令键检查不看时刻部分 → 指令键"),
+    (_KEYS_SIXTY_FOUR + ",1:z", "COMMAND", "65 项(项数是更后面才查的),最后一项有 z → 指令键"),
+    ("3601:z", "COMMAND", "时刻越界(时刻范围是最后一道),但有 z → 指令键"),
+    # ---- 逐项解析:按项的先后;同一项里先格式、后动作词;第一个坏项决定类别
+    ("abc,1:fire", "FORMAT", "第一个坏项是 abc(没有冒号 → 格式);后面 1:fire 的动作词错没轮到"),
+    ("1:fire,abc", "WORD", "第一个坏项是 1:fire(动作词);后面 abc 的格式错没轮到——先出错的那一项决定类别"),
+    ("1:none,abc,2:fire", "FORMAT", "第一项合法、第二项 abc 先出错 → 格式;第三项的动作词错没轮到"),
+    ("x:fire", "FORMAT", "同一项里两种错:时刻不是数(格式)先于动作词"),
+    ("1:jump:fire", "FORMAT", "同一项里两种错:两个冒号(格式)先于动作词"),
+    # ---- 逐项解析先于项数
+    (_KEYS_SIXTY_FOUR + ",1:fire", "WORD", "65 项且最后一项动作词错:逐项解析先于项数检查 → 动作词"),
+    (_KEYS_SIXTY_FOUR + ",abc", "FORMAT", "65 项且最后一项格式错:逐项解析先于项数检查 → 格式"),
+    (_KEYS_SIXTY_FOUR + ",0:none", "ITEMS", "对照:65 项、每项都对,没有更前面的错 → 项数"),
+    # ---- 逐项解析先于时刻范围
+    ("3601:none,1:fire", "WORD", "前一项时刻越界(范围是最后一道),后一项动作词错 → 动作词"),
+    ("1:fire,3601:none", "WORD", "前一项动作词错、后一项越界:先出错的是动作词"),
+    ("-1:none,1:fire", "WORD", "负时刻同样是'越界'(最后一道),后一项动作词错 → 动作词"),
+    ("3601:none,abc", "FORMAT", "前一项时刻越界,后一项格式错 → 格式"),
+    ("3601:none", "RANGE", "对照:只有越界,没有更前面的错 → 时刻范围"),
+    # ---- 项数先于时刻范围
+    (_KEYS_SIXTY_FOUR + ",3601:none", "ITEMS", "65 项且最后一项越界:项数先于时刻范围 → 项数"),
+    # ---- 长度先于其后的一切(长度按整串算)
+    ("abc,1:z," + "," * 600, "LONG", "整串 608 个字符 > 512:长度先于指令键与格式(600 个逗号只是撑长度,空项被丢掉)"),
+    (",".join(["0:none"] * 100), "LONG", "100 个合法项、699 个字符 > 512:长度先于项数"),
+    ("3601:none" + "," * 600, "LONG", "越界项加 600 个逗号共 609 个字符:长度先于时刻范围"),
+    (_keys_of_length(513) + ",1:z", "LONG", "517 个字符(含 z):长度先于指令键"),
+    (_keys_of_length(508) + ",1:z", "COMMAND", "对照:恰好 512 个字符(没超长)且含 z → 指令键,不是'太长'"),
+    # ---- 空白先于一切
+    (" " * 600, "BLANK", "又是空白又太长(600 个字符):空白先于长度"),
+    ("\u3000" * 513, "BLANK", "513 个全角空格(.NET 认的空白,也超长):空白先于长度"),
+    (" ", "BLANK", "只有一个空格:先判空白;没有这一道的话,这个空白项(只有空串才被丢掉)会落到逐项解析的格式"),
+    ("", "BLANK", "空串:先判空白;没有这一道的话,0 项会落到项数"),
+    (" , ", "FORMAT", "对照:逗号不是空白,整串不算空白;两个只有空白的项不会被丢(只丢空串),没有冒号 → 格式"),
+    (",", "ITEMS", "对照:只有逗号也不是空白;空项全被丢掉、0 项 → 项数"),
+)
+
+
+def _t_keys_order(t: _T, m) -> None:
+    v = m.validate_keys
+    reasons = {name: getattr(m, "KEYS_REASON_" + name) for name in ("BLANK", "LONG", "COMMAND", "FORMAT", "WORD", "ITEMS", "RANGE")}
+    t.check("顺序表的条数(表缩了要有意识地改这里)", len(_KEYS_ORDER) == 48, str(len(_KEYS_ORDER)))
+    t.check("顺序表里七个类别词各至少出现一次(每一类都在'冲突时胜出'的位置上被钉过)", {cat for _, cat, _ in _KEYS_ORDER} == set(reasons))
+    t.check("顺序表里没有重复的输入、每一行都写了为什么", len({text for text, _, _ in _KEYS_ORDER}) == len(_KEYS_ORDER)
+            and all(why.strip() for _, _, why in _KEYS_ORDER))
+    for text, cat, why in _KEYS_ORDER:
+        got = v(text)
+        t.check("顺序:%s → %s(%s)" % (text.encode("unicode_escape").decode()[:50], cat, why), got == (0, reasons[cat]), str(got))
+
+
 def _t_keys_presets(t: _T, m) -> None:
     P = m.KEYS_PRESETS
     t.check("预设名恰好是四个(改预设表要有意识地同步改这里)", set(P) == {"jump-shot", "buffs-1", "buffs-2", "aim"} and len(P) == 4)
@@ -2477,6 +2559,140 @@ def _t_wrapper_cwd(t: _T, m) -> None:
                 rc == 2 and "--bogus-option-for-selftest" in out, "rc=%s %s" % (rc, out[:160]))
 
 
+# 桩 python3:不是真的 python3,只把它收到的东西按固定的几行打印出来(环境变量没设就写 <unset>),然后以 0 退出。里面只用 shell 内建命令,不依赖 PATH。
+_WRAPPER_STUB_MARK = "selftest-python3-stub"
+_WRAPPER_STUB = "#!/bin/sh\nprintf 'STUB=%s\\n' '" + _WRAPPER_STUB_MARK + "'\n" + r"""printf 'DOTNET_ROOT=%s\n' "${DOTNET_ROOT-<unset>}"
+printf 'PYTHONDONTWRITEBYTECODE=%s\n' "${PYTHONDONTWRITEBYTECODE-<unset>}"
+printf 'PATH=%s\n' "${PATH-<unset>}"
+printf 'ARGC=%s\n' "$#"
+printf 'ARGV=%s\n' "$*"
+exit 0
+"""
+_WRAPPER_STUB_KEYS = ["STUB", "DOTNET_ROOT", "PYTHONDONTWRITEBYTECODE", "PATH", "ARGC", "ARGV"]
+
+
+def _t_wrapper_env(t: _T, m) -> None:
+    """包装脚本交给编排器的环境,与缺 python3 时的退出码。真实子进程(独立进程组,超时按组杀),并且**PATH 里只有自己建的私有目录**:
+    一个放着桩 python3(打印它收到的 DOTNET_ROOT、PYTHONDONTWRITEBYTECODE、PATH 与参数)和一个指向真实 dirname 的符号链接(包装脚本第二行要用)的目录;
+    真正的 python3 与编排器在这里找不到,不会被启动;唯一的例外是第 5 例"环境里没有 PATH":bash 自己补的默认 PATH 里可能有系统的 python3,
+    但包装脚本会把 DOTNET_ROOT 先排在最前面、先找到桩——它就算回归了,收到的也只是 --help(最坏打印一遍用法),不会起任何播放器或假服。
+    环境字典是自己拼的最小环境(PATH、HOME 加本例要测的变量),**不继承当前进程的环境**——
+    外部已设的 DOTNET_ROOT / PYTHONDONTWRITEBYTECODE 会把"包装脚本自己没设"的变异藏起来。
+    桩没被调用到就判失败、不再往下跑别的子进程(后面的断言都建立在"收到的是桩的输出"之上)。
+    安全闸:与 _t_wrapper_cwd 一样,最后一条语句不是预期的 exec 行就不去运行包装脚本。"""
+    wrapper = m.REPO_ROOT / "tools" / "play-gunner-loopback.sh"
+    if not wrapper.is_file():
+        t.check("包装脚本在位", False)
+        return
+    statements = _statements(wrapper.read_text(encoding="utf-8"))
+    gate = statements[-1:] == [_WRAPPER_EXEC]
+    t.check("环境检查的安全闸:包装脚本的最后一条语句是 %s(不是的话不去运行它)" % _WRAPPER_EXEC, gate, repr(statements[-1:]))
+    bash, real_dirname = shutil.which("bash"), shutil.which("dirname")
+    t.check("本机找得到 bash 与 dirname(私有 PATH 里的符号链接要指向真实的 dirname)", bash is not None and real_dirname is not None)
+    if not gate or bash is None or real_dirname is None:
+        return
+    with _tmpdir() as base:  # 自己建的私有目录,只删这一个路径
+        bindir, nopy, home = base / "bin", base / "nopy", base / "home"
+        for d in (bindir, nopy, home):
+            d.mkdir()
+        stub = bindir / "python3"
+        stub.write_text(_WRAPPER_STUB, encoding="utf-8")
+        stub.chmod(0o755)
+        os.symlink(real_dirname, bindir / "dirname")  # bindir:桩 python3 + dirname
+        os.symlink(real_dirname, nopy / "dirname")    # nopy:只有 dirname,找不到 python3
+        root = base / "dotnet-root"                    # 调用者预设的 DOTNET_ROOT(不必存在;它不是 $HOME/.dotnet)
+        p0 = str(bindir)
+
+        def scrub(text: str) -> str:
+            """失败时的明细里不带路径:私有目录写成 <tmp>,别的绝对路径写成 <path>。"""
+            text = text.replace(str(base), "<tmp>").replace(str(m.REPO_ROOT), "<repo>")
+            return re.sub(r"(?<![\w.<>-])/[^\s'\":]+", "<path>", text)
+
+        def env_of(**extra: str) -> Dict[str, str]:
+            env = {"PATH": p0, "HOME": str(home)}
+            env.update(extra)
+            return env
+
+        def call(env: Dict[str, str], merge: bool = True) -> Tuple[Optional[int], str]:
+            try:
+                return m.run_capture([bash, str(wrapper), "--help"], 30.0, env=env, cwd=str(base), merge_stderr=merge)
+            except subprocess.TimeoutExpired:
+                return None, "(超时,已按进程组杀掉)"
+
+        def stub_report(env: Dict[str, str]) -> Tuple[Optional[int], List[str], Dict[str, str]]:
+            rc, out = call(env)
+            lines = out.splitlines()
+            return rc, lines, dict(ln.partition("=")[::2] for ln in lines if "=" in ln)
+
+        # 1) 桩被调用到了:第一行是桩的标识词、退出码 0、桩的几行就是全部输出(包装脚本自己什么也不打印)、桩收到的参数是编排器的相对路径加 --help
+        env0 = env_of()
+        rc, lines, base_rep = stub_report(env0)
+        t.check("桩 python3 被调用到了(退出码 0、第一行是桩的标识词;没调到就不再往下跑别的子进程)", rc == 0 and lines[:1] == ["STUB=" + _WRAPPER_STUB_MARK],
+                "rc=%s %s" % (rc, scrub("\n".join(lines))[:200]))
+        if rc != 0 or lines[:1] != ["STUB=" + _WRAPPER_STUB_MARK]:
+            return
+        t.check("包装脚本自己什么也不打印:输出恰是桩的那几行(`command -v` 的结果要丢掉)", [ln.partition("=")[0] for ln in lines] == _WRAPPER_STUB_KEYS,
+                scrub("\n".join(lines))[:200])
+        t.check("选项原样透传:桩收到两个参数,编排器的相对路径与 --help",
+                base_rep.get("ARGC") == "2" and base_rep.get("ARGV") == "tools/py/gunner_loopback.py --help",
+                str(sorted((k, v) for k, v in base_rep.items() if k.startswith("ARG"))))
+
+        # 2) PYTHONDONTWRITEBYTECODE:包装脚本自己导出 1(调用者的环境里没有它);调用者设成空串(Python 把空串当作没设)也要盖成 1
+        t.check("测试自己的前提:环境字典里没有预设 PYTHONDONTWRITEBYTECODE(否则外部的值会把'没导出'的变异藏起来)", "PYTHONDONTWRITEBYTECODE" not in env0)
+        t.check("导出 PYTHONDONTWRITEBYTECODE=1(没导出或值不对,编排器就会在仓库里留下 __pycache__)", base_rep.get("PYTHONDONTWRITEBYTECODE") == "1",
+                repr(base_rep.get("PYTHONDONTWRITEBYTECODE")))
+        rc, _, rep = stub_report(env_of(PYTHONDONTWRITEBYTECODE=""))
+        t.check("调用者把 PYTHONDONTWRITEBYTECODE 设成空串(Python 当作没设):包装脚本仍把它导出成 1(无条件导出)",
+                rc == 0 and rep.get("PYTHONDONTWRITEBYTECODE") == "1", "rc=%s %r" % (rc, rep.get("PYTHONDONTWRITEBYTECODE")))
+        rc, _, rep = stub_report(env_of(PYTHONDONTWRITEBYTECODE="0"))
+        t.check("调用者把 PYTHONDONTWRITEBYTECODE 设成非空的 0(Python 当作已设,但值不是 1):包装脚本照样导出成 1,不是'调用者设了就尊重'",
+                rc == 0 and rep.get("PYTHONDONTWRITEBYTECODE") == "1", "rc=%s %r" % (rc, rep.get("PYTHONDONTWRITEBYTECODE")))
+
+        # 3) DOTNET_ROOT:调用者设了就尊重它;没设(或设成空串)就默认 $HOME/.dotnet
+        t.check("没预设 DOTNET_ROOT:默认 $HOME/.dotnet(HOME 是私有目录)", "DOTNET_ROOT" not in env0 and base_rep.get("DOTNET_ROOT") == str(home / ".dotnet"),
+                scrub(base_rep.get("DOTNET_ROOT", "<没有>")))
+        rc, _, rep = stub_report(env_of(DOTNET_ROOT=str(root)))
+        t.check("调用者已设 DOTNET_ROOT:原样尊重,不被 $HOME/.dotnet 盖掉", rc == 0 and rep.get("DOTNET_ROOT") == str(root) and str(root) != str(home / ".dotnet"),
+                "rc=%s %s" % (rc, scrub(rep.get("DOTNET_ROOT", "<没有>"))))
+        rc, _, rep = stub_report(env_of(DOTNET_ROOT=""))
+        t.check("调用者把 DOTNET_ROOT 设成空串:当作没设、取默认 $HOME/.dotnet(否则 PATH 前面会多出一个空元素 = 当前目录)",
+                rc == 0 and rep.get("DOTNET_ROOT") == str(home / ".dotnet"), "rc=%s %s" % (rc, scrub(rep.get("DOTNET_ROOT", "<没有>"))))
+
+        # 4) DOTNET_ROOT 进 PATH:不在 PATH 里就排到最前面(编排器靠它找到 dotnet);已经在(开头 / 中间 / 末尾)就不重复加;只是前缀或后缀相同的条目不算"已在";
+        #    比较是按字面的(DOTNET_ROOT 里有通配符 * 时,不能把"能被它当模式匹配上"的别的条目当成已在)
+        groot = "%s/g*t" % base  # 含通配符的 DOTNET_ROOT(不必存在);<base>/gxt 能被它当模式匹配上,但不是同一个路径
+        path_cases = (
+            ("不在 PATH 里:排到最前面", root, p0, "%s:%s" % (root, p0)),
+            ("已在最前面:不重复加", root, "%s:%s" % (root, p0), "%s:%s" % (root, p0)),
+            ("已在中间:不重复加", root, "%s:%s:%s" % (p0, root, nopy), "%s:%s:%s" % (p0, root, nopy)),
+            ("已在最后:不重复加", root, "%s:%s" % (p0, root), "%s:%s" % (p0, root)),
+            ("PATH 里只有前缀相同的条目(<root>/bin):不算已在,照样排到最前面", root, "%s:%s/bin" % (p0, root), "%s:%s:%s/bin" % (root, p0, root)),
+            ("PATH 里只有后缀相同的条目(/pre<root>):不算已在,照样排到最前面", root, "%s:/pre%s" % (p0, root), "%s:%s:/pre%s" % (root, p0, root)),
+            ("DOTNET_ROOT 含通配符 *:按字面比较,PATH 里只有一个能被它当模式匹配上的条目(<base>/gxt),不算已在,照样排到最前面",
+             groot, "%s:%s/gxt" % (p0, base), "%s:%s:%s/gxt" % (groot, p0, base)),
+        )
+        t.check("PATH 用例的条数(表缩了要有意识地改这里)", len(path_cases) == 7)
+        for what, given_root, given, want in path_cases:
+            rc, _, rep = stub_report(env_of(DOTNET_ROOT=str(given_root), PATH=given))
+            t.check("PATH:%s" % what, rc == 0 and rep.get("PATH") == want, "rc=%s 收到 %s" % (rc, scrub(rep.get("PATH", "<没有>"))))
+
+        # 5) 调用者的环境里连 PATH 都没有(bash 自己补一个默认的,但不导出):包装脚本要把"已加上 DOTNET_ROOT"的 PATH 导出给编排器,所以 export PATH 不是多余的
+        #    (调用者给了 PATH 时,赋值保留导出属性、这一行才是多余的)。这里用 DOTNET_ROOT 指向 bindir,让桩在补上的 PATH 里排第一、找得到;
+        #    默认 PATH 的内容随系统不同,所以只看"以 DOTNET_ROOT 打头"。
+        rc, lines, rep = stub_report({"HOME": str(home), "DOTNET_ROOT": p0})
+        t.check("调用者的环境里没有 PATH:包装脚本仍把 PATH 导出给编排器,且 DOTNET_ROOT 排在最前面(没导出的话编排器收到的环境里就没有 PATH)",
+                rc == 0 and lines[:1] == ["STUB=" + _WRAPPER_STUB_MARK] and rep.get("PATH", "").startswith(p0 + ":"),
+                "rc=%s 收到 %s" % (rc, scrub(rep.get("PATH", "<没有>"))))
+
+        # 6) 机器上没有 python3(PATH 里只有 dirname):报"需要 python3"、退出码恰为 2(文件头注释的退出码表:2 = 用法错误或护栏拒绝)、不走到 exec
+        env_nopy = {"PATH": str(nopy), "HOME": str(home)}
+        rc, out = call(env_nopy)
+        t.check("没有 python3:退出码恰为 2", rc == 2, "rc=%s %s" % (rc, scrub(out)[:160]))
+        t.check("没有 python3:输出里有'需要 python3'、没有桩的输出(没走到 exec)", "需要 python3" in out and _WRAPPER_STUB_MARK not in out, scrub(out)[:160])
+        rc, out = call(env_nopy, merge=False)
+        t.check("没有 python3:提示写在 stderr、不在 stdout(只收 stdout 时什么也收不到)", rc == 2 and out == "", "rc=%s %s" % (rc, scrub(out)[:160]))
+
+
 def run_selftest(m) -> int:
     t = _T()
     started = time.monotonic()
@@ -2501,6 +2717,7 @@ def run_selftest(m) -> int:
         ("run() 的编排(替身协作者)", _t_run),
         ("干跑与产物保存", _t_dry_run),
         ("按键时间表:校验(宿主规则的移植)", _t_keys_validate),
+        ("按键时间表:多处错误并存时的类别顺序", _t_keys_order),
         ("按键时间表:预设表", _t_keys_presets),
         ("按键时间表:命令行与透传", _t_keys_parse),
         ("按键时间表:护栏放行", _t_keys_guard),
@@ -2508,6 +2725,7 @@ def run_selftest(m) -> int:
         ("按键时间表:run() 与干跑", _t_keys_run),
         ("源码与包装脚本的静态检查", _t_sources),
         ("包装脚本从别的目录调用(真实子进程)", _t_wrapper_cwd),
+        ("包装脚本的环境与缺 python3 的退出码(桩 python3,真实子进程)", _t_wrapper_env),
     )
     for name, fn in groups:
         before, failed_before = t.n, len(t.failed)
