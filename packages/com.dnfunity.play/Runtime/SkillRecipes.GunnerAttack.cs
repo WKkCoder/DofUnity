@@ -5,6 +5,8 @@ using Dnf.Game;
 // 神枪手线 M5a(枪手主动技能第一批,机制类 ③ 定点 / 身体命中):枪手系两个职业(神枪手、女神枪手)的普通配方登记。
 // 匿名号 S58(枪手系状态 0x1f:定点放一个带攻击框的被动对象,身体不打人)与 S33(枪手系状态 0x17:身体动画带攻击框,命中一次,无对象);
 // 第二优先的 S30(枪手系状态 0x14:同属身体命中)在 S58、S33 的规则与测试全绿之后一并登记;神枪手线 M5b-1 起 S30 另带一段帧触发的前冲(E-593)。
+// M5b-1 同批登记 S31(同一个状态 0x14 的另一个入口,"部分实现(缺连射)"):它不是自己的技能信息,而是借 S30 的 .skl 与等级(SkillRecipe.TableSkillId,E-595),不位移,
+// 命中后进一段"保持"(抓取 ≥ 200 毫秒,E-595、E-622)再交给 AuxCastHandover 接口——连射阶段(状态 0x1a)归 M5e-1,默认交接口直接结束技能。
 // 枪手系的状态号与剑魂的编号不是一套,别拿去对。
 //
 // 这个文件与 SkillRecipes.Gunner.cs 一样,是仓库里仅有的出现真实 (职业, 技能号) 键与真实被动对象编号的地方(GunnerAttackKeys);
@@ -86,6 +88,12 @@ namespace Dnf.Play
         /// </summary>
         public const int S30ReservedColumn = 2;
 
+        /// <summary>
+        /// 第一批里"只做了一部分"的技能匿名号(神枪手线 M5b-1):S31 的抓取保持与交接口已做,连射阶段(状态 0x1a)没做(归 M5e-1)。
+        /// 命令行检查按这张表打"部分实现 K 条(缺连射:S31)"。内容字面钉在测试里,改这里要有意识地同步改测试。
+        /// </summary>
+        public static IReadOnlyList<string> PartialSkillLabels { get; } = Array.AsReadOnly(new[] { "S31" });
+
         /// <summary>S30 前冲所在的段(单段配方,第 0 段)。</summary>
         public const int S30LungeStage = 0;
 
@@ -150,6 +158,9 @@ namespace Dnf.Play
 
             // ---- 枪手系状态 0x14:身体命中(另有帧触发的前冲) ----
             public const int S30 = 4;
+
+            // ---- 枪手系状态 0x14 的另一个入口(S31:同一个状态,模式不同;技能信息与等级借 S30 的) ----
+            public const int S31 = 14;
         }
 
         /// <summary>
@@ -166,6 +177,7 @@ namespace Dnf.Play
                 recipes.Add(new JobRecipeEntry(job, GunnerAttackS58(GunnerAttackKeys.S58, GunnerAttackKeys.S58Object, female), "S58", GunnerShotCancelClass.Unconditional));
                 recipes.Add(new JobRecipeEntry(job, GunnerAttackS33(GunnerAttackKeys.S33), "S33", GunnerShotCancelClass.Unconditional));
                 recipes.Add(new JobRecipeEntry(job, GunnerAttackS30(GunnerAttackKeys.S30), "S30", GunnerShotCancelClass.Unconditional));
+                recipes.Add(new JobRecipeEntry(job, GunnerAttackS31(GunnerAttackKeys.S31, GunnerAttackKeys.S30), "S31", GunnerShotCancelClass.Unconditional));      // M5b-1:S31,借 S30 的表
             }
             return baseRecipes.WithJobScoped(jobRecipes: recipes);
         }
@@ -256,6 +268,28 @@ namespace Dnf.Play
                     }))
                 .WithRateSource(SkillRateSource.FromLevelColumn(GunnerAttackRules.S30RateColumn))
                 .WithUnwired(new UnwiredColumn(false, GunnerAttackRules.S30ReservedColumn, UnwiredCategory.ReservedColumn));
+        }
+
+        /// <summary>
+        /// S31(枪手系状态 0x14 的另一个入口,"部分实现(缺连射)",神枪手线 M5b-1,E-595):动作、攻击信息、伤害百分比与固定值列、动画变速列、未接线的第 2 列都与 S30 同形
+        /// (原版里它直接取 S30 的技能信息与等级,不是自己的),<b>没有前冲</b>(S31 从不位移);所以配方是 S30 的形状 + <see cref="SkillRecipe.TableSkillId"/> = S30 的技能号:
+        /// 所有"等级列"取数(伤害、动画变速、怪物状态载荷)用 S30 的 .skl 与 S30 学到的等级,耗蓝与冷却是 S31 自己的;S30 没学会时 S31 放不出(<see cref="SkillCastResult.NotBound"/>)。
+        /// <paramref name="skillId"/> 是 S31 自己的技能号,<paramref name="tableSkillId"/> 是被借的 S30 的技能号。
+        /// 不做:连射阶段(状态 0x1a,归神枪手线 M5e-1)、技能结束时的被动附加体(叠层增益,归统一钩子批,M5e-1)。
+        /// </summary>
+        public static SkillRecipe GunnerAttackS31(int skillId, int tableSkillId)
+        {
+            return new SkillRecipe(skillId,
+                    new[]
+                    {
+                        new SkillStageSpec(motionIndex: GunnerAttackRules.S30MotionIndex, attackInfoIndex: GunnerAttackRules.S30AttackInfoIndex,
+                            damageRateColumn: GunnerAttackRules.S30DamageRateColumn, damageFixedColumn: GunnerAttackRules.S30DamageFixedColumn,
+                            effectIndex: -1, effectFrame: 0, slides: false),
+                    },
+                    slideSpeedIndex: -1, slideAccelIndex: -1, forwardSpeedIndex: -1, forwardAccelIndex: -1, chainFromFrame: int.MaxValue, slideFollowsHeldDirection: false)
+                .WithRateSource(SkillRateSource.FromLevelColumn(GunnerAttackRules.S30RateColumn))
+                .WithUnwired(new UnwiredColumn(false, GunnerAttackRules.S30ReservedColumn, UnwiredCategory.ReservedColumn))
+                .WithTableSkill(tableSkillId);
         }
     }
 }

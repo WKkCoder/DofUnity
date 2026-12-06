@@ -74,8 +74,17 @@ internal static class GunnerAttackCheck
     /// </summary>
     internal const int DurationWindowMs = StepMs;
 
-    /// <summary>本批登记的主动技能(预期集合,按匿名号);每个枪手职业登记同一份。</summary>
+    /// <summary>
+    /// M5a 登记的三条主动技能(按匿名号)。别的检查命令(<c>gunner-check special</c>)借它当"其他技能键"用,所以神枪手线 M5b-1 加 S31 时这一张表<b>保持原样</b>
+    /// (special 的输出与测试都不动);本命令自己的成员表是 <see cref="RegisteredLabels"/>。
+    /// </summary>
     internal static readonly string[] MemberLabels = { "S58", "S33", "S30" };
+
+    /// <summary>
+    /// 本命令核对的全部登记项(预期集合,按匿名号;每个枪手职业登记同一份):M5a 的 <see cref="MemberLabels"/> 加上 M5b-1 的 S31(借 S30 的表、部分实现)。
+    /// 登记、放出、对象、命中、取消各组都按这一张表走;字面集合在测试里钉死。
+    /// </summary>
+    internal static readonly string[] RegisteredLabels = { "S58", "S33", "S30", "S31" };
 
     /// <summary>开枪链里要被挡住的非成员:M4 的限时增益 S21 与弹药制增益 S04 各一条。</summary>
     internal static readonly string[] OutsiderLabels = { "S21", "S04" };
@@ -707,7 +716,7 @@ internal static class GunnerAttackCheck
     internal static void CheckWorld(AttackWorld w, GunnerShoot.Tally tally, Action<string>? log = null)
     {
         log ??= Console.WriteLine;
-        foreach (string label in MemberLabels)
+        foreach (string label in RegisteredLabels)
         {
             if (!w.Ids.ContainsKey(label))
             {
@@ -757,7 +766,7 @@ internal static class GunnerAttackCheck
             log("    " + label + ":" + string.Join("、", words));
         }
 
-        var present = MemberLabels.Where(l => w.Ids.ContainsKey(l)).ToList();
+        var present = RegisteredLabels.Where(l => w.Ids.ContainsKey(l)).ToList();
         var outsiders = OutsiderLabels.Where(l => w.Ids.ContainsKey(l)).ToList();
         string firstMember = present.Count > 0 ? present[0] : "";
         bool allowed = true;
@@ -848,11 +857,11 @@ internal static class GunnerAttackCheck
         // 1. 登记(两个职业都核对,不受 --only-job 影响)
         (List<RegisteredEntry> entries, ScopeProbe probe) = SampleRegistration(SkillRecipes.Default);
         int before = tally.Failures;
-        foreach ((bool ok, string what) in CheckRegistration(entries, GunnerJobs, MemberLabels, probe))
+        foreach ((bool ok, string what) in CheckRegistration(entries, GunnerJobs, RegisteredLabels, probe))
         {
             tally.Check(ok, what);
         }
-        Console.WriteLine("登记:本批 " + entries.Count + " 条(" + GunnerJobs.Length + " 个职业 × " + MemberLabels.Length + " 个技能),越界 "
+        Console.WriteLine("登记:本批 " + entries.Count + " 条(" + GunnerJobs.Length + " 个职业 × " + RegisteredLabels.Length + " 个技能),越界 "
             + entries.Count(e => !GunnerJobs.Contains(e.Job)) + " 条,作用域探测:" + Word(tally.Failures == before));
 
         // 2. 本机数据:每个职业 × 每种枪
@@ -963,7 +972,7 @@ internal static class GunnerAttackCheck
         Console.WriteLine("  未接线数据项 " + placeholders + " 个");
 
         var picks = new List<GunnerWireCheck.Pick>();
-        foreach (string label in MemberLabels)
+        foreach (string label in RegisteredLabels)
         {
             JobRecipeEntry? entry = SkillRecipes.Default.AllJobRecipes.FirstOrDefault(e => e.Job == job && e.Label == label);
             SkillDef? def = entry == null ? null : skills.Find(entry.Recipe.SkillId);

@@ -98,7 +98,8 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
             Assert.StartsWith("    S58:放出 通过、对象 通过、命中 通过、时长 通过", lines[head + 1]);
             Assert.StartsWith("    S33:放出 通过、对象 通过、命中 通过", lines[head + 2]);
             Assert.StartsWith("    S30:放出 通过、对象 通过、命中 通过", lines[head + 3]);
-            Assert.StartsWith("    取消(链五步):成员 S58 S33 S30 允许 通过;非成员 S21 被挡 通过;成员被冷却或蓝量挡住时链继续 通过", lines[head + 4]);
+            Assert.StartsWith("    S31:放出 通过、对象 通过、命中 通过", lines[head + 4]);          // M5b-1 起 S31 也是本命令的成员(借 S30 的表,所以同一轮里 S30 要学会)
+            Assert.StartsWith("    取消(链五步):成员 S58 S33 S30 S31 允许 通过;非成员 S21 被挡 通过;成员被冷却或蓝量挡住时链继续 通过", lines[head + 5]);
         }
         // 总计数里有每把枪各自那一整套(几百项),失败只有职业层面的两条:S04 找不到、没有数据的那种枪没有武器
         Assert.True(tally.Checks > 200, "核对项数 " + tally.Checks);

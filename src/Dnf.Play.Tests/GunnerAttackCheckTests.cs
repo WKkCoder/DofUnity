@@ -144,14 +144,15 @@ public sealed class GunnerAttackCheckTests
     [Fact]
     public void TheDefaultRegistryIsSampledAsTheExpectedSetWithACleanScope()
     {
+        // M5b-1 起默认表里每个枪手职业登记四条(多了 S31),预期集合是 RegisteredLabels(上面合成登记用的三个匿名号 Labels 是函数的参数,判据本身不变)
         (List<RegisteredEntry> entries, ScopeProbe probe) = SampleRegistration(SkillRecipes.Default);
-        Assert.Equal(Jobs.Length * Labels.Length, entries.Count);
+        Assert.Equal(Jobs.Length * RegisteredLabels.Length, entries.Count);
         foreach (int job in Jobs)
         {
-            Assert.Equal(Labels.OrderBy(x => x), entries.Where(e => e.Job == job).Select(e => e.Label).OrderBy(x => x));
+            Assert.Equal(RegisteredLabels.OrderBy(x => x), entries.Where(e => e.Job == job).Select(e => e.Label).OrderBy(x => x));
         }
         Assert.Equal(new ScopeProbe(0, 0, 0), probe);
-        AssertGreen(Registration(entries, probe));
+        AssertGreen(CheckRegistration(entries, Jobs, RegisteredLabels, probe));
     }
 
     private static JobRecipeEntry Fake(int job, int id, string label)
@@ -750,7 +751,8 @@ public sealed class GunnerAttackCheckTests
     [Fact]
     public void TheSetsTheCheckCoversAreTheDocumentedOnes()
     {
-        Assert.Equal(new[] { "S58", "S33", "S30" }, MemberLabels);
+        Assert.Equal(new[] { "S58", "S33", "S30" }, MemberLabels);                       // M5a 的三个成员:special 检查借它当"其他技能键",M5b-1 加 S31 时不动
+        Assert.Equal(new[] { "S58", "S33", "S30", "S31" }, RegisteredLabels);            // 本命令自己的成员表:多一个 S31(字面集合,删一项或多一项都红)
         Assert.Equal(new[] { "S21", "S04" }, OutsiderLabels);
         Assert.Equal(new[] { GroundShotStep.Swing1, GroundShotStep.Burst, GroundShotStep.Swing2, GroundShotStep.Finisher, GroundShotStep.Reload }, ChainSteps);
         Assert.True(DefaultHitGaps.Zip(DefaultHitGaps.Skip(1), (a, b) => a < b).All(x => x), "命中候选距离应从近到远");

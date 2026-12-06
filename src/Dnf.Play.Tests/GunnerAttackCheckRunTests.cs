@@ -54,7 +54,7 @@ public sealed class GunnerAttackCheckRunTests
     private static int RegistrationChecks()
     {
         (List<GunnerAttackCheck.RegisteredEntry> entries, GunnerAttackCheck.ScopeProbe probe) = GunnerAttackCheck.SampleRegistration(SkillRecipes.Default);
-        return GunnerAttackCheck.CheckRegistration(entries, new[] { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob }, GunnerAttackCheck.MemberLabels, probe).Count;
+        return GunnerAttackCheck.CheckRegistration(entries, new[] { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob }, GunnerAttackCheck.RegisteredLabels, probe).Count;
     }
 
     // ------------------------------------------------------------------ 参数与分发
@@ -144,7 +144,7 @@ public sealed class GunnerAttackCheckRunTests
     {
         using var fx = new AvatarFixture();
         (int _, string[] lines) = Capture(() => GunnerAttackCheck.Run(Location(fx.Root), new Options()));
-        Assert.Equal("登记:本批 6 条(2 个职业 × 3 个技能),越界 0 条,作用域探测:通过", lines[0]);
+        Assert.Equal("登记:本批 8 条(2 个职业 × 4 个技能),越界 0 条,作用域探测:通过", lines[0]);
         Assert.StartsWith("未接线数据项 0 个", lines[^3]);            // 一个职业也没核对到,没有登记的占位可数
         Assert.Contains("只计数不取数", lines[^3]);
     }
