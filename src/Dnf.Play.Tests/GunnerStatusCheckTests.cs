@@ -694,6 +694,41 @@ public sealed class GunnerStatusCheckTests
     }
 
     [Fact]
+    public void ALethalHitHitsAndKillsAndNeverRollsOrApplies()
+    {
+        Green(CheckLethalHit(new PayloadObs(1, 0, 0, false), "x"));
+        RedWith(CheckLethalHit(new PayloadObs(0, 0, 0, false), "x"), "没有打中");
+        RedWith(CheckLethalHit(new PayloadObs(1, 0, 0, true), "x"), "没有打死怪物");
+        RedWith(CheckLethalHit(new PayloadObs(1, 1, 0, false), "x"), "不该再掷骰");
+        RedWith(CheckLethalHit(new PayloadObs(1, 0, 1, false), "x"), "不该挂上状态");
+        RedWith(CheckLethalHit(new PayloadObs(2, 3, 0, false), "x"), "掷了 3 次");
+    }
+
+    private static IReadOnlyList<ActiveStatusEntry> Stun(float chance = 40f, int level = 7, int duration = 900)
+    {
+        return new[] { ActiveStatusEntry.Create(ActiveStatusKind.Stun, chance, level, duration) };
+    }
+
+    [Fact]
+    public void ASlotPayloadNeedsAtLeastOneCarryingStageOfTheRightKindWithPositiveChanceAndDurationAndTheSameEverywhere()
+    {
+        IReadOnlyList<ActiveStatusEntry> none = Array.Empty<ActiveStatusEntry>();
+        Green(CheckSlotPayload(new[] { Stun() }, ActiveStatusKind.Stun, "x"));
+        Green(CheckSlotPayload(new[] { none, Stun(), none, Stun() }, ActiveStatusKind.Stun, "x"));           // 没带载荷的阶段不算
+        RedWith(CheckSlotPayload(new[] { none, none }, ActiveStatusKind.Stun, "x"), "没有任何一个阶段带怪物载荷");
+        RedWith(CheckSlotPayload(Array.Empty<IReadOnlyList<ActiveStatusEntry>>(), ActiveStatusKind.Stun, "x"), "没有任何一个阶段带怪物载荷");
+        RedWith(CheckSlotPayload(new[] { Stun() }, ActiveStatusKind.Freeze, "x"), "种类不对");
+        RedWith(CheckSlotPayload(new[] { Stun(chance: 0f) }, ActiveStatusKind.Stun, "x"), "几率不为正");
+        RedWith(CheckSlotPayload(new[] { Stun(chance: -1f) }, ActiveStatusKind.Stun, "x"), "几率不为正");
+        RedWith(CheckSlotPayload(new[] { Stun(duration: 0) }, ActiveStatusKind.Stun, "x"), "持续不为正");
+        RedWith(CheckSlotPayload(new[] { Stun(), Stun(chance: 41f) }, ActiveStatusKind.Stun, "x"), "不是同一份");
+        RedWith(CheckSlotPayload(new[] { Stun(), Stun(level: 8) }, ActiveStatusKind.Stun, "x"), "不是同一份");
+        RedWith(CheckSlotPayload(new[] { Stun(), Stun(duration: 901) }, ActiveStatusKind.Stun, "x"), "不是同一份");
+        RedWith(CheckSlotPayload(new[] { Stun(), new[] { ActiveStatusEntry.Create(ActiveStatusKind.Freeze, 40f, 7, 900) } }, ActiveStatusKind.Stun, "x"), "不是同一份");
+        RedWith(CheckSlotPayload(new[] { Stun(), new[] { Stun()[0], Stun()[0] } }, ActiveStatusKind.Stun, "x"), "不是同一份");           // 个数不同
+    }
+
+    [Fact]
     public void TheDefaultPathNeverRollsNeverBuildsASetAndKeepsTheDigestIdentical()
     {
         var good = new DefaultObs(3, 0, false, "AB", "AB");

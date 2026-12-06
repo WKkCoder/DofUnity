@@ -638,6 +638,55 @@ internal static partial class GunnerStatusCheck
         return checks;
     }
 
+    /// <summary>
+    /// 致命一击:取样怪被第一击打死(本机数据里怪物血少、技能伤害大时常见,取不到"打中且还活着"的样本):打中了、怪物死了,
+    /// 这一击不该再对死怪掷骰、也不该挂上状态(状态只对活着的怪生效)。取不到活样本时用它代替 <see cref="CheckPayloadFlow"/>;正面的载荷流程由合成世界的测试守。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckLethalHit(PayloadObs o, string name)
+    {
+        return new List<(bool, string)>
+        {
+            (o.Hits >= 1, name + ":没有打中怪物"),
+            (!o.Alive, name + ":这一击没有打死怪物,不该走致命一击的判据"),
+            (o.Rolls == 0, name + ":打死怪物的那一击不该再掷骰(掷了 " + o.Rolls.ToString(CultureInfo.InvariantCulture) + " 次)"),
+            (o.Applied == 0, name + ":打死怪物的那一击不该挂上状态"),
+        };
+    }
+
+    /// <summary>
+    /// 技能槽里的载荷(学会之后、放出之前直接读槽):每个阶段命中信息带的怪物载荷 <paramref name="stages"/>。至少一个阶段带了载荷;
+    /// 载荷里的槽都是 <paramref name="kind"/>、几率为正、持续为正;带了载荷的阶段带的是同一份。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckSlotPayload(IReadOnlyList<IReadOnlyList<ActiveStatusEntry>> stages, ActiveStatusKind kind, string name)
+    {
+        List<IReadOnlyList<ActiveStatusEntry>> carrying = stages.Where(st => st.Count > 0).ToList();
+        List<ActiveStatusEntry> all = carrying.SelectMany(st => st).ToList();
+        return new List<(bool, string)>
+        {
+            (carrying.Count >= 1, name + ":放出来的技能没有任何一个阶段带怪物载荷"),
+            (all.All(e => e.Kind == kind), name + ":载荷里有种类不对的槽"),
+            (all.All(e => e.Probability > 0f), name + ":载荷里有几率不为正的槽"),
+            (all.All(e => e.Duration > 0), name + ":载荷里有持续不为正的槽"),
+            (carrying.Count == 0 || carrying.All(st => SameEntries(st, carrying[0])), name + ":带了载荷的各阶段带的不是同一份"),
+        };
+    }
+
+    private static bool SameEntries(IReadOnlyList<ActiveStatusEntry> a, IReadOnlyList<ActiveStatusEntry> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i].Kind != b[i].Kind || a[i].Probability != b[i].Probability || a[i].Level != b[i].Level || a[i].Duration != b[i].Duration)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// <summary>默认路径:一整段普通攻击里打中了几次、给怪物掷骰几次、有没有建过状态集,以及装状态表与不装状态表两份整段逐步指纹。</summary>
     internal readonly record struct DefaultObs(int Hits, int Rolls, bool StatusCreated, string DigestOn, string DigestOff);
 
@@ -815,14 +864,15 @@ internal static partial class GunnerStatusCheck
                         gear.Add(item);
                     }
                 }
-                Console.WriteLine("枪的种类 " + table.Count + " 种;装备总数 " + gear.Count + ";房间:怪物 " + monsters + " 只;种子 "
+                List<RoomMonsterSpawn> kinds = FlowKindsOf(assets, mapPath, opts.Dungeon, sample.Value);
+                Console.WriteLine("枪的种类 " + table.Count + " 种;装备总数 " + gear.Count + ";房间:怪物 " + monsters + " 只;载荷流程可换的怪物种类 " + kinds.Count + " 个;种子 "
                     + opts.Seed.ToString(CultureInfo.InvariantCulture) + ";主角固定取等级上限;状态表用本检查自己造的合成表");
                 foreach (int job in SelectedJobs(opts.JobFilter))
                 {
                     List<UnwiredCategory> left = UnwiredOf(SkillRecipes.Default.AllJobThrows, SkillRecipes.Default.AllJobRecipes, job);
                     unwiredCount += left.Count;
                     unwired.AddRange(left);
-                    StatusJob(assets, data, table, gear, mapPath, sample.Value, job, opts, tally);
+                    StatusJob(assets, data, table, gear, mapPath, kinds, job, opts, tally);
                 }
             }
         }

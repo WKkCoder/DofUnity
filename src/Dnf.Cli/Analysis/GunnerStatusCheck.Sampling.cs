@@ -32,8 +32,11 @@ internal static partial class GunnerStatusCheck
     /// <summary>受击取样与隔离取样里挂的"很久"的状态(毫秒):取样期间不会到期。</summary>
     internal const int LongStatusMs = 5000;
 
-    /// <summary>造会话的请求:怪物摆在主角出生点朝向一侧的哪些距离上(像素,同一深度);主角有没有生命魔法。</summary>
-    internal readonly record struct StatusSessionRequest(IReadOnlyList<int> MonsterDx, bool Vitals);
+    /// <summary>
+    /// 造会话的请求:怪物摆在主角出生点朝向一侧的哪些距离上(像素,同一深度);主角有没有生命魔法;
+    /// <c>Kind</c> 是怪物种类的序号(0 是来源自己的取样怪,1 起是载荷流程取样时备用的更厚的种类,见 <see cref="StatusWorld.FlowKinds"/>)。
+    /// </summary>
+    internal readonly record struct StatusSessionRequest(IReadOnlyList<int> MonsterDx, bool Vitals, int Kind = 0);
 
     /// <summary>
     /// 一个(职业 × 枪)格子的会话来源:<see cref="Make"/> 造会话(联网主角穿这把枪、学会 S05 与 S33,各占一个快捷格),<see cref="Ids"/> 给出匿名号对应的技能号(只在内存里用,不打印)。
@@ -50,6 +53,15 @@ internal static partial class GunnerStatusCheck
         public int Far = FarDistance;
         public IReadOnlyList<int> Near = NearDistances;
         public int PlainGap = DefaultPlainGap;
+
+        /// <summary>
+        /// 载荷流程取样可用的怪物种类个数(缺省 1:只有来源自己的取样怪)。本机数据里怪物一击就死时第一个种类取不到"打中且还活着"的样本,
+        /// 流程取样就依次换下一个种类(<see cref="StatusSessionRequest.Kind"/> 从 0 数)再试;其余取样只用种类 0。
+        /// </summary>
+        public int FlowKinds = 1;
+
+        /// <summary>整套核对里遇到的、不算失败但要告诉读者的情形(例如取样怪一击即死):<see cref="CheckWorld"/> 往里加,调用方随结果行一起打印。</summary>
+        public List<string> Notes = new();
 
         /// <summary>
         /// 为空(命令行)时 S05 走真实链路:按快捷键放技能、等动作结束、持有物装好;测试的合成世界没有可放的 S05,给一个"直接把持有物装进会话"的委托代替放技能这一步。
@@ -102,9 +114,9 @@ internal static partial class GunnerStatusCheck
         return ActiveStatusEntry.Create(kind, chance, level, duration);
     }
 
-    private static Probe Open(StatusWorld w, IReadOnlyList<int> dx, bool vitals = false, bool install = true)
+    private static Probe Open(StatusWorld w, IReadOnlyList<int> dx, bool vitals = false, bool install = true, int kind = 0)
     {
-        RoomCombatSession? s = w.Make(new StatusSessionRequest(dx, vitals));
+        RoomCombatSession? s = w.Make(new StatusSessionRequest(dx, vitals, kind));
         if (s == null)
         {
             throw new SampleFailed("带怪物的会话造不出");
@@ -379,9 +391,9 @@ internal static partial class GunnerStatusCheck
     // ------------------------------------------------------------------ 采样:载荷流程与默认路径(走真实的会话链路)
 
     /// <summary>S33:放一次,走到第一次命中为止(没有命中则走到技能结束),观察掷骰、挂上与怪物死活。</summary>
-    internal static PayloadObs SampleStun(StatusWorld w, int gap)
+    internal static PayloadObs SampleStun(StatusWorld w, int gap, int kind = 0)
     {
-        Probe p = Open(w, new[] { gap });
+        Probe p = Open(w, new[] { gap }, kind: kind);
         HeroSkillSlot slot = SlotOf(p, w, StunLabel);
         p.Run(WarmSteps);
         int hitsBefore = p.S.Hits;
@@ -403,9 +415,9 @@ internal static partial class GunnerStatusCheck
     /// S05:<paramref name="cast"/> 为真先放(等动作结束、持有物装好),再按住攻击键走到第一次命中为止;为假直接按住攻击键(没施放的普通子弹)。
     /// 观察掷骰、挂上与怪物死活。
     /// </summary>
-    internal static PayloadObs SampleFreeze(StatusWorld w, int gap, bool cast)
+    internal static PayloadObs SampleFreeze(StatusWorld w, int gap, bool cast, int kind = 0)
     {
-        Probe p = Open(w, new[] { gap });
+        Probe p = Open(w, new[] { gap }, kind: kind);
         p.Run(WarmSteps);
         if (cast)
         {
@@ -547,47 +559,149 @@ internal static partial class GunnerStatusCheck
 
         Guard(tally, name + " S33 载荷", () =>
         {
-            PayloadObs? good = null;
-            foreach (int gap in w.StunGaps)
-            {
-                PayloadObs o = SampleStun(w, gap);
-                if (o.Hits >= 1 && o.Alive)
-                {
-                    good = o;
-                    break;
-                }
-            }
-            tally.Check(good != null, name + " " + StunLabel + ":候选距离里没有一个取到\"打中且怪物还活着\"的样本");
+            Apply(tally, CheckSlotPayload(SampleSlotPayload(w), ActiveStatusKind.Stun, name + " " + StunLabel + " 技能槽"));
+            string who = name + " " + StunLabel + " 身体命中";
+            (PayloadObs? good, PayloadObs? lethal, string seen) = FlowSample(w, w.StunGaps, (kind, gap) => SampleStun(w, gap, kind));
             if (good != null)
             {
-                Apply(tally, CheckPayloadFlow(good.Value, true, name + " " + StunLabel + " 身体命中"));
+                Apply(tally, CheckPayloadFlow(good.Value, true, who));
+            }
+            else if (lethal != null)
+            {
+                Apply(tally, CheckLethalHit(lethal.Value, who));
+                w.Notes.Add(StunLabel + " 取样怪被第一击打死,载荷流程按致命一击核对");
+            }
+            else
+            {
+                tally.Check(false, who + ":候选距离里没有一个打中怪物的样本(各距离:" + seen + ")");
             }
         });
         Guard(tally, name + " S05 载荷", () =>
         {
             foreach (bool cast in new[] { true, false })
             {
-                PayloadObs? good = null;
-                foreach (int gap in w.FreezeGaps)
-                {
-                    PayloadObs o = SampleFreeze(w, gap, cast);
-                    if (o.Hits >= 1 && o.Alive)
-                    {
-                        good = o;
-                        break;
-                    }
-                }
                 string who = name + " " + FreezeLabel + (cast ? " 持有物的子弹" : " 没施放的普通子弹");
-                tally.Check(good != null, who + ":候选距离里没有一个取到\"打中且怪物还活着\"的样本");
+                (PayloadObs? good, PayloadObs? lethal, string seen) = FlowSample(w, w.FreezeGaps, (kind, gap) => SampleFreeze(w, gap, cast, kind));
                 if (good != null)
                 {
                     Apply(tally, CheckPayloadFlow(good.Value, cast, who));
+                }
+                else if (lethal != null)
+                {
+                    Apply(tally, CheckLethalHit(lethal.Value, who));
+                    w.Notes.Add(FreezeLabel + " 取样怪被第一击打死,载荷流程按致命一击核对");
+                }
+                else
+                {
+                    tally.Check(false, who + ":候选距离里没有一个打中怪物的样本(各距离:" + seen + ")");
                 }
             }
         });
         int added = tally.Failures - failuresBefore;
         log?.Invoke(name + ":新增失败 " + added.ToString(CultureInfo.InvariantCulture));
         return added;
+    }
+
+    /// <summary>一个(种类、候选距离)的观察缩写(只有序号、距离与计数,给失败行用):"种类序号@距离:命中数/掷骰数/挂上数/活或死"。</summary>
+    private static string Seen(int kind, int gap, PayloadObs o)
+    {
+        return kind.ToString(CultureInfo.InvariantCulture) + "@" + gap.ToString(CultureInfo.InvariantCulture) + ":" + o.Hits.ToString(CultureInfo.InvariantCulture) + "/"
+            + o.Rolls.ToString(CultureInfo.InvariantCulture) + "/" + o.Applied.ToString(CultureInfo.InvariantCulture) + (o.Alive ? "活" : "死");
+    }
+
+    /// <summary>
+    /// 载荷流程取样:依次换怪物种类、再依次换候选距离,返回第一个"打中且怪物还活着"的样本;没有的话返回第一个"打中了(怪物被打死)"的致命样本;
+    /// 都没有两个都是 null。第三项是各(种类、距离)的观察缩写,给失败行用。
+    /// </summary>
+    private static (PayloadObs? Good, PayloadObs? Lethal, string Seen) FlowSample(StatusWorld w, IReadOnlyList<int> gaps, Func<int, int, PayloadObs> sample)
+    {
+        PayloadObs? lethal = null;
+        var seen = new List<string>();
+        for (int kind = 0; kind < w.FlowKinds; kind++)
+        {
+            foreach (int gap in gaps)
+            {
+                PayloadObs o = sample(kind, gap);
+                seen.Add(Seen(kind, gap, o));
+                if (o.Hits >= 1 && o.Alive)
+                {
+                    return (o, lethal, string.Join(" ", seen));
+                }
+                if (o.Hits >= 1 && lethal == null)
+                {
+                    lethal = o;
+                }
+            }
+        }
+        return (null, lethal, string.Join(" ", seen));
+    }
+
+    /// <summary>S33 学会之后、放出之前直接读技能槽:每个阶段命中信息带的怪物载荷(没有阶段命中信息时抛采样失败)。</summary>
+    internal static List<IReadOnlyList<ActiveStatusEntry>> SampleSlotPayload(StatusWorld w)
+    {
+        Probe p = Open(w, new[] { w.Far });
+        HeroSkillSlot slot = SlotOf(p, w, StunLabel);
+        if (slot.StageStrikes == null)
+        {
+            throw new SampleFailed(StunLabel + " 的技能槽没有阶段命中信息");
+        }
+        return slot.StageStrikes.Select(st => st.MonsterStatuses).ToList();
+    }
+
+    /// <summary>首领房扫描的上限(张):只为找一个血量厚的种类。</summary>
+    private const int MaxBossScan = 8;
+
+    /// <summary>
+    /// 载荷流程取样的怪物种类候选:种类 0 是房间的取样怪,接着是同一房间里别的种类(同种类只取第一个出现的),最后是副本房间池里第一个首领房的首领
+    /// (血量最厚;别的怪被一击打死时留给它)。读不出的地图当没有。
+    /// </summary>
+    internal static List<RoomMonsterSpawn> FlowKindsOf(DnfAssets assets, string mapPath, string dungeon, RoomMonsterSpawn sample)
+    {
+        var kinds = new List<RoomMonsterSpawn> { sample };
+        try
+        {
+            RoomMap? map = RoomMap.Read(assets, mapPath);
+            if (map != null)
+            {
+                foreach (RoomMonsterSpawn spawn in map.Monsters)
+                {
+                    if (!spawn.IsBoss && kinds.All(k => k.Code != spawn.Code))
+                    {
+                        kinds.Add(spawn);
+                    }
+                }
+            }
+            DungeonRoomPool pool = DungeonRoomPool.ReadFor(assets, dungeon);
+            int scanned = 0;
+            foreach (RoomCandidate room in pool.Rooms)
+            {
+                if (!room.IsBoss || room.IsDummy)
+                {
+                    continue;
+                }
+                if (scanned++ >= MaxBossScan)
+                {
+                    break;
+                }
+                RoomMap? bossMap = RoomMap.Read(assets, room.MapPath);
+                if (bossMap == null)
+                {
+                    continue;
+                }
+                foreach (RoomMonsterSpawn spawn in bossMap.Monsters)
+                {
+                    if (spawn.IsBoss)
+                    {
+                        kinds.Add(spawn);
+                        return kinds;
+                    }
+                }
+            }
+        }
+        catch (DnfFormatException)
+        {
+        }
+        return kinds;
     }
 
     // ------------------------------------------------------------------ 读本机数据:职业与枪
@@ -610,7 +724,7 @@ internal static partial class GunnerStatusCheck
     private static string YesNo(bool value) => value ? "是" : "否";
 
     /// <summary>一个职业:读技能目录、量纲抽查、每种枪造一个格子的会话来源并整套核对。</summary>
-    private static void StatusJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, RoomMonsterSpawn sample, int job, Options opts,
+    private static void StatusJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, List<RoomMonsterSpawn> kinds, int job, Options opts,
         GunnerShoot.Tally tally)
     {
         string name = "职业 " + job;
@@ -677,13 +791,13 @@ internal static partial class GunnerStatusCheck
                 tally.Check(false, name + " 枪 " + row.SubType + " 没有这个职业能穿、副本里每个动作都画得全的这种枪");
                 continue;
             }
-            var rig = new GunnerWireCheck.Rig { Assets = assets, Data = data, MapPath = mapPath, Sample = sample, Job = job, Row = row, Weapon = weapon, Opts = opts };
-            StatusGun(rig, picks, first, tally);
+            var rig = new GunnerWireCheck.Rig { Assets = assets, Data = data, MapPath = mapPath, Sample = kinds[0], Job = job, Row = row, Weapon = weapon, Opts = opts };
+            StatusGun(rig, picks, first, kinds, tally);
             first = false;
         }
     }
 
-    private static void StatusGun(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, bool full, GunnerShoot.Tally tally)
+    private static void StatusGun(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, bool full, List<RoomMonsterSpawn> kinds, GunnerShoot.Tally tally)
     {
         string name = "职业 " + rig.Job + " 枪 " + rig.GunKind;
         try
@@ -704,10 +818,12 @@ internal static partial class GunnerStatusCheck
                 Job = rig.Job,
                 Name = name,
                 Ids = ids,
-                Make = request => MakeSession(rig, picks, request),
+                Make = request => MakeSession(rig, picks, kinds, request),
+                FlowKinds = kinds.Count,
             };
             int added = CheckWorld(world, tally, full, rig.Opts.Seed);
-            Console.WriteLine("  枪 " + rig.GunKind + (full ? "(含怪物侧整套)" : "(载荷流程)") + ":" + (added == 0 ? "通过" : "有 " + added + " 项失败"));
+            Console.WriteLine("  枪 " + rig.GunKind + (full ? "(含怪物侧整套)" : "(载荷流程)") + ":" + (added == 0 ? "通过" : "有 " + added + " 项失败")
+                + (world.Notes.Count == 0 ? "" : "(注:" + string.Join(";", world.Notes.Distinct()) + ")"));
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -719,7 +835,7 @@ internal static partial class GunnerStatusCheck
     /// 联网主角进度穿上 <paramref name="rig"/> 的武器、经服务端技能树把 <paramref name="picks"/> 全部学到并依次放进快捷格 0、1、……,
     /// 怪物摆在出生点朝向一侧(同一深度),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
     /// </summary>
-    private static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, StatusSessionRequest request)
+    private static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, List<RoomMonsterSpawn> kinds, StatusSessionRequest request)
     {
         var entries = new List<OnlineItemSlotEntry> { new OnlineItemSlotEntry((ushort)rig.Weapon.Part, (uint)rig.Weapon.Code) };
         var hero = new OnlineHeroProfile(0, 9201, 9202, rig.Job, 0, 0, 0, rig.Level, "sts", "sts", entries.Count, null, default, null, true, entries);
@@ -736,7 +852,7 @@ internal static partial class GunnerStatusCheck
             quick.Add(picks[i].SkillId);
         }
         progress.ApplyOnlineSkills(new OnlineSkillSyncData(0, 0, rows, quick, null));
-        RoomMonsterSpawn s = rig.Sample;
+        RoomMonsterSpawn s = kinds[Math.Clamp(request.Kind, 0, kinds.Count - 1)];
         Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan = _ =>
         {
             var placed = new List<RoomMonsterSpawn>();

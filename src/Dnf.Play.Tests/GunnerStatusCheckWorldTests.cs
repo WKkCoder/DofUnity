@@ -74,7 +74,7 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
     {
         (GunnerShoot.Tally tally, string output) = Run(World(job));
         Assert.True(tally.Failures == 0, output);
-        Assert.Equal(149, tally.Checks);                                  // 合成世界里整套判据的总项数钉死(少了一组采样或判据就会变)
+        Assert.Equal(151, tally.Checks);                                  // 合成世界里整套判据的总项数钉死(少了一组采样或判据就会变)
     }
 
     [Fact]
@@ -99,6 +99,56 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
         Assert.DoesNotContain("持续毫秒数不对", output);
         Assert.DoesNotContain("叠加", output);
         Assert.DoesNotContain("结果不对", output);
+    }
+
+    /// <summary>怪物种类 0 被削到只剩 1 点血(任何一击都打死),种类 1 是正常的合成怪:本机数据里"取样怪一击即死"的缩影。</summary>
+    private StatusWorld FragileFirstKindWorld(int job, int flowKinds)
+    {
+        StatusWorld world = World(job);
+        Func<StatusSessionRequest, RoomCombatSession> make = world.Make;
+        world.FlowKinds = flowKinds;
+        world.Make = request =>
+        {
+            RoomCombatSession s = make(request);
+            if (request.Kind == 0)
+            {
+                foreach (MonsterActor m in s.Monsters)
+                {
+                    m.ApplyHit(m.Hp - 1, false, 0.0, false);
+                }
+            }
+            return s;
+        };
+        return world;
+    }
+
+    [Fact]
+    public void WhenEveryAvailableKindDiesToTheFirstHitTheFlowFallsBackToTheLethalHitRulesAndSaysSo()
+    {
+        StatusWorld world = FragileFirstKindWorld(JobCombatProfile.GunnerJob, 1);
+        (GunnerShoot.Tally tally, string output) = Run(world, full: false);
+        Assert.True(tally.Failures == 0, output);
+        Assert.Equal(new[] { "S33 取样怪被第一击打死,载荷流程按致命一击核对", "S05 取样怪被第一击打死,载荷流程按致命一击核对" }, world.Notes.Distinct().ToArray());
+    }
+
+    [Fact]
+    public void ASecondKindThatSurvivesTheFirstHitIsTriedAndGivesTheFullPayloadFlow()
+    {
+        StatusWorld world = FragileFirstKindWorld(JobCombatProfile.GunnerJob, 2);
+        (GunnerShoot.Tally tally, string output) = Run(world, full: false);
+        Assert.True(tally.Failures == 0, output);
+        Assert.Empty(world.Notes);                                                    // 取到了活样本,不需要致命一击的备案
+        (GunnerShoot.Tally lethalOnly, _) = Run(FragileFirstKindWorld(JobCombatProfile.GunnerJob, 1), full: false);
+        Assert.True(tally.Checks > lethalOnly.Checks, "活样本的载荷流程比致命一击多几项判据(" + tally.Checks + " 对 " + lethalOnly.Checks + ")");
+    }
+
+    [Fact]
+    public void AStunSlotWhoseStagesCarryNoPayloadIsRedOnTheSlotCheck()
+    {
+        // 没学 S33 的世界:SlotOf 抛采样失败,记成一条失败,不是通过
+        (GunnerShoot.Tally tally, string output) = Run(World(JobCombatProfile.GunnerJob, withS33: false), full: false);
+        Assert.True(tally.Failures >= 1);
+        Assert.Contains("S33", output);
     }
 
     [Fact]
