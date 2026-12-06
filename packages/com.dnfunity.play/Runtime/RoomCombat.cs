@@ -3023,7 +3023,22 @@ namespace Dnf.Play
 
         private void Strike(TownHero hero, MonsterActor monster, Aabb hit)
         {
-            Strike(hero, monster, hit, CurrentStrikeInfo(hero), hero.FacingLeft, true);
+            Strike(hero, monster, hit, CurrentStrikeInfo(hero), hero.FacingLeft, true, BodyHitOrigin(hero));
+        }
+
+        /// <summary>
+        /// 主角本体攻击框这一击的出身(神枪手线 M5b-1,E-598):正放着的技能配方带出身技能号(<see cref="SkillRecipe.OriginSkillId"/>,不为 0;目前只有 S31)时,
+        /// 出身里记这个技能号(M4 的技能白名单条件因此看得见它),其余成员取缺省(不是跳射、枪种按身上穿的补、没有持有物);
+        /// 别的一切(普攻、冲刺、跳攻、没填出身的技能)返回缺省出身,与以前逐位一致。只有本体攻击框的命中走这里;技能放出的对象与子弹的命中各有各的出身。
+        /// </summary>
+        private HeroShotOrigin BodyHitOrigin(TownHero hero)
+        {
+            if (hero.AttackKind != HeroAttackKind.Skill)
+            {
+                return default;
+            }
+            int originSkillId = Skills.SlotOfSkill(hero.SkillId)?.Recipe?.OriginSkillId ?? 0;
+            return originSkillId == 0 ? default : new HeroShotOrigin(false, GunKinds.Unknown, originSkillId, null);
         }
 
         /// <summary>

@@ -20,7 +20,8 @@ using Dnf.Game;
 //   · 屏幕闪白;技能结束时挂的被动附加物(0x00bfcc90);
 //   · S58 放对象时的 [static data] 第 1、2 项(对象创建参数)与另一条分支;对象的运动与行为(对象类在受保护区,项目里只放不动的带攻击框的动画);
 //   · S30 前冲的速度类千分(原版乘一个约等于攻速倍率的系数,这一版不乘,占位)、前冲期间的怪物碰撞(只查可走区)、联网远端主角的前冲;S30 第 2 列的去向(原版存进枪手侧没有读者的参数格,只落表,类别 ReservedColumn);
-//   · 把技能号写进 HeroShotOrigin.SkillId(射击链的子弹出身)——取消链放技能不改子弹出身;
+//   · 把技能号写进射击链子弹的出身(HeroShotOrigin.SkillId)——取消链放技能不改子弹出身。M5b-1 起只有 S31 的身体命中带出身技能号(SkillRecipe.OriginSkillId = 它自己的号,E-598,
+//     S25 的技能白名单里有它);S58、S33、S30 的命中仍走缺省出身(技能号 0),技能放出去的对象与子弹也不受影响;
 //   · 技能栏图标在链里亮起(界面仍按 TownHero.CanBeginSkill 变灰);音效、枪口火光与特效图层(S58 对象自己的动画照常播)。
 namespace Dnf.Play
 {
@@ -274,6 +275,7 @@ namespace Dnf.Play
         /// S31(枪手系状态 0x14 的另一个入口,"部分实现(缺连射)",神枪手线 M5b-1,E-595):动作、攻击信息、伤害百分比与固定值列、动画变速列、未接线的第 2 列都与 S30 同形
         /// (原版里它直接取 S30 的技能信息与等级,不是自己的),<b>没有前冲</b>(S31 从不位移);所以配方是 S30 的形状 + <see cref="SkillRecipe.TableSkillId"/> = S30 的技能号:
         /// 所有"等级列"取数(伤害、动画变速、怪物状态载荷)用 S30 的 .skl 与 S30 学到的等级,耗蓝与冷却是 S31 自己的;S30 没学会时 S31 放不出(<see cref="SkillCastResult.NotBound"/>)。
+        /// 身体命中带出身技能号(<see cref="SkillRecipe.OriginSkillId"/> = S31 自己的号,E-598):S25 的技能白名单里有 S31,M4 的白名单条件因此对它的命中生效(S30、S58、S33 不记)。
         /// <paramref name="skillId"/> 是 S31 自己的技能号,<paramref name="tableSkillId"/> 是被借的 S30 的技能号。
         /// 不做:连射阶段(状态 0x1a,归神枪手线 M5e-1)、技能结束时的被动附加体(叠层增益,归统一钩子批,M5e-1)。
         /// </summary>
@@ -289,7 +291,8 @@ namespace Dnf.Play
                     slideSpeedIndex: -1, slideAccelIndex: -1, forwardSpeedIndex: -1, forwardAccelIndex: -1, chainFromFrame: int.MaxValue, slideFollowsHeldDirection: false)
                 .WithRateSource(SkillRateSource.FromLevelColumn(GunnerAttackRules.S30RateColumn))
                 .WithUnwired(new UnwiredColumn(false, GunnerAttackRules.S30ReservedColumn, UnwiredCategory.ReservedColumn))
-                .WithTableSkill(tableSkillId);
+                .WithTableSkill(tableSkillId)
+                .WithOriginSkill(skillId);
         }
     }
 }

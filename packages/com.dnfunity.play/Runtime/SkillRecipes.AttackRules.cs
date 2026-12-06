@@ -159,5 +159,24 @@ namespace Dnf.Play
             return copy;
         }
 
+        /// <summary>
+        /// 出身技能号(神枪手线 M5b-1,E-598):这条配方放着的时候,主角<b>本体攻击框</b>的命中把这个技能号折进命中出身(<see cref="HeroShotOrigin.SkillId"/>),
+        /// M4 的技能白名单条件(<see cref="BuffCondition.SkillWhitelist"/>)因此认得它(S25 的白名单里有 S31,没有 S30、S32)。
+        /// 0 = 不记(缺省,既有配方全是,行为与以前逐位一致:技能的身体命中走缺省出身,技能号 0)。目前只有 S31 填(填它自己的号);
+        /// 技能放出去的对象与子弹有各自的出身,不受这一项影响。
+        /// </summary>
+        public int OriginSkillId { get; private set; }
+
+        /// <summary>复制一份并写上出身技能号(必须是正数,不记出身就不要调这个方法;不影响原配方对象)。</summary>
+        public SkillRecipe WithOriginSkill(int originSkillId)
+        {
+            if (originSkillId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(originSkillId), "出身技能号要是正数(不记出身就不调这个方法)");
+            }
+            SkillRecipe copy = (SkillRecipe)MemberwiseClone();
+            copy.OriginSkillId = originSkillId;
+            return copy;
+        }
     }
 }
