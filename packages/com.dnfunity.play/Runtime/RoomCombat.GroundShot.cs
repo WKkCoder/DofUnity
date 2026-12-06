@@ -209,7 +209,7 @@ namespace Dnf.Play
             }
             // 放行快照:姿势与两个整数修正都是主角选姿势那一刻存下、放行时记下的值;这里一律读快照,不回头问自动瞄准(原版:开火读存值,E-539 (5))
             GroundShotRelease release = new GroundShotRelease(hero.GroundShotReleaseStep, hero.GroundShotReleaseStance, hero.GroundShotReleaseNumber, _groundRow.SubType,
-                hero.GroundShotReleaseYaw, hero.GroundShotReleasePitch);
+                hero.GroundShotReleaseYaw, hero.GroundShotReleasePitch, hero.GroundShotReleaseSpecialSkillId);
             bool down = release.Stance == GroundStance.Down;
             GunnerGroundShot.MuzzleOffset(_profile.Job == JobCombatProfile.FemaleGunnerJob, down, release.IsFinisher, hero.FacingLeft, out double dx, out double dy, out double dz);
             HeroProjectileTemplate template = down ? _groundDown : _groundUp;
@@ -219,11 +219,31 @@ namespace Dnf.Play
                 yawCorrectionDegrees: release.YawCorrection, scatter: scatter);
             if (AddHeroShot(shot))
             {
+                ApplySpecialShotDamage(shot, release, template);     // M5c-1:单发特殊射击放出的那一发换技能伤害(其余放行不动)
                 StampShotOrigin(shot, false, _groundRow.SubType);   // M4W:扣一发持有物弹药、记下这颗子弹的出身(RoomCombat.Gunner.cs);不抽随机数、不碰声音与回调
                 AddGroundMuzzleEffects(hero, release);       // M3b-1:枪口火光与枪种附加特效(RoomCombat.MuzzleFlash.cs)
                 _sounds.Add(release.IsFinisher ? _groundRow.FireSoundB : _groundRow.FireSoundA, SoundCueKind.Effect);
                 _groundAim.AfterFire(hero, release, shot);
             }
+        }
+
+        /// <summary>
+        /// 单发特殊射击(M5c-1)放出的那一发换技能伤害:放行快照里的技能号(<see cref="GroundShotRelease.SpecialSkillId"/>)不为 0、技能簿里有那一槽、槽有射击规格而且规格有伤害列时,
+        /// 子弹的攻击信息 = 模板的攻击信息只换伤害数(<see cref="HeroStrikeInfo.WithSkillDamage"/>,取槽上建槽时折好的 <see cref="HeroSkillSlot.ShotRatePercent"/> 与 <see cref="HeroSkillSlot.ShotFixed"/>)。
+        /// 技能号为 0(普通链)、槽或规格找不到、规格没有伤害列时什么也不做,子弹沿用模板的攻击信息,与以前逐位一致。
+        /// </summary>
+        private void ApplySpecialShotDamage(HeroProjectile shot, GroundShotRelease release, HeroProjectileTemplate template)
+        {
+            if (release.SpecialSkillId == 0)
+            {
+                return;
+            }
+            HeroSkillSlot special = Skills?.SlotOfSkill(release.SpecialSkillId);
+            if (special == null || special.Shot == null || !special.Shot.HasDamage)
+            {
+                return;
+            }
+            shot.StrikeOverride = template.Strike.WithSkillDamage(special.ShotRatePercent, special.ShotFixed);
         }
 
         // ---- 圆形散布的随机源(M3b-1 A)

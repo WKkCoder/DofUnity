@@ -10,10 +10,14 @@ internal sealed class GunShotSpec
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
         bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false,
         bool formulaBullets = false, bool seedSensitive = false, bool attackSkills = false, int attackRecoveryMs = AttackSkillData.S58RecoveryMs, int attackUnwiredFactor = 1,
-        int[] attackStun = null, int attackKnockbackFactor = 1)
+        int[] attackStun = null, int attackKnockbackFactor = 1,
+        bool specialShots = false, int boostCoolMs = SpecialShotData.S47CoolMs, int aliasOwnMp = 0)
     {
         AttackStun = attackStun;
         AttackKnockbackFactor = attackKnockbackFactor;
+        AliasOwnMp = aliasOwnMp;
+        BoostCoolMs = boostCoolMs;
+        SpecialShots = specialShots;
         AttackUnwiredFactor = attackUnwiredFactor;
         AttackRecoveryMs = attackRecoveryMs;
         AttackSkills = attackSkills;
@@ -234,6 +238,63 @@ internal sealed class GunShotSpec
 
     /// <summary>MS-1:S33 的击退比率列(第 5 列)的放大倍数,缺省 1。</summary>
     public int AttackKnockbackFactor { get; }
+
+    /// <summary>
+    /// M5c-1:枪手主动技能第一批的世界(<see cref="WithAttackSkills"/>)再加单发特殊射击(S46、S49,以及之后落地的 S48、S47)的技能目录:两个职业的技能列表多登记这些技能、各一份 .skl
+    /// (编号取自默认登记表,耗蓝、冷却、[static data]、[level info] 全是编的数,见 <see cref="SpecialShotData"/>)。战斗用的 PVF 不需要新数据:特殊链用的是地面链已有的挥击与射击动作。
+    /// 别的规格不放这些,夹具的数据与追加之前逐字节相同。
+    /// </summary>
+    public static GunShotSpec WithSpecialShots { get; } = new GunShotSpec(true, groundChain: true, attackSkills: true, specialShots: true);
+
+    /// <summary>M5c-1:同 <see cref="WithSpecialShots"/>,另有角色脚本的 <c>[attack speed]</c> 底数 <paramref name="baseValue"/> 与带 <c>[attack speed]</c> 的快枪(同 <see cref="WithAttackSpeed"/>):验"挥击因子不乘攻击动画倍率"。</summary>
+    public static GunShotSpec WithSpecialShotsAndAttackSpeed(int baseValue)
+    {
+        if (baseValue <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(baseValue), baseValue, "底数要是正数(不写这个标签用别的规格)");
+        }
+        return new GunShotSpec(true, attackSpeedBase: baseValue, quickGun: true, groundChain: true, attackSkills: true, specialShots: true);
+    }
+
+    /// <summary>
+    /// M5c-1:同 <see cref="WithSpecialShots"/>,但"登记了没有消费者"的数据位(单发特殊射击各技能 [level info] 与 [static data] 里没人读的列与项)全乘以 <paramref name="factor"/>:
+    /// 用来证明这些位只落表、改它们不影响任何行为(0、1、大于 1 各一份世界逐项比对)。
+    /// </summary>
+    public static GunShotSpec WithSpecialShotsUnwired(int factor)
+    {
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, attackUnwiredFactor: factor, specialShots: true);
+    }
+
+    /// <summary>
+    /// M5c-1:同 <see cref="WithSpecialShots"/>,但 S47(挥击变速)的冷却改成 <paramref name="coolMs"/> 毫秒(缺省 <see cref="SpecialShotData.S47CoolMs"/>):
+    /// 验"冷却比普通链还短的技能,链的后几步按它自己的键放得出来"(<c>gunner-check special</c> 的冷却内样本只取冷却还没过的链步)。
+    /// </summary>
+    public static GunShotSpec WithSpecialShotsAndBoostCooldown(int coolMs)
+    {
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, specialShots: true, boostCoolMs: coolMs);
+    }
+
+    /// <summary>
+    /// M5c-1:同 <see cref="WithSpecialShots"/>,但 S48(S46 的别名入口)自己的脚本也带一个 <c>[consume MP]</c>(<paramref name="mp"/>,毫无来由的"干扰数"):
+    /// 别名放出来耗的是被别名的 S46 的耗蓝(只一次),自己脚本里的耗蓝不是答案——缺省世界里 S48 自己没有耗蓝,分不出"只扣来源的"与"来源的再加自己的"。
+    /// </summary>
+    public static GunShotSpec WithSpecialShotsAndAnAliasOwnMp(int mp)
+    {
+        if (mp <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(mp), mp, "干扰数要是正数(不要这个标签用别的规格)");
+        }
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, specialShots: true, aliasOwnMp: mp);
+    }
+
+    /// <summary>M5c-1:S48 自己脚本里的耗蓝(干扰数),缺省 0 = 脚本里没有 <c>[consume MP]</c>(见 <see cref="WithSpecialShotsAndAnAliasOwnMp"/>)。</summary>
+    public int AliasOwnMp { get; }
+
+    /// <summary>M5c-1:S47 的冷却(毫秒),缺省 <see cref="SpecialShotData.S47CoolMs"/>。</summary>
+    public int BoostCoolMs { get; }
+
+    /// <summary>M5c-1:是否放单发特殊射击的技能目录(见 <see cref="WithSpecialShots"/>)。</summary>
+    public bool SpecialShots { get; }
 
     /// <summary>M5a:是否放枪手主动技能第一批的合成数据(见 <see cref="WithAttackSkills"/>)。</summary>
     public bool AttackSkills { get; }

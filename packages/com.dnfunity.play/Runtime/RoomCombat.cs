@@ -4786,7 +4786,7 @@ namespace Dnf.Play
             for (int i = 0; i < Skills.Slots.Count; i++)
             {
                 HeroSkillSlot s = Skills.Slots[i];
-                bool castable = free && v.Mp >= s.ConsumeMp;
+                bool castable = free && v.Mp >= s.EffectiveConsumeMp;      // 别名技能(M5c-1 的 S48)按被别名技能那一槽的耗蓝判灰;非别名槽两者相等,逐位不变
                 if (_skillBar != null && _skillBar.IsJobView && !Skills.IsSlotImplemented(s))
                 {
                     states.Add(new HudSkillState(s.Position, s.Def, false, 0.0, s.Level, true));

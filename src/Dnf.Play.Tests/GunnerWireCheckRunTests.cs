@@ -91,10 +91,10 @@ public sealed class GunnerWireCheckRunTests
     }
 
     [Fact]
-    public void TheListOfSubcommandsInTheUsageErrorNamesEveryCheckIncludingBuffsWireAttackAndStatus()
+    public void TheListOfSubcommandsInTheUsageErrorNamesEveryCheckIncludingBuffsWireAttackStatusAndSpecial()
     {
         string[] listed = ListedSubcommands();
-        Assert.Equal(new[] { "profile", "combat", "look", "shoot", "ground", "feel", "aim", "buffs", "wire", "attack", "status" }, listed);
+        Assert.Equal(new[] { "profile", "combat", "look", "shoot", "ground", "feel", "aim", "buffs", "wire", "attack", "status", "special" }, listed);
     }
 
     [Fact]

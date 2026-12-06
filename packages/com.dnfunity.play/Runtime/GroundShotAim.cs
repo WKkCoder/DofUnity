@@ -13,7 +13,7 @@ namespace Dnf.Play
     /// </summary>
     public readonly struct GroundShotRelease
     {
-        public GroundShotRelease(GroundShotStep step, GroundStance stance, int number, int gun, int yawCorrection = 0, int pitchCorrection = 0)
+        public GroundShotRelease(GroundShotStep step, GroundStance stance, int number, int gun, int yawCorrection = 0, int pitchCorrection = 0, int specialSkillId = 0)
         {
             Step = step;
             Stance = stance;
@@ -21,6 +21,7 @@ namespace Dnf.Play
             Gun = gun;
             YawCorrection = yawCorrection;
             PitchCorrection = pitchCorrection;
+            SpecialSkillId = specialSkillId;
         }
 
         /// <summary>放行发生在哪一步:<see cref="GroundShotStep.Burst"/>(连发,声音 A)或 <see cref="GroundShotStep.Finisher"/>(终结弹,声音 B)。</summary>
@@ -40,6 +41,12 @@ namespace Dnf.Play
 
         /// <summary>这一发的俯仰修正(整数度,加在 .ptl 的俯仰角上;正 = 向上):含义同 <see cref="YawCorrection"/>。</summary>
         public int PitchCorrection { get; }
+
+        /// <summary>
+        /// 放出这一发的单发特殊射击技能编号(神枪手线 M5c-1;放行那一刻主角记下的快照,<see cref="TownHero.GroundShotReleaseSpecialSkillId"/>);普通链的放行是 0(缺省)。
+        /// 会话据此给这一发换技能伤害(<see cref="HeroProjectile.StrikeOverride"/>),不参与姿势、角度与出生点。
+        /// </summary>
+        public int SpecialSkillId { get; }
 
         /// <summary>是终结弹(参数向量 V = 1:出生点多加一份偏移、声音取 B)。</summary>
         public bool IsFinisher => Step == GroundShotStep.Finisher;

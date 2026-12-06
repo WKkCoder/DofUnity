@@ -12,7 +12,8 @@ namespace Dnf.Cli.Analysis;
 ///   覆盖到的全部职业在真实 PVF 中的角色脚本、技能目录、动作帧(无攻击框/有攻击框)、被动对象、逐级 [static data] 与 [level info] 列、
 ///   以及 <see cref="HeroSkills.Create(GameData, CharacterDef, int, SkillBook, SkillRecipes)"/> 建槽与阶段机参数完全读得通;
 /// - 验证全职业间编号碰撞隔离:非首职业不误继承首职业专属手写技与首职业局部配方表,但全职业均共享 5 项基类能力(后跳/倒地起身/3 个基类增益);
-///   "这个职业自己登记过的号"包括增益、防御姿态、投掷三张作用域表与神枪手线 M5a 起的普通配方表 <see cref="SkillRecipes.AllJobRecipes"/>。
+///   "这个职业自己登记过的号"包括增益、防御姿态、投掷三张作用域表、神枪手线 M5a 起的普通配方表 <see cref="SkillRecipes.AllJobRecipes"/>
+///   与 M5c-1 起的单发特殊射击表 <see cref="SkillRecipes.AllJobShots"/>。
 /// 输出只打印汇总计数,不打印任何技能号、职业名或路径。
 /// </summary>
 internal static partial class SkillCheck
@@ -337,8 +338,9 @@ internal static partial class SkillCheck
     /// 对 <paramref name="jobs"/> 里的每个职业——
     /// (1)基类共享项:后跳、倒地起身与 <paramref name="recipes"/> 里全部基类增益都必须"已实现",缺任何一项该职业记一处违例(一个职业最多记一处);
     /// (2)首职业(<see cref="EquipRules.SwordmanJob"/>)之外的职业不得误继承首职业专属号。首职业专属号 = 手写的两个技能,加上 <paramref name="recipes"/> 里的
-    ///    全部普通配方、基类增益、防御姿态与投掷;这个职业自己登记过的号(增益、防御姿态、投掷三张作用域表与神枪手线 M5a 起的普通配方表
-    ///    <see cref="SkillRecipes.AllJobRecipes"/> 里 <c>Job</c> 等于该职业的条目)不算,其余的号只要 <paramref name="isImplemented"/> 答"已实现"就记一处越界泄漏。
+    ///    全部普通配方、基类增益、防御姿态与投掷;这个职业自己登记过的号(增益、防御姿态、投掷三张作用域表,神枪手线 M5a 起的普通配方表
+    ///    <see cref="SkillRecipes.AllJobRecipes"/>,以及 M5c-1 起的单发特殊射击表 <see cref="SkillRecipes.AllJobShots"/> 里 <c>Job</c> 等于该职业的条目)不算,
+    ///    其余的号只要 <paramref name="isImplemented"/> 答"已实现"就记一处越界泄漏。
     /// 返回核对过的职业个数与违例总处数。
     /// </summary>
     internal static (int JobsChecked, int Violations) CheckJobScopeIsolation(IEnumerable<int> jobs, SkillRecipes recipes, Func<int, int, bool> isImplemented)
@@ -392,6 +394,11 @@ internal static partial class SkillCheck
             foreach (JobRecipeEntry r in recipes.AllJobRecipes)
             {
                 if (r.Job == job) scopedIds.Add(r.Recipe.SkillId);
+            }
+            // 神枪手线 M5c-1:第五类作用域登记(单发特殊射击)同理:登记的号与首职业专属号撞号时不算越界泄漏。
+            foreach (JobShotEntry s in recipes.AllJobShots)
+            {
+                if (s.Job == job) scopedIds.Add(s.Spec.SkillId);
             }
             foreach (int exId in job0ExclusiveIds)
             {

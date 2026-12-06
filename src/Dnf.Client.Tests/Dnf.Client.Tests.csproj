@@ -84,6 +84,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 神枪手线 M5c-1:GunShotSpec 的 WithSpecialShots* 规格(缺省值 SpecialShotData.S47CoolMs)与 GunnerShapedFixture.AttackSkills.cs 里 "if (Shots.SpecialShots)" 调用的
+         SpecialShotCatalogEntries / AddSpecialShotSkillFiles(夹具的 partial 部分)都在这个文件里(合成数据 SpecialShotData);上面两个文件已经引用它,不链进来就编不过。
+         只依赖上面的 GunnerShapedFixture、AttackSkillData、TestData 与 Dnf.Play 的登记表。单独成组,别的线加链接时互不挨着 -->
+    <Compile Include="..\Dnf.Play.Tests\SpecialShotData.cs" Link="SpecialShotData.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- G-2b(开枪日志):宿主取走开枪日志的测试要造一局真的枪手形房间会话(GunnerLookWorld,与 Play 层测试共用);依赖上面的 GunnerShapedFixture、GunShotSpec、HostedRoomFixture、TestData。单独成组,别的线加链接时互不挨着 -->
     <Compile Include="..\Dnf.Play.Tests\GunnerLookWorld.cs" Link="GunnerLookWorld.cs" />
   </ItemGroup>
