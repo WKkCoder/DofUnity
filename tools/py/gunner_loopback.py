@@ -16,7 +16,11 @@
     所以这一条不能省;
   - 假服与播放器各占一个独立进程组,只按自己记下的进程组号结束,绝不按名字、绝不碰别人的进程;
   - 不读 local.secrets.env,不打印 local.env(只取其中 DNF_DIR 的值用来做读取预检);
-  - 不向播放器传"角色闸门"类参数(-dnfonlineauto-maxlevel / -dnfonlineauto-requireslayer)。
+  - 不向播放器传"角色闸门"类参数(-dnfonlineauto-maxlevel / -dnfonlineauto-requireslayer);
+  - 按键时间表(--keys / --keys-preset,只在 --mode auto):先按宿主同一套规则校验(长度、项数、时刻范围、动作词白名单,
+    出招指令键 z / buff / holdz 不收),通过才作为 -dnfonlineauto-keys 的值透传——紧跟在 -dnfonlineauto 后面、恰好一次、
+    值是单独一个参数;这个参数在"禁止透传表"里,护栏只放行这一处经过校验的透传。校验不过只报类别、不回显内容;
+    终端与摘要里只出现项数。
 
 终端上只出现个数、枚举词和相对路径;夹具里真实的物品号、技能号不会被打印。
 自测:tools/play-gunner-loopback.sh --selftest(实现在同目录的 gunner_loopback_selftest.py)。
@@ -25,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import math
 import os
 import re
 import select
@@ -69,6 +74,9 @@ FORBIDDEN_PASSTHRU = (
     "-dnfdir",
     "-dnfallowcharwrite",
     "-logFile",
+    # 按键时间表:只有 --keys / --keys-preset 校验通过之后的那一处透传可以出现(check_launcher_argv 的 allowed_keys 例外),
+    # 别的写法(带 = 的、重复的、值对不上的、没有校验过的)一律拒绝。
+    "-dnfonlineauto-keys",
 )
 # 这些启动器选项会绕过启动器自己的保护或开放写操作,本脚本绝不传。
 FORBIDDEN_LAUNCHER_OPTIONS = ("--force", "--charwrite", "--live")
@@ -78,6 +86,111 @@ SHOTS_MAX_EVERY = 3600
 SETTLE_WORDS = ("retry", "select", "town")
 ALLOWED_FIXTURE_FLAGS = ("--job", "--level", "--equip", "--skill", "--sp")
 MAX_SKILL_ENTRIES = 255
+
+# 按键时间表(--keys / --keys-preset → 播放器的 -dnfonlineauto-keys)。校验规则是宿主那一份的逐条移植
+# (OnlineAutoOptions.TryValidateKeyScript + CombatScript.Parse):长度、项数、时刻范围、动作词白名单,出招指令键不收。
+KEYS_FLAG = "-dnfonlineauto-keys"
+KEYS_MAX_LENGTH = 512  # 宿主算的是 UTF-16 单元数(string.Length)
+KEYS_MAX_ITEMS = 64
+KEYS_MAX_SECONDS = 3600
+KEYS_ACTION_WORDS = (
+    "left", "right", "up", "down", "attack", "jump", "a", "s", "d", "f", "g", "h", "none",
+    "holda", "holds", "holdd", "holdf", "holdg", "holdh", "holdx",
+)
+KEYS_COMMAND_WORDS = ("z", "buff", "holdz")  # 出招指令的键:宿主在 Parse 之前先挡掉
+# 校验不过时终端上只出现这几个类别词(宿主的 BadKeys 同样不回显文本)。
+KEYS_REASON_BLANK = "是空的或只有空白"
+KEYS_REASON_LONG = "太长(超过 %d 个字符)" % KEYS_MAX_LENGTH
+KEYS_REASON_COMMAND = "含出招指令的键(z、buff、holdz 不收)"
+KEYS_REASON_FORMAT = "格式不对(每一项要写成 秒:动作,恰好一个冒号,秒是十进制数)"
+KEYS_REASON_WORD = "含不认识的动作词"
+KEYS_REASON_ITEMS = "项数不在 1..%d 之内" % KEYS_MAX_ITEMS
+KEYS_REASON_RANGE = "时刻不在 0..%d 秒之内(或不是有限的数)" % KEYS_MAX_SECONDS
+# .NET 的 char.IsWhiteSpace 认的字符(string.IsNullOrWhiteSpace 用它);注意没有 U+001C..U+001F,Python 的 str.isspace 却认。
+_NET_WHITESPACE = frozenset(
+    "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
+# double.TryParse(NumberStyles.Float, InvariantCulture) 认的十进制写法:前后可以有 \t\n\v\f\r 与空格,可带正负号、小数点、指数;
+# 只认 ASCII 数字。Python 的 float() 宽松得多(下划线、全角数字、各种空白),所以必须先过这个正则再交给 float()。
+_KEYS_BLANKS = " \t\n\v\f\r"
+_KEYS_NUMBER_RE = re.compile(r"[ \t\n\v\f\r]*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[ \t\n\v\f\r]*")
+
+
+class KeyPreset(NamedTuple):
+    """按键时间表预设:batch = 要求的技能栏批次(None = 不限);text = 时间表(时间用机器人自己的心跳钟:进房间第一个心跳 = 0 秒)。"""
+
+    batch: Optional[int]
+    text: str
+    what: str
+
+
+# 预设的时刻:机器人的心跳钟从"副本场景真正开始"算(进房间的回执在加载画面时就写了,第一个心跳大约在回执之后 4 秒),
+# 第一项之前机器人自己打,最后一项之后机器人又接着打。空中开火要"先跳(一次性的边沿),再把攻击键按住(攻击+holdx)":
+# 空中序列过了第一发之后要靠攻击键的"按住"才继续,只给攻击边沿会停在第一发。
+# 起跳键只在主角站着、走着、跑着(闲着)的那一个心跳里被认:施法、地面连发链、受击、倒地、起跳与落地的过程里按跳,
+# 边沿被吃掉、不会补发(实跑 R2 的 10.2 秒、R3 的 12.0 秒两处尾部起跳都是这样没跳成:怪已贴身、主角正在受击)。
+# 所以 buffs 预设把起跳排在最后一次施法之后、怪贴身之前,起跳与攻击的边沿各留一个冗余拍。
+KEYS_PRESETS: Dict[str, KeyPreset] = {
+    "jump-shot": KeyPreset(
+        None,
+        "0.3:none,0.6:jump,0.9:attack+holdx,2.9:none,5:jump,5.3:attack+holdx,7.3:none",
+        "站定,跳起来在空中开火(两轮,每轮落地后接地面连发)"),
+    "buffs-1": KeyPreset(
+        1,
+        "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:jump,6.75:jump,6.9:attack+holdx,7.2:attack+holdx,9.2:none",
+        "批次 1 的主行 A S D F G 各按一次(间隔 1.2 秒留够施法动作;H 夹具主角的蓝不够、放不出,不按),紧接着在怪贴身之前起跳、空中开火(起跳与攻击的边沿各留一个冗余拍),落地后接地面连发"),
+    "buffs-2": KeyPreset(
+        2,
+        "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:jump,6.75:jump,6.9:attack+holdx,7.2:attack+holdx,9.2:none",
+        "批次 2 的主行 A S D F G 各按一次(间隔 1.2 秒留够施法动作;H 夹具主角的蓝不够、放不出,不按),紧接着在怪贴身之前起跳、空中开火(起跳与攻击的边沿各留一个冗余拍),落地后接地面连发"),
+    "aim": KeyPreset(
+        None,
+        "0.3:none,0.5:attack+holdx,10:none",
+        "站定不动,按住攻击键(看自动瞄准与命中)"),
+}
+
+
+def _net_blank(text: str) -> bool:
+    """string.IsNullOrWhiteSpace:空串或每个字符都是 .NET 认的空白。"""
+    return all(ch in _NET_WHITESPACE for ch in text)
+
+
+def _utf16_length(text: str) -> int:
+    """string.Length(UTF-16 单元数);孤立代理项也照数。"""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def validate_keys(text: str) -> Tuple[int, str]:
+    """按宿主的规则校验按键时间表,返回 (项数, 原因类别词);通过时原因是空串。**绝不回显文本。**
+
+    顺序与宿主一样:空白 → 长度 → 先挡出招指令的键(按第一个冒号之后的 + 拆词,在 Parse 之前) → 逐项 Parse(恰好一个冒号、
+    时刻是十进制数、每个动作词都在白名单里;空项 ",," 被丢掉,只有空白的项不丢) → 项数 1..64 → 时刻都有限且在 0..3600 秒内。
+    宿主把 NaN / 无穷大归在"越界"、这里因为它们不是十进制写法归在"格式"——都是拒绝,只是类别词不同。"""
+    if _net_blank(text):
+        return 0, KEYS_REASON_BLANK
+    if _utf16_length(text) > KEYS_MAX_LENGTH:
+        return 0, KEYS_REASON_LONG
+    items = [part for part in text.split(",") if part != ""]
+    for item in items:
+        colon = item.find(":")
+        if colon < 0:
+            continue  # 格式不对,交给下面的逐项解析去拒
+        if any(word in KEYS_COMMAND_WORDS for word in item[colon + 1:].split("+")):
+            return 0, KEYS_REASON_COMMAND
+    seconds: List[float] = []
+    for item in items:
+        parts = item.split(":")
+        if len(parts) != 2 or not _KEYS_NUMBER_RE.fullmatch(parts[0]):
+            return 0, KEYS_REASON_FORMAT
+        if any(word not in KEYS_ACTION_WORDS for word in parts[1].split("+")):
+            return 0, KEYS_REASON_WORD
+        seconds.append(float(parts[0].strip(_KEYS_BLANKS)))
+    if len(seconds) < 1 or len(seconds) > KEYS_MAX_ITEMS:
+        return 0, KEYS_REASON_ITEMS
+    if not all(math.isfinite(s) for s in seconds) or not (min(seconds) * 1000.0 >= 0.0) \
+            or not (max(seconds) * 1000.0 <= KEYS_MAX_SECONDS * 1000.0):
+        return 0, KEYS_REASON_RANGE
+    return len(seconds), ""
+
 
 # 清理时每个进程组先 SIGTERM,等这么久再 SIGKILL。
 GRACE_SERVER_SECONDS = 6.0
@@ -114,6 +227,15 @@ USAGE_TEXT = """\
   --kill-limit N          击杀数上限 1..9999
   --start-room-only       只清起始房
   --settle LIST           结算后的动作,retry / select / town 的逗号列表(默认 retry,town)
+  --keys "T:动作,…"       按键时间表(透传 -dnfonlineauto-keys):每项 秒:动作,用逗号隔开,动作用 + 连接,
+                          例如 4:none,4.2:jump,4.4:attack,7:none。时间用机器人自己的心跳钟(进房间第一个心跳 = 0 秒);
+                          第一项到最后一项之间主角完全听时间表的,窗口之外机器人照常打。动作词:left right up down
+                          attack jump a s d f g h none holda..holdh holdx;最多 64 项、文本 ≤ 512 字符、时刻 0..3600
+                          秒;出招指令的键 z / buff / holdz 不收。校验不过只说类别、不回显内容;终端与摘要只出现项数。
+                          播放器是旧快照时会悄悄忽略它,所以摘要里要看"回执"那一行
+  --keys-preset NAME      按键时间表预设(与 --keys 二选一):jump-shot(站定、跳起来空中开火)、buffs-1 / buffs-2
+                          (技能栏主行 A S D F G 五个键各按一次,紧接着起跳、空中开火,落地后接地面连发;必须分别配 --batch 1 / --batch 2)、
+                          aim(站定不动、按住攻击)
   --town-only             只进城、不进副本(看城里的枪手外观、底栏、扩展技能行)
   --town-sec S            只进城时停留秒数 0..300(默认 30)
 构建与等待:
@@ -162,6 +284,9 @@ class Config:
     kill_limit: int = 0
     start_room_only: bool = False
     settle: str = "retry,town"
+    keys: str = ""  # 校验通过的按键时间表文本(--keys 原文,或预设的文本);"" = 没给。只在内存里,终端与摘要都不打印它
+    keys_items: int = 0  # 它的项数(终端上唯一出现的信息)
+    keys_preset: str = ""  # 用的是哪个预设(--keys 自己写的是 "")
     hud: bool = False
     serverui: bool = False
     app: str = ""
@@ -179,6 +304,7 @@ class _Parser(argparse.ArgumentParser):
 _VALUE_OPTS = (
     "--mode", "--job", "--level", "--gun", "--batch", "--rooms", "--monsters", "--window", "--shots-every",
     "--quit-after", "--run-cap", "--kill-limit", "--settle", "--town-sec", "--app", "--ready-timeout", "--save-dir",
+    "--keys", "--keys-preset",
 )
 _FLAG_OPTS = (
     "--town-only", "--damage", "--no-damage", "--start-room-only", "--hud", "--serverui", "--no-build", "--dry-run",
@@ -259,6 +385,30 @@ def parse_cli(argv: Sequence[str]) -> Config:
             errors.append("--settle 只能是 retry、select、town 的逗号列表")
         else:
             cfg.settle = ",".join(parts)
+    if ns.keys is not None:
+        given.add("keys")
+    if ns.keys_preset is not None:
+        given.add("keys_preset")
+    if ns.keys is not None and ns.keys_preset is not None:
+        errors.append("--keys 与 --keys-preset 不能同用(二选一)")
+    elif ns.keys is not None:
+        items, reason = validate_keys(ns.keys)
+        if reason:
+            errors.append("--keys 的时间表不合格:%s(为免回显,这里不打印它的内容)" % reason)
+        else:
+            cfg.keys, cfg.keys_items = ns.keys, items
+    elif ns.keys_preset is not None:
+        preset = KEYS_PRESETS.get(ns.keys_preset)
+        if preset is None:
+            errors.append("--keys-preset 只能是 %s" % "、".join(sorted(KEYS_PRESETS)))
+        elif preset.batch is not None and preset.batch != cfg.batch:
+            errors.append("--keys-preset %s 要和 --batch %d 一起用(技能栏批次对不上,主行的键就不是预设设想的技能)" % (ns.keys_preset, preset.batch))
+        else:
+            items, reason = validate_keys(preset.text)
+            if reason:
+                errors.append("--keys-preset %s 的时间表没通过校验(预设表写错了):%s" % (ns.keys_preset, reason))
+            else:
+                cfg.keys, cfg.keys_items, cfg.keys_preset = preset.text, items, ns.keys_preset
     if ns.app is not None:
         given.add("app")
         if not ns.app.strip():
@@ -283,7 +433,7 @@ def parse_cli(argv: Sequence[str]) -> Config:
     cfg.no_build = ns.no_build
     cfg.dry_run = ns.dry_run
 
-    auto_only = ("quit_after", "run_cap", "kill_limit", "start_room_only", "settle", "town_only", "town_sec")
+    auto_only = ("quit_after", "run_cap", "kill_limit", "start_room_only", "settle", "town_only", "town_sec", "keys", "keys_preset")
     if cfg.mode == "manual":
         bad = [n.replace("_", "-") for n in auto_only if n in given]
         if bad:
@@ -302,7 +452,7 @@ def parse_cli(argv: Sequence[str]) -> Config:
         if town_sec is not None:
             cfg.town_sec = town_sec
         if cfg.town_only:
-            clash = [n.replace("_", "-") for n in ("run_cap", "kill_limit", "start_room_only", "settle") if n in given]
+            clash = [n.replace("_", "-") for n in ("run_cap", "kill_limit", "start_room_only", "settle", "keys", "keys_preset") if n in given]
             if clash:
                 errors.append("--town-only 不进副本,不能和 --" + "、--".join(clash) + " 同用")
         elif "town_sec" in given:
@@ -316,7 +466,10 @@ def player_passthru(cfg: Config) -> List[str]:
     """给播放器的透传参数(接在启动器的 -- 后面)。不含连接目标、数据目录、角色闸门这类参数。"""
     a: List[str] = []
     if cfg.mode == "auto":
-        a += ["-dnfonlineauto", "-dnfonlineauto-char", "0", "-dnfonlineauto-settle", cfg.settle]
+        a += ["-dnfonlineauto"]
+        if cfg.keys:
+            a += [KEYS_FLAG, cfg.keys]  # 紧跟在 -dnfonlineauto 后面,恰好一次,值是单独一个参数
+        a += ["-dnfonlineauto-char", "0", "-dnfonlineauto-settle", cfg.settle]
         if cfg.town_only:
             a += ["-dnfonlineauto-townonly", "-dnfonlineauto-townsec", str(cfg.town_sec)]
         else:
@@ -365,15 +518,36 @@ def _inside(child: str, parent: str) -> bool:
     return c != p and (c + os.sep).startswith(p + os.sep)
 
 
+def keys_exemption(tokens: Sequence[str], allowed_keys: Optional[str]) -> frozenset:
+    """按键时间表那一处透传的放行位置(token 下标的集合;空 = 不放行)。放行要同时满足:调用方给了 allowed_keys 且它自己
+    重新通得过 validate_keys;命令里有 `--` 分隔,KEYS_FLAG 在 `--` 之后恰好出现一次(不管是单独写还是带 = 写,出现几次都算数),
+    就写成单独的一个 token、紧跟在 -dnfonlineauto 后面,下一个 token 恰好就是 allowed_keys。任何一条不满足都是空集,
+    于是 check_launcher_argv 照"禁止透传表"拒绝。"""
+    if allowed_keys is None or validate_keys(allowed_keys)[1] or "--" not in tokens:
+        return frozenset()
+    after = tokens.index("--") + 1
+    flags = [i for i, t in enumerate(tokens) if t == KEYS_FLAG or t.startswith(KEYS_FLAG + "=")]
+    if len(flags) != 1:
+        return frozenset()
+    i = flags[0]
+    if i < after or tokens[i] != KEYS_FLAG or i + 1 >= len(tokens) or tokens[i + 1] != allowed_keys:
+        return frozenset()
+    if tokens[i - 1] != "-dnfonlineauto":
+        return frozenset()
+    return frozenset({i})
+
+
 def check_launcher_argv(
-    argv: Sequence[str], devroot: str, netport: int, dirport: int, repo: Path, tmp_base: Optional[str] = None
+    argv: Sequence[str], devroot: str, netport: int, dirport: int, repo: Path, tmp_base: Optional[str] = None,
+    allowed_keys: Optional[str] = None,
 ) -> List[str]:
     """启动播放器之前的自检:返回违规说明,空表 = 合格。
 
     1. 命令必须是 `bash <本仓库>/tools/play-online-mac.sh ...`;
     2. 必须各有且只有一个 --netroot / --netport / --dirport,且值就是我们自己的临时开发根与假服的两个回环端口;
     3. 临时开发根必须是已存在的目录,位于系统临时目录之内,不能是仓库根、仓库的上级或仓库里的目录;
-    4. 不得出现 --force / --charwrite / --live;命令里任何位置都不得出现角色闸门与会改写连接目标的播放器参数。"""
+    4. 不得出现 --force / --charwrite / --live;命令里任何位置都不得出现角色闸门与会改写连接目标的播放器参数;
+    5. -dnfonlineauto-keys 也在禁止表里:只有 allowed_keys 指明的那一处(见 keys_exemption)放行。"""
     problems: List[str] = []
     tokens = list(argv)
     if len(tokens) < 2 or tokens[0] != "bash" or os.path.realpath(tokens[1]) != os.path.realpath(str(repo / LAUNCHER_REL)):
@@ -416,8 +590,11 @@ def check_launcher_argv(
     for t in head:
         if t in FORBIDDEN_LAUNCHER_OPTIONS:
             problems.append("命令里有被禁止的启动器选项 %s" % t)
-    for t in tokens[2:]:  # 不管出现在 -- 之前还是之后,这些播放器参数都不许出现
-        for bad in FORBIDDEN_PASSTHRU:
+    exempt = keys_exemption(tokens, allowed_keys)
+    for i, t in enumerate(tokens[2:], 2):
+        if i in exempt:
+            continue
+        for bad in FORBIDDEN_PASSTHRU:  # 不管出现在 -- 之前还是之后,这些播放器参数都不许出现
             if t == bad or t.startswith(bad + "="):
                 problems.append("命令里有被禁止的播放器参数 %s" % bad)
     return problems
@@ -431,9 +608,10 @@ def guarded_launch(
     repo: Path,
     spawn_fn: Callable[[Sequence[str]], object],
     tmp_base: Optional[str] = None,
+    allowed_keys: Optional[str] = None,
 ):
     """护栏自检通过才调用 spawn_fn 启动播放器;不合格抛 RunError(退出码 2),spawn_fn 一次都不会被调用。"""
-    violations = check_launcher_argv(argv, devroot, netport, dirport, repo, tmp_base)
+    violations = check_launcher_argv(argv, devroot, netport, dirport, repo, tmp_base, allowed_keys)
     if violations:
         raise RunError("护栏自检不合格,没有启动播放器:" + ";".join(violations), EXIT_USAGE)
     return spawn_fn(argv)
@@ -898,6 +1076,9 @@ _RESULT_RE = re.compile(r"DNF_ONLINE result=([A-Za-z0-9_]+) stage=([A-Za-z0-9_]+
 _BOUND_RE = re.compile(r"DNF_ONLINE_AUTO bound=([A-Za-z0-9_.-]+)")
 _PROFILE_RE = re.compile(r"event=jobcombat job=([0-9]+) profile=(on|off)(?: reason=([A-Za-z0-9_.-]+))?")
 _SHOT_RE = re.compile(r"event=gunshot job=[0-9]+ gun=[0-9]+ hit=([01]) air=([01])")
+# V2a 加的两种日志行:按键时间表的回执(每个房间机器人创建时一行,只有项数)与枪口火光累计行(三个累计整数,有变化才打一行)。
+_KEYS_RECEIPT_RE = re.compile(r"DNF_ONLINE_AUTO keys items=([0-9]+)")
+_MUZZLE_RE = re.compile(r"DNF_ONLINE stage=dungeon event=muzzle flashes=([0-9]+) extras=([0-9]+) missing=([0-9]+)")
 _EXC_TYPE_RE = re.compile(r"\b([A-Za-z0-9_.]+Exception)\b")
 # 击杀数的真实来源(V1-b:前任曾去找日志里不存在的 kills= 行,摘要里恒为 0)。联网房间里一局的击杀是这几行:
 #   DNF_NET stage=combat begin monsters=<怪数>                                              一局战斗开始
@@ -939,6 +1120,8 @@ def summarize_log(text: str) -> Dict[str, object]:
     profile_on = profile_off = 0
     reasons: Dict[str, int] = {}
     shots = hits = ground = air = 0
+    receipts: List[int] = []
+    muzzles: List[Tuple[int, int, int]] = []
     runs: List[Dict[str, object]] = []
     exceptions = 0
     for line in text.splitlines():
@@ -969,6 +1152,12 @@ def summarize_log(text: str) -> Dict[str, object]:
                 air += 1
             else:
                 ground += 1
+        m = _KEYS_RECEIPT_RE.search(line)
+        if m:
+            receipts.append(int(m.group(1)))
+        m = _MUZZLE_RE.search(line)
+        if m:
+            muzzles.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
         m = _COMBAT_BEGIN_RE.search(line)
         if m:
             run = _new_run()
@@ -1008,6 +1197,10 @@ def summarize_log(text: str) -> Dict[str, object]:
         "gunshot_hits": hits,
         "gunshot_ground": ground,
         "gunshot_air": air,
+        "keys_receipts": receipts,
+        "muzzle_lines": len(muzzles),
+        "muzzle_last": muzzles[-1] if muzzles else None,
+        "muzzle_monotonic": all(b[k] >= a[k] for a, b in zip(muzzles, muzzles[1:]) for k in range(3)),
         "runs": runs,
         "kills_total": sum(run_kills(r) for r in runs),
         "exceptions": exceptions,
@@ -1043,8 +1236,42 @@ def format_kill_lines(info: Dict[str, object]) -> List[str]:
     return ["  击杀(上报给服务端的只数,与结算页『击杀』同源;共 %d 局,合计 %d): %s" % (len(runs), info.get("kills_total", 0), ";".join(parts))]
 
 
+def keys_receipt_ok(info: Dict[str, object], keys_items: int) -> bool:
+    """给了按键时间表(keys_items > 0)时:日志里至少有一条回执,而且每条回执的项数都等于给的项数。没给时恒为真。
+    旧快照的播放器不认新旗标、会悄悄忽略它,所以回执缺了就是"按键脚本没有生效",这一轮不能算成功。"""
+    if keys_items <= 0:
+        return True
+    receipts = list(info.get("keys_receipts") or [])
+    return bool(receipts) and all(r == keys_items for r in receipts)
+
+
+def format_keys_lines(info: Dict[str, object], keys_items: int) -> List[str]:
+    """按键时间表那一行(只有项数):没给就没有这一行(摘要与没有这个功能时一字不变);给了而没有回执要明确标出来。"""
+    receipts = list(info.get("keys_receipts") or [])
+    if keys_items <= 0:
+        return ["  按键时间表: 没给,但日志里有回执 %d 次(不该出现)" % len(receipts)] if receipts else []
+    if not receipts:
+        return ["  按键时间表: 给了 %d 项,但日志里没有回执(DNF_ONLINE_AUTO keys items=…)——播放器很可能是旧快照、悄悄忽略了新旗标,"
+                "按键脚本没有生效(这一轮按失败算)" % keys_items]
+    wrong = sorted(set(r for r in receipts if r != keys_items))
+    if wrong:
+        return ["  按键时间表: 给了 %d 项,回执 %d 次,但其中有项数 %s,与给的不符(这一轮按失败算)"
+                % (keys_items, len(receipts), "、".join(str(w) for w in wrong))]
+    return ["  按键时间表: 给了 %d 项,回执 %d 次(每次 items=%d,与给的一致)" % (keys_items, len(receipts), keys_items)]
+
+
+def format_muzzle_line(info: Dict[str, object]) -> str:
+    """枪口火光累计行的摘要:条数、最后一条的三个累计数、累计数有没有下降过(只有整数与枚举词)。"""
+    last = info.get("muzzle_last")
+    if not info.get("muzzle_lines") or last is None:
+        return "  枪口火光计数行(event=muzzle): 没有(没开过火,或这版播放器没有这条日志)"
+    return "  枪口火光计数行(event=muzzle): %d 条;最后一条 flashes=%d extras=%d missing=%d;累计数%s" % (
+        info["muzzle_lines"], last[0], last[1], last[2], "单调不减" if info.get("muzzle_monotonic") else "出现过下降(不该有)")
+
+
 def format_summary(
-    info: Dict[str, object], shots: int, player_rc: Optional[int], outcome: str, server_exceptions: Optional[int]
+    info: Dict[str, object], shots: int, player_rc: Optional[int], outcome: str, server_exceptions: Optional[int],
+    keys_items: int = 0,
 ) -> List[str]:
     lines = ["== 摘要(只有个数与枚举词) =="]
     lines.append("  结束方式: %s | 播放器退出码: %s" % (outcome, "无" if player_rc is None else player_rc))
@@ -1068,6 +1295,8 @@ def format_summary(
         "  枪弹日志: 共 %d 条(命中 %d、地面连段 %d、跳射 %d)"
         % (info.get("gunshots", 0), info.get("gunshot_hits", 0), info.get("gunshot_ground", 0), info.get("gunshot_air", 0))
     )
+    lines.append(format_muzzle_line(info))
+    lines.extend(format_keys_lines(info, keys_items))
     lines.extend(format_kill_lines(info))
     lines.append("  降级异常(Exception at): %d 行" % info.get("exceptions", 0))
     if server_exceptions is not None:
@@ -1315,6 +1544,9 @@ def describe_plan(cfg: Config) -> None:
             say("  无人值守: 副本上限 %d 秒%s%s | 整体上限 %d 秒 | 定时截图每 %d 秒 | 结算后 %s" % (
                 cfg.run_cap, (" | 击杀上限 %d" % cfg.kill_limit) if cfg.kill_limit else "",
                 " | 只清起始房" if cfg.start_room_only else "", cfg.quit_after, cfg.shots_every, cfg.settle))
+        if cfg.keys:
+            say("  按键时间表: %d 项(%s);时间用机器人自己的心跳钟(进房间第一个心跳 = 0 秒);内容不打印" % (
+                cfg.keys_items, ("预设 " + cfg.keys_preset) if cfg.keys_preset else "自己写的"))
     else:
         say("  手动: 在窗口里自己玩;F10 / Ctrl+Shift+O 截图;Esc 菜单或 Cmd+Q 退出。Ctrl+C 同样会清理。")
 
@@ -1326,6 +1558,8 @@ def print_shape(argv_player: Sequence[str]) -> None:
                               ("--netport", "<频道回环端口>"), ("--dirport", "<目录回环端口>")):
         if flag in shown:
             shown[shown.index(flag) + 1] = placeholder
+    if KEYS_FLAG in shown:
+        shown[shown.index(KEYS_FLAG) + 1] = "<按键时间表,内容不打印>"
     say("  命令形状(假服): dotnet <dnf-netfake.dll> --ready-file <就绪文件> --write-dev-root <临时开发根> "
         "--rooms N --monsters N <夹具参数(默认不打印)>")
     say("  命令形状(播放器): " + " ".join(shown))
@@ -1340,7 +1574,7 @@ def run_dry(cfg: Config, repo: Path, deps: Deps) -> int:
         os.mkdir(devroot)
         app = str(app_bundle(cfg, repo)) if cfg.app else ""
         argv = launcher_argv(cfg, repo, devroot, 1, 2, app)  # 假端口,只用来核对命令形状
-        violations = check_launcher_argv(argv, devroot, 1, 2, repo)
+        violations = check_launcher_argv(argv, devroot, 1, 2, repo, allowed_keys=cfg.keys or None)
         if violations:
             say("护栏自检不合格:" + ";".join(violations))
             return EXIT_USAGE
@@ -1395,7 +1629,8 @@ def run(cfg: Config, repo: Path = REPO_ROOT, deps: Optional[Deps] = None) -> int
                 list(a), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                 errors="replace", bufsize=1, start_new_session=True, cwd=str(repo), env=env)
 
-        popen = guarded_launch(argv, devroot, ports["channel_port"], ports["dir_port"], repo, start_player)
+        popen = guarded_launch(argv, devroot, ports["channel_port"], ports["dir_port"], repo, start_player,
+                               allowed_keys=cfg.keys or None)
         player = session.track(Child("播放器", popen), GRACE_PLAYER_SECONDS)
         say("  护栏自检通过,播放器窗口已启动(进程组 %d)。万一本脚本被强杀,可按 groups.txt 里的组号 kill -KILL -<组号> 收拾。" % player.pgid)
         pump = _Pump(popen.stdout)
@@ -1406,13 +1641,14 @@ def run(cfg: Config, repo: Path = REPO_ROOT, deps: Optional[Deps] = None) -> int
         info = summarize_log(log.read_text(encoding="utf-8", errors="replace")) if log is not None and log.is_file() else summarize_log("")
         netfake_log = os.path.join(tmp, "netfake.log")
         netfake_text = Path(netfake_log).read_text(encoding="utf-8", errors="replace") if os.path.isfile(netfake_log) else ""
-        summary = format_summary(info, count_shots(shots_dir), player_rc, outcome, count_exceptions(netfake_text))
+        summary = format_summary(info, count_shots(shots_dir), player_rc, outcome, count_exceptions(netfake_text),
+                                 keys_items=cfg.keys_items)
         for line in summary:
             say(line)
         if cfg.save_dir:
             save_artifacts(cfg.save_dir, log, shots_dir, tmp, pump.lines, summary)  # 假服日志在临时目录里,必须在清理前存
             say("  产物已存到 --save-dir 指定的目录(shots/、player.log、netfake.log、launcher.out、summary.txt)")
-        exit_code = EXIT_OK if (outcome == "播放器自己退出" and player_rc == 0) else EXIT_FAIL
+        exit_code = EXIT_OK if (outcome == "播放器自己退出" and player_rc == 0 and keys_receipt_ok(info, cfg.keys_items)) else EXIT_FAIL
     except RunError as exc:
         say("错误: %s" % exc)
         exit_code = exc.code

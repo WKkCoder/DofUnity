@@ -380,10 +380,11 @@ def _t_guard(t: _T, m) -> None:
         # 上面的循环都是"对表里现有的每一项各测一遍":表缩小了,循环跟着缩小,少一项也发现不了。所以把表的内容字面钉在这里。
         t.check("FORBIDDEN_LAUNCHER_OPTIONS 恰好是 --force、--charwrite、--live 三项(改禁止表要有意识地同步改这里)",
                 set(m.FORBIDDEN_LAUNCHER_OPTIONS) == {"--force", "--charwrite", "--live"})
-        t.check("FORBIDDEN_PASSTHRU 恰好是八项:角色闸门两个、联网目标四个(-dnfnetroot、-dnfnetport、-dnfdirport、-dnfdir)、允许写角色、日志重定向"
-                "(改禁止表要有意识地同步改这里)",
+        t.check("FORBIDDEN_PASSTHRU 恰好是九项:角色闸门两个、联网目标四个(-dnfnetroot、-dnfnetport、-dnfdirport、-dnfdir)、允许写角色、日志重定向、"
+                "按键时间表(只有 check_launcher_argv 的 allowed_keys 例外放行)(改禁止表要有意识地同步改这里)",
                 set(m.FORBIDDEN_PASSTHRU) == {"-dnfonlineauto-maxlevel", "-dnfonlineauto-requireslayer", "-dnfnetroot", "-dnfnetport",
-                                              "-dnfdirport", "-dnfdir", "-dnfallowcharwrite", "-logFile"})
+                                              "-dnfdirport", "-dnfdir", "-dnfallowcharwrite", "-logFile", "-dnfonlineauto-keys"}
+                and len(m.FORBIDDEN_PASSTHRU) == 9)
         # 命令本身
         t.check("换了启动器路径被拒", flagged(argv[:1] + [str(repo / "tools" / "other.sh")] + argv[2:], "play-online-mac.sh"))
         t.check("不是 bash 被拒", flagged(["sh"] + argv[1:], "play-online-mac.sh"))
@@ -1261,6 +1262,79 @@ def _t_cleanup_guards(t: _T, m) -> None:
     t.check("替身已还原:m.kill_group 又是原来的函数", m.kill_group is real_kill_group)
 
 
+class _RmtreeStub:
+    """shutil.rmtree 的替身:记下每次被调用的路径;exc 不为空就抛它(什么也没删),为空就悄悄返回(也什么都没删)。"""
+
+    def __init__(self, exc: Optional[BaseException] = None) -> None:
+        self.exc = exc
+        self.calls: List[str] = []
+
+    def __call__(self, path, *args, **kwargs) -> None:
+        self.calls.append(str(path))
+        if self.exc is not None:
+            raise self.exc
+
+
+def _t_cleanup_rmtree_failure(t: _T, m) -> None:
+    """Session.cleanup 里"删临时目录"那一步的失败处理(V1 验收的变异 N21 曾经存活:把"删完之后路径仍在就报'临时目录仍然存在'"那个判断改成 if False,
+    自测照样全绿——没有任何一条让 rmtree 失败的测试)。注入:被测模块里的 shutil 这个名字临时换成只有 rmtree 的替身(真正的 shutil 模块不动),
+    替身抛 PermissionError / 另一种 OSError、或悄悄什么也不删;try/finally 还原。要看的:
+    (1) 删不掉(抛异常):第一次 cleanup 的问题清单里恰好有"临时目录没删掉(<异常类型名>)"与"临时目录仍然存在"两条(只带类型名、不带异常消息),
+        目录还在、session.tmp 仍然记着同一个路径(留给下一次重试);还原真的 rmtree 之后第二次 cleanup 返回 [],目录没了、session.tmp 变 None,第三次仍是 []、不再删;
+    (2) 悄悄没删(不抛异常):只有"临时目录仍然存在"一条(各条消息各自单独被钉住),tmp 仍记着,还原之后第二次 cleanup 清干净;
+    (3) 成功的一侧:清单里一条都没有,目录没了、tmp 为 None。替身级:不起真进程、不发真信号。"""
+    gone, kept = "临时目录没删掉", "临时目录仍然存在"
+    real_shutil = m.shutil
+
+    def first_cleanup(stub: _RmtreeStub, rig_kw: Optional[dict] = None):
+        """在注入了 stub 的模块里跑第一次 cleanup,再在还原之后跑第二次与第三次;返回现场记录。"""
+        with _cleanup_rig(m, **(rig_kw or {})) as (session, events):
+            tmp = session.tmp
+            with _patched(m, shutil=SimpleNamespace(rmtree=stub)):
+                first = session.cleanup()
+                after_first = SimpleNamespace(tmp=session.tmp, exists=tmp is not None and os.path.isdir(tmp), calls=len(stub.calls))
+            restored = m.shutil is real_shutil
+            second = session.cleanup()
+            after_second = SimpleNamespace(tmp=session.tmp, exists=tmp is not None and os.path.exists(tmp))
+            third = session.cleanup()
+            return SimpleNamespace(tmp=tmp, first=first, after_first=after_first, second=second, after_second=after_second, third=third,
+                                   restored=restored, calls=list(stub.calls), kills=len(_kills(events)))
+
+    for exc, type_name in ((PermissionError(errno.EACCES, "SYNTHETIC-DETAIL"), "PermissionError"),
+                           (OSError(errno.ENOTEMPTY, "SYNTHETIC-DETAIL"), "OSError")):
+        stub = _RmtreeStub(exc)
+        r = first_cleanup(stub)
+        tag = "rmtree 抛 %s" % type_name
+        t.check("[%s]第一次清理的问题清单里同时有'%s(%s)'与'%s',恰好这两条" % (tag, gone, type_name, kept),
+                sorted(r.first) == sorted(["%s(%s)" % (gone, type_name), kept]), str(r.first))
+        t.check("[%s]……异常消息没有被回显(只带异常类型名)" % tag, not any("SYNTHETIC-DETAIL" in p for p in r.first), str(r.first))
+        t.check("[%s]……rmtree 恰好只被调用一次、对象就是 Session 记下的那个临时目录" % tag, r.tmp is not None and r.calls == [r.tmp] and r.after_first.calls == 1,
+                "%s" % (r.calls,))
+        t.check("[%s]……目录还在、session.tmp 仍然记着同一个路径(留给下一次重试)" % tag, r.after_first.exists and r.after_first.tmp == r.tmp and r.tmp is not None)
+        t.check("[%s]替身已还原:被测模块里的 shutil 又是真的那个模块" % tag, r.restored and m.shutil is real_shutil)
+        t.check("[%s]还原之后第二次清理返回 []、目录删掉了、session.tmp 变 None" % tag,
+                r.second == [] and not r.after_second.exists and r.after_second.tmp is None, "%s %s" % (r.second, r.after_second.tmp))
+        t.check("[%s]第三次清理仍是 []、没有再去删(替身只被调用过那一次)、没有对进程组再发信号(两个组一共只处理过第一次那两个)" % tag,
+                r.third == [] and r.calls == [r.tmp] and r.kills == 2, "%s %d" % (r.third, r.kills))
+
+    # (2) 不抛异常、悄悄什么也没删:只有"仍然存在"一条;没有"没删掉"(那一条只在 rmtree 抛 OSError 时才有)
+    silent = _RmtreeStub()
+    r = first_cleanup(silent)
+    t.check("[rmtree 悄悄没删]第一次清理只有'%s'一条、没有'%s'" % (kept, gone), r.first == [kept], str(r.first))
+    t.check("[rmtree 悄悄没删]……目录还在、session.tmp 仍然记着、rmtree 被调用过一次", r.after_first.exists and r.after_first.tmp == r.tmp and r.calls == [r.tmp])
+    t.check("[rmtree 悄悄没删]还原之后第二次清理返回 []、目录没了、session.tmp 变 None",
+            r.second == [] and not r.after_second.exists and r.after_second.tmp is None and r.third == [], "%s %s" % (r.second, r.third))
+
+    # (3) 成功的一侧:真 rmtree(不注入)——清单里没有这两条消息,目录没了、tmp 为 None
+    with _cleanup_rig(m) as (session, events):
+        tmp = session.tmp
+        existed = tmp is not None and os.path.isdir(tmp)
+        problems = session.cleanup()
+        t.check("[rmtree 成功]清单是空的:既没有'%s'、也没有'%s'" % (gone, kept), existed and problems == [], str(problems))
+        t.check("[rmtree 成功]目录没了、session.tmp 变 None", tmp is not None and not os.path.exists(tmp) and session.tmp is None)
+    t.check("被测模块里的 shutil 没被换掉:仍是真的那个模块", m.shutil is real_shutil)
+
+
 # --------------------------------------------------------------------------- 监督与看门狗(假时钟、假进程表)
 
 
@@ -1335,7 +1409,8 @@ def _t_supervise(t: _T, m) -> None:
 
 def _run_rig(m, base: Path, case: str, args: Sequence[str] = (), *, guard: Sequence[int] = (0, 0), public_listener: bool = False,
              supervise_result: Tuple[str, Optional[int]] = ("播放器自己退出", 0), supervise_exc: Optional[BaseException] = None,
-             pick_exc: Optional[BaseException] = None, cleanup_extra: Sequence[str] = (), platform: str = "darwin"):
+             pick_exc: Optional[BaseException] = None, cleanup_extra: Sequence[str] = (), platform: str = "darwin",
+             player_log: Optional[str] = None):
     """在进程内跑一次真正的 run():它的协作者(构建、挑夹具、起假服、lsof、进程复查、监督、保存产物、kill_group)换成记录调用的替身,
     共享一份调用日志 log;播放器用的 subprocess.Popen 也换成替身(所以 guarded_launch 与 start_player 都是真的,只是不起进程)。
     临时目录是真的(真 Session 建、真 cleanup 删),用来核对"不管怎么结束都被删掉"。所有替身在 finally 里还原。
@@ -1348,7 +1423,12 @@ def _run_rig(m, base: Path, case: str, args: Sequence[str] = (), *, guard: Seque
     cfg = m.parse_cli(list(args) + ["--app", str(app)])
     log: List[str] = []
     rec = SimpleNamespace(log=log, tmps=[], kill_order=[], envs={}, popen_calls=[], guarded=[], supervised=[], saved=[], signals=[],
-                          verify_calls=[], devroot="", repo=repo, app=str(app), rc=None, out="", leaked="", case=case)
+                          verify_calls=[], devroot="", repo=repo, app=str(app), rc=None, out="", leaked="", case=case, allowed_keys=[])
+    launcher_lines: List[str] = []
+    if player_log is not None:  # 给启动器输出一行"日志: <相对路径>",并真写出这份播放器日志,让 run() 照真实路径读它做摘要
+        (repo / "out").mkdir()
+        (repo / "out" / "player.log").write_text(player_log, encoding="utf-8")
+        launcher_lines.append("  日志: out/player.log")
     script = list(guard)
     real_session, real_guarded, real_verify = m.Session, m.guarded_launch, m.verify_loopback
 
@@ -1396,10 +1476,11 @@ def _run_rig(m, base: Path, case: str, args: Sequence[str] = (), *, guard: Seque
         log.append("process_guard")
         return script.pop(0) if script else 0
 
-    def spy_guarded(argv, devroot, netport, dirport, repo_, spawn_fn, tmp_base=None):
+    def spy_guarded(argv, devroot, netport, dirport, repo_, spawn_fn, tmp_base=None, allowed_keys=None):
         log.append("guarded_launch")
         rec.guarded.append((list(argv), devroot, netport, dirport))
-        return real_guarded(argv, devroot, netport, dirport, repo_, spawn_fn, tmp_base)
+        rec.allowed_keys.append(allowed_keys)
+        return real_guarded(argv, devroot, netport, dirport, repo_, spawn_fn, tmp_base, allowed_keys)
 
     def stub_supervise(cfg_, session, player, server):
         log.append("supervise")
@@ -1419,7 +1500,7 @@ def _run_rig(m, base: Path, case: str, args: Sequence[str] = (), *, guard: Seque
 
     def fake_popen(argv, **kw):
         rec.popen_calls.append(SimpleNamespace(argv=list(argv), kw=kw))
-        return _FakePopen(_FAKE_PLAYER_PID)
+        return _FakePopen(_FAKE_PLAYER_PID, lines=launcher_lines)
 
     def spy_kill(pid, sig):  # 安全网:这一轮里谁要发真信号都被记下、不会真发
         rec.signals.append(("kill", pid, sig))
@@ -1672,6 +1753,556 @@ def _t_dry_run(t: _T, m) -> None:
     t.check("--selftest 不能与其它选项同用", rc == 2)
 
 
+# --------------------------------------------------------------------------- 按键时间表(V2b)
+
+# 样本表与 C# 测试(src/Dnf.Client.Tests 里的 OnlineAutoOptionsKeysTests)里的逐字相同;下面的类别词是本脚本自己的(宿主那边只有一个 BadKeys)。
+# "宿主边界样本"另外用真宿主代码(OnlineAutoOptions.TryParse)逐条核对过,并与六千多条种子固定的模糊样本做过差分:接受与否、项数全部一致。
+# 数据驱动的循环会随数据一起缩水,所以每张表的条数也钉在测试里;禁止表、白名单这类集合另外钉成字面集合。
+_KEYS_SAMPLE = "6:none,6.4:jump,6.8:attack,8:none"
+_KEYS_ACCEPT = (
+    (_KEYS_SAMPLE, 4), ("0:none", 1), ("0:jump", 1), ("3600:jump", 1), ("0:none,3600:none", 2),
+    ("0.5:left+attack,1:right+jump,1.5:up+down", 3), ("1:a,2:s,3:d,4:f,5:g,6:h", 6),
+    ("1:holda,2:holds,3:holdd,4:holdf,5:holdg,6:holdh,7:none", 7), ("0.5:holdx,1:attack+holdx,2:none", 3),
+    ("1:holda+holdx+left", 1), ("2:jump,1:none", 2), ("1:none,,2:jump,", 2),
+)
+# 宿主边界样本里接受的:十进制写法的各种形态、前后空白、负零、下溢成 0、恰在 3600 秒上、空项被丢掉
+_KEYS_ACCEPT_EDGE = (
+    (".5:none", 1), ("5.:none", 1), ("+5:none", 1), ("5e0:none", 1), ("5E0:none", 1), ("1e1:none", 1), ("1e-1:none", 1), ("1E+1:none", 1),
+    (" 1:none", 1), ("1 :none", 1), ("\t1\n:none", 1), ("\v1:none", 1), ("\f1:none", 1), ("\r1:none", 1), (" \t 1 \n :none", 1),
+    ("1\t:none", 1), ("1\n:none", 1), ("1\v:none", 1), ("1\f:none", 1), ("1\r:none", 1),  # 尾随的六种空白各一个(NumberStyles.Float 的 AllowTrailingWhite)
+    ("-0:none", 1), ("-0.0:none", 1), ("1e-400:none", 1), ("1e-5:none", 1), ("3600.0:none", 1), ("3600e0:none", 1), ("0e0:none", 1),
+    ("00:none", 1), ("007:none", 1), ("3599.9999999999995:none", 1), ("3600.0000000000001:none", 1),
+    ("1:none, 2:jump", 2), ("1:none,1:none,1:none,", 3), (",,1:none,,", 1), ("1:left+right", 1),
+    ("1:left+right+up+down+attack+jump+a+s+d+f+g+h+none+holda+holds+holdd+holdf+holdg+holdh+holdx", 1),
+)
+# (类别, 样本们):宿主一律 BadKeys;类别按"宿主的检查顺序里哪一道先拒"来分
+_KEYS_REJECT = (
+    ("COMMAND", ("1:z", "1:buff", "1:holdz", "1:attack+z", "1:z+attack", "1:holda+holdz", "1:jump+buff+left", "1:none,2:a,3:holdz",
+                 "1:holdx+z", "1:bogus,2:z", "7.31:holdz+secretmarker")),
+    ("FORMAT", ("abc", "1", ":jump", "x:jump", "1:jump:2", "1:jump;2:attack", "1,2,3", "1:none 2:jump",
+                "z", ": z", "z:1", "1:z:2", "abc,1:fire", "1:none,   ,2:none", "1:none, ,2:none",
+                "0x5:none", "1_0:none", "\u0661:none", "\uff15:none", "1.2.3:none", "1e:none", "e1:none", ".:none", "+:none", "-:none", "1e+:none",
+                "\xa01:none", "\u30001:none", "\u20001:none", "1\xa0:none", "\x1c1:none", "\x851:none", "1,5:none", "1:none,\xa0",
+                "\x1c", "\x1c\x1c",
+                # 第二个冒号之后才出现出招指令的键:宿主按第一个冒号切词(IndexOf),词是 "a:z" 不是 "z",不归"出招指令"、归格式
+                "1:a:z", "1:holdx:holdz", "1:none:buff", "1:a+b:z",
+                # NaN / 无穷大:宿主归在"越界"、这里归在"格式"(都是拒绝,只是类别词不同)
+                "NaN:jump", "Infinity:jump", "-Infinity:jump", "1:none,NaN:jump", "nan:none", "infinity:none", "+Infinity:none", "\u221e:none")),
+    ("WORD", ("1:", "1:fire", "1:Jump", "1:A", "1:b", "1:c", "1:e", "1:holdb", "1:holdi", "1:jump+", "1:+jump", "1:fire,abc",
+              "1:a ,2:b", "1: a", "1:a, 2:b", "1:left++right", "1:+", "1:++", "+1:+jump", "1:zz", "1:buffs", "1:Z", "1:BUFF", "1:HoldZ")),
+    ("RANGE", ("-0.001:none", "-1:jump", "3600.001:jump", "3601:none", "99999:jump", "1e400:jump", "1:none,3601:jump", "-1:none,5:jump",
+               "-1e400:none", "1e308:none", "3600.0000000000005:none", "-0.0000000000000001:none")),
+    ("BLANK", ("", " ", "   ", "\xa0", "\u3000", " \t\n\v\f\r", "\x85", " " * 600)),
+    ("ITEMS", (",", ",,,")),
+)
+
+
+def _keys_of_length(n: int) -> str:
+    """一项 "1.000…0:none"(值仍是 1 秒),整串恰好 n 个字符。"""
+    return "1." + "0" * (n - len("1.:none")) + ":none"
+
+
+def _t_keys_validate(t: _T, m) -> None:
+    v = m.validate_keys
+    reasons = {name: getattr(m, "KEYS_REASON_" + name) for name in ("BLANK", "LONG", "COMMAND", "FORMAT", "WORD", "ITEMS", "RANGE")}
+    t.check("上限是文档里的字面值:512 个字符、64 项、3600 秒", (m.KEYS_MAX_LENGTH, m.KEYS_MAX_ITEMS, m.KEYS_MAX_SECONDS) == (512, 64, 3600))
+    t.check("动作词白名单恰好是这 20 个(改表要有意识地同步改这里)",
+            set(m.KEYS_ACTION_WORDS) == {"left", "right", "up", "down", "attack", "jump", "a", "s", "d", "f", "g", "h", "none",
+                                         "holda", "holds", "holdd", "holdf", "holdg", "holdh", "holdx"} and len(m.KEYS_ACTION_WORDS) == 20)
+    t.check("出招指令的键恰好是 z、buff、holdz 三个,与白名单没有交集",
+            set(m.KEYS_COMMAND_WORDS) == {"z", "buff", "holdz"} and len(m.KEYS_COMMAND_WORDS) == 3
+            and not (set(m.KEYS_ACTION_WORDS) & set(m.KEYS_COMMAND_WORDS)))
+    t.check("透传旗标的名字", m.KEYS_FLAG == "-dnfonlineauto-keys")
+    t.check("七个类别词互不相同、都不是空串", len(set(reasons.values())) == 7 and all(reasons.values()))
+    t.check("样本表的条数(表缩了要有意识地改这里)", (len(_KEYS_ACCEPT), len(_KEYS_ACCEPT_EDGE), [len(s) for _, s in _KEYS_REJECT]) == (12, 36, [11, 48, 24, 12, 8, 2]))
+
+    for text, items in _KEYS_ACCEPT + _KEYS_ACCEPT_EDGE:
+        got = v(text)
+        t.check("接受:%s" % text.encode("unicode_escape").decode()[:70], got == (items, ""), str(got))
+    for name, samples in _KEYS_REJECT:
+        for text in samples:
+            got = v(text)
+            t.check("拒绝(%s):%s" % (name, text.encode("unicode_escape").decode()[:70]), got == (0, reasons[name]), str(got))
+    for word in m.KEYS_ACTION_WORDS:
+        t.check("白名单里的 %s 单独成项也被接受" % word, v("1:" + word) == (1, ""))
+    for word in ("Left", "LEFT", "up2", "attack1", "hold", "holdc", "holdb", "buffs", "zz", "Z", "jump ", " jump", "none\n"):
+        t.check("近似的词 %r 被拒(只认白名单里的原样)" % word, v("1:" + word) == (0, reasons["WORD"]))
+
+    # 长度与项数的边界(按 UTF-16 单元数算,与 string.Length 一致)
+    t.check("恰好 512 个字符被接受", len(_keys_of_length(512)) == 512 and v(_keys_of_length(512)) == (1, ""))
+    for n in (513, 600, 2000):
+        t.check("%d 个字符被拒:太长" % n, len(_keys_of_length(n)) == n and v(_keys_of_length(n)) == (0, reasons["LONG"]))
+    sixty_four = ",".join(["0:none"] * 64)
+    t.check("恰好 64 项被接受(靠项数拦、不靠长度拦)", len(sixty_four) <= 512 and v(sixty_four) == (64, ""))
+    t.check("65 项被拒:项数", len(sixty_four + ",0:none") <= 512 and v(sixty_four + ",0:none") == (0, reasons["ITEMS"]))
+    t.check("UTF-16 单元数算长度:253 个非 BMP 字符(260 个字符、513 个单元)被拒:太长", v("1:none," + "\U0001F600" * 253) == (0, reasons["LONG"]))
+    t.check("……252 个(259 个字符、511 个单元)不算太长(拒在格式上)", v("1:none," + "\U0001F600" * 252) == (0, reasons["FORMAT"]))
+    t.check("BMP 内的字符按个数算:505 个 é 不算太长、506 个太长", v("1:none," + "\u00e9" * 505) == (0, reasons["FORMAT"])
+            and v("1:none," + "\u00e9" * 506) == (0, reasons["LONG"]))
+
+    # 检查的先后顺序(与宿主一致):空白 → 长度 → 出招指令键 → 逐项解析(格式、动作词按项的先后) → 项数 → 时刻范围
+    t.check("顺序:空白先于太长(600 个空格是'空白')", v(" " * 600) == (0, reasons["BLANK"]))
+    t.check("顺序:太长先于出招指令键", v("1:z" + "," * 600) == (0, reasons["LONG"]))
+    t.check("顺序:出招指令键先于逐项解析(前一项有不认识的词、后一项有 z,报指令键)", v("1:bogus,2:z") == (0, reasons["COMMAND"]))
+    t.check("顺序:逐项解析按项的先后(第一个坏项决定类别)", v("abc,1:fire") == (0, reasons["FORMAT"]) and v("1:fire,abc") == (0, reasons["WORD"]))
+    t.check("顺序:逐项解析先于项数(64 项加一个坏词的项,报动作词)", v(sixty_four + ",1:fire") == (0, reasons["WORD"]))
+    t.check("顺序:项数先于时刻范围(65 项、最后一项越界,报项数)", v(sixty_four + ",3601:none") == (0, reasons["ITEMS"]))
+    t.check("时刻范围看所有项:最早的越界与最晚的越界各自被发现", v("-1:none,5:jump") == (0, reasons["RANGE"]) and v("1:none,3601:jump") == (0, reasons["RANGE"]))
+    t.check("时刻恰在 0 与 3600 的接受、3600 之外被拒", v("0:none,3600:none") == (2, "") and v("0:none,3600.0000000000005:none") == (0, reasons["RANGE"]))
+    t.check("出招指令键只看第一个冒号之后用 + 拆出的词:1:z:2 不是指令键(拒在格式),z:1 也不是", v("1:z:2")[1] == reasons["FORMAT"] and v("z:1")[1] == reasons["FORMAT"])
+
+    # .NET 的 char.IsWhiteSpace 全集(string.IsNullOrWhiteSpace 用它):下面 25 个码点是拿真 .NET 枚举全部 65536 个 char 核对出来的,
+    # 不能靠 Python 的 isspace 推(它多认 U+001C..U+001F)。表是数据,必须钉成字面集合,否则删一项测试跟着少一项。
+    net_ws = (0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+              0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000)
+    t.check(".NET 空白集恰好是这 25 个码点", len(net_ws) == 25 and sorted(ord(c) for c in m._NET_WHITESPACE) == list(net_ws)
+            and len(m._NET_WHITESPACE) == 25)
+    for cp in net_ws:
+        t.check("空白:U+%04X 单独成串被当作'空白'" % cp, v(chr(cp)) == (0, reasons["BLANK"]))
+        t.check("空白:U+%04X 重复成串仍是'空白'" % cp, v(chr(cp) * 3) == (0, reasons["BLANK"]))
+    for cp in (0x1C, 0x1D, 0x1E, 0x1F, 0x08, 0x0E, 0x7F, 0x84, 0x86, 0xA1, 0x180E, 0x1FFF, 0x200B, 0x200C, 0x200D, 0x2010, 0x2027, 0x202A,
+               0x202E, 0x2030, 0x205E, 0x2060, 0x2FFF, 0x3001, 0xFEFF):
+        t.check("非空白:U+%04X 单独成串不是'空白'(拒在格式上)" % cp, v(chr(cp)) == (0, reasons["FORMAT"]))
+
+    # 回显:返回值要么是 "" 要么是上面七个固定类别词之一;任何一条的类别词里都没有样本文本
+    every = [s for _, ss in _KEYS_REJECT for s in ss] + [s for s, _ in _KEYS_ACCEPT + _KEYS_ACCEPT_EDGE]
+    t.check("返回的原因只会是七个固定类别词或空串(绝不带样本里的文字)", all(v(s)[1] in set(reasons.values()) | {""} for s in every))
+    t.check("类别词里没有 secretmarker 这样的样本文字", all("secretmarker" not in r for r in reasons.values()))
+
+
+def _t_keys_presets(t: _T, m) -> None:
+    P = m.KEYS_PRESETS
+    t.check("预设名恰好是四个(改预设表要有意识地同步改这里)", set(P) == {"jump-shot", "buffs-1", "buffs-2", "aim"} and len(P) == 4)
+    t.check("预设要求的技能栏批次:buffs-1 = 1、buffs-2 = 2、其余不限",
+            {k: v.batch for k, v in P.items()} == {"jump-shot": None, "buffs-1": 1, "buffs-2": 2, "aim": None})
+    for name, p in sorted(P.items()):
+        items, reason = m.validate_keys(p.text)
+        t.check("预设 %s 通过宿主同一套校验" % name, reason == "" and items >= 1, reason)
+        parts = p.text.split(",")
+        times = [float(x.split(":")[0]) for x in parts]
+        words = [x.split(":")[1].split("+") for x in parts]
+        t.check("预设 %s:项数在 1..64、文本 ≤ 512 字符" % name, items == len(parts) and 1 <= items <= m.KEYS_MAX_ITEMS and len(p.text) <= m.KEYS_MAX_LENGTH)
+        t.check("预设 %s:时刻严格递增、都在 0..3600 秒" % name, all(a < b for a, b in zip(times, times[1:])) and times[0] >= 0 and times[-1] <= 3600)
+        t.check("预设 %s:第一项是 none(站定)、最后一项是 none(松开所有键)" % name, words[0] == ["none"] and words[-1] == ["none"])
+        t.check("预设 %s:只用白名单里的词、没有出招指令键" % name, all(w in m.KEYS_ACTION_WORDS for ws in words for w in ws))
+        t.check("预设 %s:有说明文字" % name, isinstance(p.what, str) and p.what.strip() != "")
+    # 各预设的形状(设想的场景;时刻只管相对关系,不钉绝对数值——绝对文本在下面逐字钉住)
+    skill_words = ("a", "s", "d", "f", "g", "h")
+    for name in ("buffs-1", "buffs-2"):
+        parts = [x.split(":") for x in P[name].text.split(",")]
+        times = [float(a) for a, _ in parts]
+        flat = [b.split("+")[0] for _, b in parts]               # 每一项的第一个词
+        every = [w for _, b in parts for w in b.split("+")]      # 每一项的全部词
+        idx_skill = [i for i, w in enumerate(flat) if w in skill_words]
+        idx_jump = [i for i, w in enumerate(flat) if w == "jump"]
+        idx_attack = [i for i, w in enumerate(flat) if w == "attack"]
+        t.check("预设 %s:技能栏主行 a s d f g 各按一次、按这个顺序;h 不按(夹具主角的蓝不够,放不出)" % name,
+                [flat[i] for i in idx_skill] == ["a", "s", "d", "f", "g"] and "h" not in every)
+        t.check("预设 %s:相邻两个技能键至少隔 1.2 秒(留够施法动作)" % name,
+                len(idx_skill) == 5 and all(times[b] - times[a] >= 1.2 - 1e-9 for a, b in zip(idx_skill, idx_skill[1:])))
+        t.check("预设 %s:只有一对起跳(两个 jump,间隔 ≤ 0.3 秒,第二个是冗余拍),在最后一个技能键之后" % name,
+                len(idx_jump) == 2 and 0 < times[idx_jump[1]] - times[idx_jump[0]] <= 0.3 + 1e-9
+                and len(idx_skill) == 5 and idx_skill[-1] < idx_jump[0])
+        t.check("预设 %s:起跳比最后一个技能键晚 1.2 秒以上(施法放完才跳:施法中按跳会被吃掉)、不拖过 3 秒(要赶在怪贴身之前)" % name,
+                len(idx_jump) == 2 and len(idx_skill) == 5
+                and 1.2 - 1e-9 <= times[idx_jump[0]] - times[idx_skill[-1]] <= 3.0 + 1e-9)
+        t.check("预设 %s:攻击边沿也是一对(两个 attack+holdx,间隔 ≤ 0.5 秒),都在起跳之后;不夹带别的攻击写法" % name,
+                [b for _, b in parts if "attack" in b.split("+")] == ["attack+holdx", "attack+holdx"]
+                and len(idx_attack) == 2 and len(idx_jump) == 2 and idx_jump[-1] < idx_attack[0]
+                and 0 < times[idx_attack[1]] - times[idx_attack[0]] <= 0.5 + 1e-9)
+        t.check("预设 %s:第一个攻击边沿比第一个起跳晚 0.3 到 0.6 秒(蹲姿过后、落地之前;蹲姿里的攻击边沿不认)" % name,
+                len(idx_jump) == 2 and len(idx_attack) == 2
+                and 0.3 - 1e-9 <= times[idx_attack[0]] - times[idx_jump[0]] <= 0.6 + 1e-9)
+        t.check("预设 %s:最后一项 none 比最后一个攻击边沿晚 1.5 秒以上(空中序列与落地的连发都在时间表里)" % name,
+                len(idx_attack) == 2 and times[-1] - times[idx_attack[-1]] >= 1.5 - 1e-9)
+        t.check("预设 %s:不走位(没有 left right up down),只用 none a s d f g jump attack holdx" % name,
+                all(w in ("none", "a", "s", "d", "f", "g", "jump", "attack", "holdx") for w in every))
+    flat = [x.split(":")[1] for x in P["jump-shot"].text.split(",")]
+    t.check("预设 jump-shot:有跳、跳之后紧跟 attack+holdx(空中序列靠攻击键按住才会续发,只给边沿会停在第一发),没有技能键",
+            "jump" in flat and all(flat[i + 1] == "attack+holdx" for i, w in enumerate(flat) if w == "jump")
+            and not any(w in ("a", "s", "d", "f", "g", "h") for ws in flat for w in ws.split("+")))
+    # 起跳前主角必须是闲着的(站、走、跑):地面连发链进行中或收尾时、施法中、受击时按跳,边沿都会被吃掉(实跑 R1 的 9.0 项、R2 的 10.2 项、R3 的 12.0 项都是这样没跳成)。
+    # jump-shot:每个 jump 前一项必须是 none;而且除了紧跟在开头那个 none 之后的第一跳(那时还什么都没做过),两项之间至少隔 2 秒(链松开攻击键之后还要收尾)。
+    # buffs 预设的起跳排在最后一次施法之后、怪贴身之前,形状在上面的循环里钉(施法之后 1.2 秒以上、起跳与攻击各一对冗余拍)。
+    for name in ("jump-shot",):
+        items = [x.split(":") for x in P[name].text.split(",")]
+        gaps_ok = all(items[i - 1][1] == "none" and (i == 1 or float(items[i][0]) - float(items[i - 1][0]) >= 2.0)
+                      for i, (_, w) in enumerate(items) if w == "jump" and i >= 1)
+        t.check("预设 %s:每个 jump 的前一项是 none、且(开头那一跳之外)隔 2 秒以上(主角闲着才起跳)" % name,
+                gaps_ok and any(w == "jump" for _, w in items) and items[0][1] != "jump")
+    # 字面钉住四个预设的原文与批次(改预设要有意识地同步改这里;数据驱动的循环会随预设表一起缩水,所以不能只靠上面的逐项循环)
+    t.check("四个预设的文本逐字钉住", {k: v.text for k, v in P.items()} == {
+        "jump-shot": "0.3:none,0.6:jump,0.9:attack+holdx,2.9:none,5:jump,5.3:attack+holdx,7.3:none",
+        "buffs-1": "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:jump,6.75:jump,6.9:attack+holdx,7.2:attack+holdx,9.2:none",
+        "buffs-2": "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:jump,6.75:jump,6.9:attack+holdx,7.2:attack+holdx,9.2:none",
+        "aim": "0.3:none,0.5:attack+holdx,10:none",
+    })
+    flat = [x.split(":")[1] for x in P["aim"].text.split(",")]
+    t.check("预设 aim:站定后按住攻击(attack+holdx),没有跳、没有技能键、没有走位",
+            "attack+holdx" in flat and not any(w in ("jump", "left", "right", "up", "down", "a", "s", "d", "f", "g", "h") for ws in flat for w in ws.split("+")))
+    t.check("说明文字(一行):预设名列在帮助文本里", all(name in m.USAGE_TEXT for name in P) and "--keys-preset" in m.USAGE_TEXT and "--keys " in m.USAGE_TEXT
+            and "心跳钟" in m.USAGE_TEXT)
+    # 帮助文本里这两个选项的整条写法(按行首的完整选项名钉住,不是子串:--keys-presets 这样的错写不能蒙混过去)
+    lines = m.USAGE_TEXT.splitlines()
+    t.check("帮助文本里 --keys 与 --keys-preset 各有一条以完整选项名开头的行(选项名后面跟空格)",
+            sum(1 for ln in lines if ln.startswith('  --keys "')) == 1 and sum(1 for ln in lines if ln.startswith("  --keys-preset NAME ")) == 1)
+    t.check("帮助文本里提到 4 个预设名、与预设表一一对应、没有多出来的 -- 名字",
+            all(("--keys-preset NAME" in m.USAGE_TEXT) and name in m.USAGE_TEXT for name in P)
+            and "--keys-presets" not in m.USAGE_TEXT and "--key " not in m.USAGE_TEXT)
+
+
+def _t_keys_parse(t: _T, m) -> None:
+    def good(args: List[str]):
+        try:
+            return m.parse_cli(args)
+        except m.UsageError as exc:
+            t.check("应当通过却被拒:%s" % " ".join(args)[:70], False, str(exc))
+            return None
+
+    def err(args: List[str]):
+        return _raises(m.UsageError, m.parse_cli, args)
+
+    auto = ["--mode", "auto"]
+    base_pt = ["-dnfonlineauto-char", "0", "-dnfonlineauto-settle", "retry,town", "-dnfonlinemaxdungeonseconds", "90", "-dnfquitafter", "100"]
+    c = good(auto)
+    t.check("没给按键时间表:keys、keys_items、keys_preset 都是缺省值,透传里没有旗标",
+            c is not None and (c.keys, c.keys_items, c.keys_preset) == ("", 0, "") and m.KEYS_FLAG not in m.player_passthru(c)
+            and m.player_passthru(c) == ["-dnfonlineauto"] + base_pt)
+    t.check("Config 的缺省值", (m.Config().keys, m.Config().keys_items, m.Config().keys_preset) == ("", 0, ""))
+    c = good(auto + ["--keys", _KEYS_SAMPLE])
+    t.check("--keys:原文原样存下、项数 4、没有预设名", c is not None and c.keys == _KEYS_SAMPLE and c.keys_items == 4 and c.keys_preset == "")
+    pt = m.player_passthru(c) if c is not None else []
+    t.check("透传:-dnfonlineauto 之后紧跟旗标与时间表(单独一个参数),整条与字面期望一致",
+            pt == ["-dnfonlineauto", "-dnfonlineauto-keys", _KEYS_SAMPLE] + base_pt, str(pt))
+    t.check("透传里旗标恰好一次、没有带 = 的写法、时间表文本恰好出现一次",
+            pt.count("-dnfonlineauto-keys") == 1 and not any(x.startswith("-dnfonlineauto-keys=") for x in pt) and pt.count(_KEYS_SAMPLE) == 1)
+    t.check("--keys=… 的等号写法同样可用(含以负零开头的)", (good(auto + ["--keys=" + _KEYS_SAMPLE]) or m.Config()).keys == _KEYS_SAMPLE
+            and (good(auto + ["--keys=-0:none"]) or m.Config()).keys == "-0:none")
+    t.check("--keys 写了两遍:取最后一个(并且按最后一个校验)",
+            (good(auto + ["--keys", "1:z", "--keys", "0:none"]) or m.Config()).keys == "0:none" and err(auto + ["--keys", "0:none", "--keys", "1:z"]) is not None)
+    c = good(auto + ["--keys", "1:none", "--settle", "town", "--run-cap", "30", "--kill-limit", "3", "--start-room-only", "--no-damage"])
+    t.check("与别的无人值守选项同用:旗标仍紧跟 -dnfonlineauto、整条顺序不变",
+            c is not None and m.player_passthru(c) == [
+                "-dnfonlineauto", "-dnfonlineauto-keys", "1:none", "-dnfonlineauto-char", "0", "-dnfonlineauto-settle", "town",
+                "-dnfonlinemaxdungeonseconds", "30", "-dnfonlineauto-killlimit", "3", "-dnfonlineauto-startroomonly", "-dnfquitafter", "100",
+                "-dnfnodamage"])
+
+    # 预设
+    for name, p in sorted(m.KEYS_PRESETS.items()):
+        batch_args = ["--batch", str(p.batch)] if p.batch else []
+        c = good(auto + ["--keys-preset", name] + batch_args)
+        t.check("预设 %s:keys 就是预设表里的文本、项数对、记下预设名" % name,
+                c is not None and c.keys == p.text and c.keys_items == len(p.text.split(",")) and c.keys_preset == name)
+        t.check("预设 %s:透传里旗标恰好一次、值就是预设文本" % name,
+                c is not None and m.player_passthru(c)[:3] == ["-dnfonlineauto", "-dnfonlineauto-keys", p.text] and m.player_passthru(c).count("-dnfonlineauto-keys") == 1)
+    t.check("buffs-1 不写 --batch(默认 1)可用", good(auto + ["--keys-preset", "buffs-1"]) is not None)
+    t.check("buffs-1 配 --batch 1 可用", good(auto + ["--keys-preset", "buffs-1", "--batch", "1"]) is not None)
+    t.check("buffs-1 配 --batch 2 被拒", err(auto + ["--keys-preset", "buffs-1", "--batch", "2"]) is not None)
+    t.check("buffs-2 不写 --batch(默认 1)被拒", err(auto + ["--keys-preset", "buffs-2"]) is not None)
+    t.check("buffs-2 配 --batch 1 被拒", err(auto + ["--keys-preset", "buffs-2", "--batch", "1"]) is not None)
+    t.check("buffs-2 配 --batch 2 可用", good(auto + ["--keys-preset", "buffs-2", "--batch", "2"]) is not None)
+    t.check("jump-shot、aim 配哪个批次都可用", all(good(auto + ["--keys-preset", n, "--batch", b]) is not None
+                                             for n in ("jump-shot", "aim") for b in ("1", "2")))
+    e = err(auto + ["--keys-preset", "buffs-2"])
+    t.check("批次对不上的提示里写明该配 --batch 2", e is not None and "--batch 2" in str(e) and "buffs-2" in str(e))
+
+    def batch_of(args):
+        c = good(args)
+        return None if c is None else c.batch
+    t.check("预设不改技能栏批次:不限批次的预设不写 --batch 是 1、写 --batch 2 是 2;buffs-1 是 1、buffs-2 配 --batch 2 是 2",
+            batch_of(auto + ["--keys-preset", "jump-shot"]) == 1 and batch_of(auto + ["--keys-preset", "jump-shot", "--batch", "2"]) == 2
+            and batch_of(auto + ["--keys-preset", "aim"]) == 1 and batch_of(auto + ["--keys-preset", "aim", "--batch", "2"]) == 2
+            and batch_of(auto + ["--keys-preset", "buffs-1"]) == 1 and batch_of(auto + ["--keys-preset", "buffs-2", "--batch", "2"]) == 2)
+
+    # 互斥、模式
+    t.check("--keys 与 --keys-preset 不能同用(即便两个都合格)", err(auto + ["--keys", _KEYS_SAMPLE, "--keys-preset", "aim"]) is not None)
+    t.check("手动模式没有 --keys / --keys-preset", err(["--keys", _KEYS_SAMPLE]) is not None and err(["--keys-preset", "aim"]) is not None)
+    e = err(["--keys", _KEYS_SAMPLE])
+    t.check("手动模式的提示点名 --keys 且不回显时间表", e is not None and "--keys" in str(e) and _KEYS_SAMPLE not in str(e))
+    t.check("--town-only 不能同用 --keys / --keys-preset(宿主也是 BadCombo)",
+            err(auto + ["--town-only", "--keys", _KEYS_SAMPLE]) is not None and err(auto + ["--town-only", "--keys-preset", "aim"]) is not None)
+    t.check("--town-only 单独、--keys 单独都可以", good(auto + ["--town-only"]) is not None and good(auto + ["--keys", _KEYS_SAMPLE]) is not None)
+
+    # 报错不回显
+    marker = "7.31:holdz+secretmarker"
+    for label, args in (("出招指令键", auto + ["--keys", marker]), ("空串", auto + ["--keys", ""]), ("太长", auto + ["--keys", _keys_of_length(600)]),
+                        ("格式不对", auto + ["--keys", "xsecretmarkerx"]), ("不认识的词", auto + ["--keys", "5:secretmarker"]),
+                        ("越界", auto + ["--keys", "99999:none"]), ("手动模式", ["--keys", marker])):
+        e = err(args)
+        t.check("--keys 报错(%s):退出走用法错误、消息里没有样本文字" % label, e is not None and "secretmarker" not in str(e) and marker not in str(e), str(e)[:100])
+    e = err(auto + ["--keys", marker])
+    t.check("--keys 报错:消息里是类别词(出招指令的键)", e is not None and m.KEYS_REASON_COMMAND in str(e))
+    e = err(auto + ["--keys", _keys_of_length(600)])
+    t.check("--keys 报错:太长、消息里没有那一长串", e is not None and m.KEYS_REASON_LONG in str(e) and "0000000000" not in str(e))
+    e = err(auto + ["--keys-preset", "no-such-preset-zzz"])
+    t.check("--keys-preset 未知名字:列出可用的预设名、不回显写错的名字", e is not None and all(n in str(e) for n in m.KEYS_PRESETS) and "no-such-preset-zzz" not in str(e))
+    t.check("--keys-preset 空串被拒", err(auto + ["--keys-preset", ""]) is not None)
+    with _patched(m, KEYS_PRESETS={"aim": m.KeyPreset(None, "1:z", "写坏的预设")}):
+        e = err(auto + ["--keys-preset", "aim"])
+        t.check("预设表写坏了(含指令键)也会被同一道校验挡住、不回显文本", e is not None and "没通过校验" in str(e) and m.KEYS_REASON_COMMAND in str(e) and "1:z" not in str(e))
+    # 经 main:退出码 2、提示在 stderr、不回显
+    es = io.StringIO()
+    so = io.StringIO()
+    with contextlib.redirect_stderr(es), contextlib.redirect_stdout(so):
+        rc = m.main(auto + ["--keys", marker, "--dry-run"])
+    t.check("main:--keys 不合格 → 退出码 2、stderr 有提示、stdout 与 stderr 都没有样本文字",
+            rc == 2 and "错误" in es.getvalue() and "secretmarker" not in es.getvalue() + so.getvalue() and so.getvalue() == "")
+
+
+def _t_keys_guard(t: _T, m) -> None:
+    text = _KEYS_SAMPLE
+    with _tmpdir() as base:
+        repo, _ = _fake_repo(base)
+        devroot = base / "devroot"
+        devroot.mkdir()
+        cfg = m.parse_cli(["--mode", "auto", "--keys", text])
+        argv = m.launcher_argv(cfg, repo, str(devroot), 5001, 5002, "")
+        plain = m.launcher_argv(m.parse_cli(["--mode", "auto"]), repo, str(devroot), 5001, 5002, "")
+
+        def chk(a, **kw):
+            return m.check_launcher_argv(a, str(devroot), 5001, 5002, repo, **kw)
+
+        def hits(a, **kw) -> List[str]:
+            return [p for p in chk(a, **kw) if "-dnfonlineauto-keys" in p]
+
+        sep = argv.index("--")
+        flag = argv.index("-dnfonlineauto-keys")
+        t.check("夹具:命令里 -- 之后 -dnfonlineauto、旗标、时间表依次相邻", argv[sep + 1:sep + 4] == ["-dnfonlineauto", "-dnfonlineauto-keys", text] and flag == sep + 2)
+        t.check("放行:allowed_keys 就是命令里那份时间表 → 没有任何违规", chk(argv, allowed_keys=text) == [])
+        t.check("keys_exemption 返回的恰是旗标那一个下标", m.keys_exemption(argv, text) == frozenset({flag}))
+        got = hits(argv)
+        t.check("不放行:没给 allowed_keys → 违规里有旗标这一条(恰好一条)、消息里没有时间表文本", len(got) == 1 and text not in got[0] and chk(argv) == got, str(got))
+        t.check("不放行:allowed_keys 与命令里的值不同", len(hits(argv, allowed_keys="5:none")) == 1 and m.keys_exemption(argv, "5:none") == frozenset())
+        bad_argv = argv[:flag + 1] + ["1:z"] + argv[flag + 2:]
+        t.check("不放行:allowed_keys 自己不过校验(命令里也是同一份坏文本)", len(hits(bad_argv, allowed_keys="1:z")) == 1 and m.keys_exemption(bad_argv, "1:z") == frozenset())
+        t.check("不放行:allowed_keys 是空串", len(hits(argv, allowed_keys="")) == 1)
+        t.check("不放行:重复出现(再追加一对)——两处都不放行", len(hits(argv + ["-dnfonlineauto-keys", text], allowed_keys=text)) == 2
+                and m.keys_exemption(argv + ["-dnfonlineauto-keys", text], text) == frozenset())
+        t.check("不放行:另有一处带 = 的写法", len(hits(argv + ["-dnfonlineauto-keys=" + text], allowed_keys=text)) >= 1
+                and m.keys_exemption(argv + ["-dnfonlineauto-keys=" + text], text) == frozenset())
+        eq_only = argv[:flag] + ["-dnfonlineauto-keys=" + text] + argv[flag + 2:]
+        t.check("不放行:只有带 = 的写法(即便值对)", len(hits(eq_only, allowed_keys=text)) == 1 and m.keys_exemption(eq_only, text) == frozenset())
+        eq_then_text = argv[:flag] + ["-dnfonlineauto-keys=" + text, text] + argv[flag + 2:]  # 带 = 的写法,后面又跟着一个恰好等于时间表的 token
+        t.check("不放行:带 = 的写法后面紧跟着恰好等于时间表的 token(前面是 -dnfonlineauto、在 -- 之后、只出现一次)",
+                eq_then_text.count("-dnfonlineauto-keys") == 0 and sum(1 for x in eq_then_text if x.startswith("-dnfonlineauto-keys=")) == 1
+                and len(hits(eq_then_text, allowed_keys=text)) == 1 and m.keys_exemption(eq_then_text, text) == frozenset())
+        end = argv[:flag] + argv[flag + 2:] + ["-dnfonlineauto-keys", text]  # 旗标对挪到了末尾:它前面不是 -dnfonlineauto
+        t.check("不放行:旗标没有紧跟在 -dnfonlineauto 后面(挪到了末尾)", len(hits(end, allowed_keys=text)) == 1 and m.keys_exemption(end, text) == frozenset())
+        before_sep = argv[:sep] + ["-dnfonlineauto", "-dnfonlineauto-keys", text, "--"] + argv[sep + 1:flag] + argv[flag + 2:]  # 旗标对只在 -- 之前
+        t.check("不放行:旗标在 -- 之前(前面仍是 -dnfonlineauto、值也对)", before_sep.count("-dnfonlineauto-keys") == 1 and before_sep.index("-dnfonlineauto-keys") < before_sep.index("--")
+                and len(hits(before_sep, allowed_keys=text)) == 1 and m.keys_exemption(before_sep, text) == frozenset())
+        no_sep = argv[:sep] + ["-dnfonlineauto", "-dnfonlineauto-keys", text]  # 没有 --
+        t.check("不放行:命令里没有 --", "--" not in no_sep and len(hits(no_sep, allowed_keys=text)) == 1 and m.keys_exemption(no_sep, text) == frozenset())
+        no_value = argv[:flag + 1]
+        t.check("不放行:旗标后面没有值(旗标是最后一个 token)", len(hits(no_value, allowed_keys=text)) == 1 and m.keys_exemption(no_value, text) == frozenset())
+        after_char = argv[:sep + 1] + ["-dnfonlineauto", "-dnfonlineauto-char", "0", "-dnfonlineauto-keys", text]
+        t.check("不放行:前一个 token 是别的参数(-dnfonlineauto-char 的值 0)", len(hits(after_char, allowed_keys=text)) == 1)
+        t.check("放行只对那一个下标:别的被禁止的参数照样被拒", any("-dnfdir" in p for p in chk(argv + ["-dnfdir", "/x"], allowed_keys=text))
+                and not hits(argv + ["-dnfdir", "/x"], allowed_keys=text))
+        t.check("命令里没有旗标时,给了 allowed_keys 也不添乱", chk(plain, allowed_keys=text) == [] and m.keys_exemption(plain, text) == frozenset())
+        t.check("没有 -- 时 keys_exemption 不出错", m.keys_exemption(["bash", "x"], text) == frozenset() and m.keys_exemption(argv, None) == frozenset())
+
+        calls: List[object] = []
+
+        def stub(a):
+            calls.append(a)
+            return "PLAYER"
+
+        t.check("guarded_launch 带 allowed_keys:合格,启动一次", m.guarded_launch(argv, str(devroot), 5001, 5002, repo, stub, allowed_keys=text) == "PLAYER"
+                and len(calls) == 1)
+        before = len(calls)
+        e = _raises(m.RunError, m.guarded_launch, argv, str(devroot), 5001, 5002, repo, stub)
+        t.check("guarded_launch 没给 allowed_keys:拒绝启动、退出码 2、没调用 spawn、消息里没有时间表", e is not None and e.code == 2 and len(calls) == before
+                and "-dnfonlineauto-keys" in str(e) and text not in str(e))
+        e = _raises(m.RunError, m.guarded_launch, argv, str(devroot), 5001, 5002, repo, stub, allowed_keys="5:none")
+        t.check("guarded_launch 的 allowed_keys 对不上:同样拒绝", e is not None and e.code == 2 and len(calls) == before)
+        e = _raises(m.RunError, m.guarded_launch, _without(argv, "--netroot"), str(devroot), 5001, 5002, repo, stub, allowed_keys=text)
+        t.check("放行时间表不影响别的护栏:缺 --netroot 仍被拒", e is not None and e.code == 2 and len(calls) == before)
+
+
+_KEYS_LOG = """\
+DNF_ONLINE stage=town event=ready
+DNF_ONLINE_AUTO keys items=4
+DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=0
+DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=1 air=1
+DNF_ONLINE stage=dungeon event=muzzle flashes=1 extras=0 missing=0
+DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=1
+DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=1
+DNF_ONLINE stage=dungeon event=muzzle flashes=3 extras=2 missing=1
+DNF_ONLINE_AUTO keys items=4
+"""
+
+# 不该被数的:缺前缀、缺字段、数字写成字母、别的阶段
+_KEYS_NOISE = """\
+keys items=3
+DNF_ONLINE_AUTO keys items=
+DNF_ONLINE_AUTO keys items=x
+DNF_ONLINE_AUTO keys=3
+event=muzzle flashes=1 extras=0 missing=0
+DNF_ONLINE stage=dungeon event=muzzle flashes=1 extras=0
+DNF_ONLINE stage=dungeon event=muzzle flashes=a extras=0 missing=0
+DNF_ONLINE stage=town event=muzzle flashes=9 extras=9 missing=9
+DNF_ONLINE stage=dungeon event=muzzle flashes=1 missing=0 extras=0
+DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=1 air=2
+"""
+
+
+def _muzzle_text(rows: Sequence[Tuple[int, int, int]]) -> str:
+    return "".join("DNF_ONLINE stage=dungeon event=muzzle flashes=%d extras=%d missing=%d\n" % r for r in rows)
+
+
+def _t_keys_summary(t: _T, m) -> None:
+    info = m.summarize_log(_KEYS_LOG)
+    t.check("日志摘要:两条回执、项数都是 4", info["keys_receipts"] == [4, 4], str(info["keys_receipts"]))
+    t.check("日志摘要:枪弹 4 条(命中 1、地面 1、跳射 3)", (info["gunshots"], info["gunshot_hits"], info["gunshot_ground"], info["gunshot_air"]) == (4, 1, 1, 3))
+    t.check("日志摘要:枪口火光行 2 条、最后一条是 (3, 2, 1)、累计数单调不减", info["muzzle_lines"] == 2 and info["muzzle_last"] == (3, 2, 1)
+            and info["muzzle_monotonic"] is True)
+    noise = m.summarize_log(_KEYS_NOISE)
+    t.check("日志摘要:缺前缀、缺字段、写成字母、别的阶段的行都不被数(回执 0、火光 0 条、没有最后一条)",
+            noise["keys_receipts"] == [] and noise["muzzle_lines"] == 0 and noise["muzzle_last"] is None and noise["gunshots"] == 0, str(noise))
+    empty = m.summarize_log("")
+    t.check("空日志:没有回执、没有火光行、单调(空真)", empty["keys_receipts"] == [] and empty["muzzle_lines"] == 0 and empty["muzzle_last"] is None
+            and empty["muzzle_monotonic"] is True)
+    one = m.summarize_log(_muzzle_text([(2, 1, 1)]))
+    t.check("只有一条火光行:最后一条就是它、单调", one["muzzle_lines"] == 1 and one["muzzle_last"] == (2, 1, 1) and one["muzzle_monotonic"] is True)
+    big = m.summarize_log(_muzzle_text([(9, 99, 999), (10, 100, 1000), (12, 345, 6789)]))
+    t.check("火光行的数字不止一位:三个数各自取全,9→10 按数值比较不算下降", big["muzzle_lines"] == 3 and big["muzzle_last"] == (12, 345, 6789)
+            and big["muzzle_monotonic"] is True, str(big))
+    for field, rows in (("flashes", [(12, 0, 0)]), ("extras", [(0, 345, 0)]), ("missing", [(0, 0, 6789)])):
+        r = m.summarize_log(_muzzle_text(rows))
+        t.check("火光行的 %s 是多位数:整条被认出、数取全" % field, r["muzzle_lines"] == 1 and r["muzzle_last"] == rows[0], str(r))
+    bigdown = m.summarize_log(_muzzle_text([(10, 100, 1000), (9, 99, 999)]))
+    t.check("火光行的数字不止一位:10→9 算下降(按数值,不是按字符串)", bigdown["muzzle_monotonic"] is False and bigdown["muzzle_last"] == (9, 99, 999), str(bigdown))
+    big_fmt = m.format_summary(big, 0, 0, "播放器自己退出", 0)
+    t.check("摘要:多位数的三个累计数原样写出", any(l == "  枪口火光计数行(event=muzzle): 3 条;最后一条 flashes=12 extras=345 missing=6789;累计数单调不减" for l in big_fmt),
+            "\n".join(big_fmt))
+    for label, rows, mono in (("三个数都上升", [(1, 0, 0), (2, 1, 0), (2, 1, 3)], True), ("原样重复", [(1, 0, 0), (1, 0, 0)], True),
+                              ("flashes 下降", [(2, 0, 0), (1, 0, 0)], False), ("extras 下降", [(1, 2, 0), (1, 1, 0)], False),
+                              ("missing 下降", [(1, 0, 2), (1, 0, 1)], False), ("先升后降(最后一条不是最大)", [(5, 0, 0), (3, 0, 0)], False),
+                              ("中间降一下又回升", [(3, 0, 0), (2, 0, 0), (4, 0, 0)], False)):
+        r = m.summarize_log(_muzzle_text(rows))
+        t.check("火光累计数单调性:%s → %s" % (label, "单调" if mono else "有下降"), r["muzzle_monotonic"] is mono and r["muzzle_last"] == rows[-1]
+                and r["muzzle_lines"] == len(rows))
+
+    lines = m.format_summary(info, 7, 0, "播放器自己退出", 0, keys_items=4)
+    joined = "\n".join(lines)
+    t.check("摘要:按键时间表一行——给了 4 项、回执 2 次、与给的一致",
+            any(l.startswith("  按键时间表: 给了 4 项,回执 2 次(每次 items=4,与给的一致)") for l in lines), joined)
+    t.check("摘要:枪口火光行——2 条、最后一条三个累计数、单调不减",
+            any(l == "  枪口火光计数行(event=muzzle): 2 条;最后一条 flashes=3 extras=2 missing=1;累计数单调不减" for l in lines), joined)
+    t.check("摘要:枪弹日志行里的跳射数是 air=1 的行数(3)", any("枪弹日志: 共 4 条(命中 1、地面连段 1、跳射 3)" in l for l in lines), joined)
+    t.check("摘要:时间表的文字不会出现(只有项数)", "none" not in "\n".join(l for l in lines if "按键时间表" in l))
+    down = m.format_summary(m.summarize_log(_muzzle_text([(2, 0, 0), (1, 0, 0)])), 0, 0, "播放器自己退出", 0)
+    t.check("摘要:火光累计数下降时明确标出", any("出现过下降(不该有)" in l and "flashes=1" in l for l in down), "\n".join(down))
+    none_muzzle = m.format_summary(m.summarize_log(""), 0, 0, "播放器自己退出", 0)
+    t.check("摘要:没有火光行时写明'没有'", any(l == "  枪口火光计数行(event=muzzle): 没有(没开过火,或这版播放器没有这条日志)" for l in none_muzzle), "\n".join(none_muzzle))
+    no_muzzle_text = "  枪口火光计数行(event=muzzle): 没有(没开过火,或这版播放器没有这条日志)"
+    t.check("火光行摘要的两道防护:条数为 0、或没有最后一条,都写'没有'(不抛异常);键缺失也一样",
+            m.format_muzzle_line({"muzzle_lines": 0, "muzzle_last": (1, 2, 3)}) == no_muzzle_text
+            and m.format_muzzle_line({"muzzle_lines": 2, "muzzle_last": None}) == no_muzzle_text
+            and m.format_muzzle_line({}) == no_muzzle_text)
+    t.check("摘要:没给时间表又没有回执 → 没有'按键时间表'这一行(与没有这个功能时一样)", not any("按键时间表" in l for l in none_muzzle))
+    no_receipt = m.format_summary(m.summarize_log(_muzzle_text([(1, 0, 0)])), 0, 0, "播放器自己退出", 0, keys_items=4)
+    t.check("摘要:给了时间表却没有回执 → 明确标出'没有回执'、'旧快照'、'按失败算'",
+            any("给了 4 项,但日志里没有回执" in l and "旧快照" in l and "按失败算" in l for l in no_receipt), "\n".join(no_receipt))
+    wrong = m.format_summary(m.summarize_log("DNF_ONLINE_AUTO keys items=3\nDNF_ONLINE_AUTO keys items=4\nDNF_ONLINE_AUTO keys items=3\n"), 0, 0,
+                             "播放器自己退出", 0, keys_items=4)
+    t.check("摘要:回执的项数与给的不符 → 标出不符的项数(去重)与按失败算",
+            any("给了 4 项,回执 3 次,但其中有项数 3,与给的不符" in l and "按失败算" in l for l in wrong), "\n".join(wrong))
+    extra = m.format_summary(info, 0, 0, "播放器自己退出", 0)
+    t.check("摘要:没给时间表却有回执 → 标出'不该出现'", any("没给,但日志里有回执 2 次(不该出现)" in l for l in extra), "\n".join(extra))
+    t.check("摘要:format_summary 不带 keys_items 的旧调用方式仍然可用(位置参数五个)", m.format_summary(info, 7, 0, "播放器自己退出", 0)[0] == "== 摘要(只有个数与枚举词) ==")
+
+    ok = m.keys_receipt_ok
+    for label, receipts, items, want in (("每条都对", [4, 4], 4, True), ("一条都没有", [], 4, False), ("有一条不对", [4, 3], 4, False),
+                                         ("全不对", [3], 4, False), ("没给时间表、有回执", [4], 0, True), ("没给时间表、没回执", [], 0, True),
+                                         ("单条正确", [4], 4, True)):
+        t.check("回执核对:%s → %s" % (label, want), ok({"keys_receipts": receipts}, items) is want)
+    t.check("回执核对:info 里没有 keys_receipts 键也不出错(当作没有)", ok({}, 4) is False and ok({}, 0) is True)
+
+
+def _t_keys_run(t: _T, m) -> None:
+    saved_names = {n: getattr(m, n) for n in ("Session", "build_projects", "pick_fixture", "start_fake_server", "lsof_listeners", "verify_loopback",
+                                               "process_guard", "guarded_launch", "supervise", "save_artifacts", "kill_group")}
+    items = len(_KEYS_SAMPLE.split(","))
+    receipt = "DNF_ONLINE_AUTO keys items=%d\n" % items
+    shots = "DNF_ONLINE stage=dungeon event=gunshot job=2 gun=0 hit=0 air=1\nDNF_ONLINE stage=dungeon event=muzzle flashes=1 extras=0 missing=0\n"
+    recs: List = []
+    with _tmpdir() as base:
+        def run_case(*a, **k):
+            rec = _run_rig(m, base, *a, **k)
+            recs.append(rec)
+            return rec
+
+        def tmp_gone(rec) -> bool:
+            return len(rec.tmps) == 1 and not os.path.exists(rec.tmps[0])
+
+        ok = run_case("keys-ok", ["--mode", "auto", "--keys", _KEYS_SAMPLE], player_log=receipt + shots)
+        t.check("--keys 一轮(有回执):退出码 0", ok.rc == 0, str(ok.rc))
+        argv = ok.guarded[0][0] if ok.guarded else []
+        sep = argv.index("--") if "--" in argv else -1
+        t.check("播放器命令:-- 之后 -dnfonlineauto 紧跟旗标与时间表(单独一个参数)", sep >= 0 and argv[sep + 1:sep + 4] == ["-dnfonlineauto", "-dnfonlineauto-keys", _KEYS_SAMPLE], str(argv[-14:]))
+        t.check("播放器命令里旗标恰好一次、时间表文本恰好出现一次", argv.count("-dnfonlineauto-keys") == 1 and argv.count(_KEYS_SAMPLE) == 1)
+        t.check("真正起播放器的那条命令就是通过护栏的那一条(带着时间表)", len(ok.popen_calls) == 1 and ok.popen_calls[0].argv == argv)
+        t.check("护栏收到的 allowed_keys 就是校验过的那份时间表", ok.allowed_keys == [_KEYS_SAMPLE], str(ok.allowed_keys))
+        t.check("终端输出里没有时间表的文本、也没有它的任何一项", _KEYS_SAMPLE not in ok.out and not any(part in ok.out for part in _KEYS_SAMPLE.split(",")), ok.out[-300:])
+        t.check("计划里写了项数与来源、不带内容", "按键时间表: %d 项(自己写的)" % items in ok.out and "内容不打印" in ok.out)
+        t.check("摘要里有回执一行、火光一行、跳射 1", ("按键时间表: 给了 %d 项,回执 1 次(每次 items=%d,与给的一致)" % (items, items)) in ok.out
+                and "枪口火光计数行(event=muzzle): 1 条;最后一条 flashes=1 extras=0 missing=0;累计数单调不减" in ok.out and "跳射 1" in ok.out)
+        t.check("这一轮清理照做、没有发出真信号", ok.log[-1:] == ["cleanup"] and ok.signals == [] and tmp_gone(ok))
+
+        nr = run_case("keys-norc", ["--mode", "auto", "--keys", _KEYS_SAMPLE], player_log=shots)
+        t.check("给了 --keys 但日志里没有回执:退出码 1(按键脚本没生效,不能算成功)", nr.rc == 1, str(nr.rc))
+        t.check("……摘要明确标出没有回执、旧快照、按失败算", "给了 %d 项,但日志里没有回执" % items in nr.out and "旧快照" in nr.out and "按失败算" in nr.out)
+        t.check("……清理照做、播放器照常启动过一次", nr.log[-1:] == ["cleanup"] and len(nr.popen_calls) == 1 and tmp_gone(nr))
+        wr = run_case("keys-wrong", ["--mode", "auto", "--keys", _KEYS_SAMPLE], player_log="DNF_ONLINE_AUTO keys items=%d\n" % (items + 1) + shots)
+        t.check("回执的项数与给的不符:退出码 1、标出不符", wr.rc == 1 and "与给的不符" in wr.out, str(wr.rc))
+        two = run_case("keys-two", ["--mode", "auto", "--keys", _KEYS_SAMPLE], player_log=receipt + shots + receipt)
+        t.check("两局各一条回执(每局重新造机器人)、都对:退出码 0、'回执 2 次'", two.rc == 0 and "回执 2 次" in two.out, str(two.rc))
+        half = run_case("keys-half", ["--mode", "auto", "--keys", _KEYS_SAMPLE], player_log=receipt + shots + "DNF_ONLINE_AUTO keys items=1\n")
+        t.check("两局里有一局的回执项数不对:退出码 1", half.rc == 1 and "与给的不符" in half.out, str(half.rc))
+
+        nokeys = run_case("nokeys-nolog", ["--mode", "auto"], player_log=shots)
+        t.check("没给 --keys、日志里也没有回执:退出码 0、摘要没有'按键时间表'这一行、护栏的 allowed_keys 是 None",
+                nokeys.rc == 0 and "按键时间表" not in nokeys.out and nokeys.allowed_keys == [None], str(nokeys.allowed_keys))
+        t.check("没给 --keys:播放器命令里没有旗标", m.KEYS_FLAG not in nokeys.guarded[0][0])
+        stray = run_case("nokeys-stray", ["--mode", "auto"], player_log=receipt + shots)
+        t.check("没给 --keys 却有回执:不影响退出码(0),但摘要标出'不该出现'", stray.rc == 0 and "没给,但日志里有回执 1 次(不该出现)" in stray.out, str(stray.rc))
+
+        pre = run_case("keys-preset", ["--mode", "auto", "--keys-preset", "jump-shot"],
+                       player_log="DNF_ONLINE_AUTO keys items=%d\n" % len(m.KEYS_PRESETS["jump-shot"].text.split(",")) + shots)
+        pargv = pre.guarded[0][0] if pre.guarded else []
+        t.check("预设 jump-shot 一轮:退出码 0、播放器命令带的是预设文本、护栏收到同一份", pre.rc == 0 and m.KEYS_PRESETS["jump-shot"].text in pargv
+                and pre.allowed_keys == [m.KEYS_PRESETS["jump-shot"].text], str(pre.rc))
+        t.check("预设一轮:计划里写的是预设名与项数、不带内容", "(预设 jump-shot)" in pre.out and m.KEYS_PRESETS["jump-shot"].text not in pre.out)
+        b2 = run_case("keys-buffs2", ["--mode", "auto", "--keys-preset", "buffs-2", "--batch", "2"],
+                      player_log="DNF_ONLINE_AUTO keys items=%d\n" % len(m.KEYS_PRESETS["buffs-2"].text.split(",")) + shots)
+        t.check("预设 buffs-2(--batch 2)一轮:退出码 0、带的是 buffs-2 的文本", b2.rc == 0 and m.KEYS_PRESETS["buffs-2"].text in (b2.guarded[0][0] if b2.guarded else []))
+
+    t.check("按键时间表的 run() 用例在所有情形下都没有把异常抛给调用者(共 9 个用例)", all(r.leaked == "" for r in recs) and len(recs) == 9,
+            "%d %s" % (len(recs), [(r.case, r.leaked) for r in recs if r.leaked]))
+    t.check("按键时间表的 run() 用例之后,替身全部还原", all(getattr(m, n) is v for n, v in saved_names.items()))
+
+    # 干跑:命令形状里旗标恰好一次、值被占位符替掉;护栏用的是同一个例外(否则干跑会被自己拒掉)
+    with _tmpdir() as base:
+        repo, _ = _fake_repo(base)
+        app = base / "ok.app"
+        (app / "Contents" / "MacOS").mkdir(parents=True)
+        rc, out = _capture(lambda: m.run(m.parse_cli(["--dry-run", "--mode", "auto", "--keys", _KEYS_SAMPLE, "--app", str(app)]), repo, _deps(m)))
+        t.check("干跑 + --keys:退出码 0、护栏自检通过", rc == 0 and "护栏自检通过" in out and "没有启动任何东西" in out, str(rc))
+        t.check("干跑 + --keys:命令形状里旗标恰好一次、值是占位符、紧跟 -dnfonlineauto",
+                out.count("-dnfonlineauto-keys") == 1 and "-dnfonlineauto -dnfonlineauto-keys <按键时间表,内容不打印> -dnfonlineauto-char 0" in out)
+        t.check("干跑 + --keys:输出里没有时间表文本、没有它的任何一项,计划里写了项数", _KEYS_SAMPLE not in out and not any(part in out for part in _KEYS_SAMPLE.split(","))
+                and ("按键时间表: %d 项(自己写的)" % items) in out)
+        rc, out = _capture(lambda: m.run(m.parse_cli(["--dry-run", "--mode", "auto", "--keys-preset", "aim", "--app", str(app)]), repo, _deps(m)))
+        t.check("干跑 + --keys-preset aim:退出码 0、占位符、计划里写预设名", rc == 0 and "-dnfonlineauto -dnfonlineauto-keys <按键时间表,内容不打印> -dnfonlineauto-char 0" in out
+                and "(预设 aim)" in out and m.KEYS_PRESETS["aim"].text not in out)
+        rc, out = _capture(lambda: m.run(m.parse_cli(["--dry-run", "--mode", "auto", "--app", str(app)]), repo, _deps(m)))
+        t.check("干跑不带 --keys:命令形状里没有旗标、没有占位符", rc == 0 and "-dnfonlineauto-keys" not in out and "<按键时间表" not in out and "按键时间表" not in out)
+        rc, out = _capture(lambda: m.run(m.parse_cli(["--dry-run", "--app", str(app)]), repo, _deps(m)))
+        t.check("干跑手动模式:没有旗标", rc == 0 and "-dnfonlineauto-keys" not in out)
+
+
 # --------------------------------------------------------------------------- 源码与包装脚本的静态检查
 
 
@@ -1865,9 +2496,16 @@ def run_selftest(m) -> int:
         ("清理的幂等(替身)", _t_cleanup_twice),
         ("清理末尾的复核与报告(替身)", _t_cleanup_review),
         ("清理里的两处防御:忽略信号、收尸不被带停(替身)", _t_cleanup_guards),
+        ("清理:临时目录删不掉时的报告与重试(注入 rmtree 失败)", _t_cleanup_rmtree_failure),
         ("监督与看门狗(假时钟)", _t_supervise),
         ("run() 的编排(替身协作者)", _t_run),
         ("干跑与产物保存", _t_dry_run),
+        ("按键时间表:校验(宿主规则的移植)", _t_keys_validate),
+        ("按键时间表:预设表", _t_keys_presets),
+        ("按键时间表:命令行与透传", _t_keys_parse),
+        ("按键时间表:护栏放行", _t_keys_guard),
+        ("按键时间表:日志摘要、回执与火光行", _t_keys_summary),
+        ("按键时间表:run() 与干跑", _t_keys_run),
         ("源码与包装脚本的静态检查", _t_sources),
         ("包装脚本从别的目录调用(真实子进程)", _t_wrapper_cwd),
     )

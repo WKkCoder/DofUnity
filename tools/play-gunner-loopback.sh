@@ -7,6 +7,10 @@
 #   tools/play-gunner-loopback.sh                            手动试玩:窗口里自己玩;F10 / Ctrl+Shift+O 截图;Esc 菜单或 Cmd+Q 退出
 #   tools/play-gunner-loopback.sh --mode auto --job 5        无人值守:定时截图,到点自动退出(默认整体不超过 100 秒)
 #   tools/play-gunner-loopback.sh --mode auto --town-only    只进城,看城里的枪手外观、底栏与扩展技能行
+#   tools/play-gunner-loopback.sh --mode auto --keys-preset jump-shot
+#                                                            无人值守 + 按键时间表预设(jump-shot / buffs-1 / buffs-2 / aim;buffs-1 配 --batch 1、buffs-2 配 --batch 2)
+#   tools/play-gunner-loopback.sh --mode auto --keys "4:none,4.2:jump,4.4:attack,7:none"
+#                                                            自己写按键时间表(透传 -dnfonlineauto-keys;时间用机器人的心跳钟,进房间第一个心跳 = 0 秒;校验不过只报类别)
 #   tools/play-gunner-loopback.sh --app <路径>               用别处已有的播放器 .app(例如一份只读的构建快照)
 #   tools/play-gunner-loopback.sh --dry-run                  只做检查并打印命令形状,什么都不启动
 #   tools/play-gunner-loopback.sh --selftest                 离线自测(不启动播放器、不读游戏数据)
