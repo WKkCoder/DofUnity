@@ -188,6 +188,18 @@ public sealed class GunnerStatusResistanceCheckTests
     }
 
     [Fact]
+    public void AnySingleTrialOnItsOwnIsNotNoSamplesAndTheCheckGoesOnToItsOtherLines()
+    {
+        // "有样本"的边界另一侧:恰好一个样本不算没有(`Count > 1` 的过严写法必须红),也不走"没有样本就停在这里"的短路(各条判据都在)
+        foreach (ResistTrial one in GoodTrials())
+        {
+            List<(bool Ok, string What)> checks = CheckResistance(new List<ResistTrial> { one }, "x");
+            NotRed(checks, "没有样本");
+            Assert.Equal(11, checks.Count);
+        }
+    }
+
+    [Fact]
     public void IgnoringTheResistanceIsRedOnTheMismatchAndOnTheImmuneLineButNotOnTheCertainOrCrossLines()
     {
         List<ResistTrial> ignored = Reland(t => t.Certain || Clamped(t.BasePercent / 100.0, t.Roll));
@@ -375,6 +387,27 @@ public sealed class GunnerStatusResistanceCheckTests
         Green(CheckResistance(certainWithout.Concat(new[] { T(true, 1000, 100, false, 0.0) }).ToList(), "x"));
         // 超过 100 也算免疫类(抗性 150:折出负数夹到 0)
         Green(CheckResistance(withoutImmune.Concat(new[] { T(false, 50, 150, false, 0.1) }).ToList(), "x"));
+        // 必中的槽同理:抗性 150 的必中样本也算"抗性 100 的必中"(必中不进抗性折算,超过 100 的抗性对它同样没有影响)
+        Green(CheckResistance(certainWithout.Concat(new[] { T(true, 1000, 150, false, 0.0) }).ToList(), "x"));
+        // 抗性超过 100 挂上了非必中的状态,与抗性恰为 100 一样红在免疫线上
+        List<ResistTrial> leak150 = GoodTrials().Concat(new[] { T(false, 50, 150, false, 0.1, landed: true) }).ToList();
+        RedWith(CheckResistance(leak150, "x"), "抗性 100 的怪物挂上了非必中的状态 1 次");
+    }
+
+    [Fact]
+    public void ARollExactlyOnTheNoResistanceThresholdWouldNotHaveLandedWithoutTheResistanceEither()
+    {
+        // "没有抗性时的结果"也是严格的"掷骰 < 基准几率":掷骰恰为 0.5、基准 50% 时没有抗性也挂不上。
+        // 部分抗性 50(抗性之后阈值 0.25):有无抗性都挂不上,不算有信息量;只剩这一个部分抗性样本时,覆盖判据红
+        List<ResistTrial> partialOnlyAtTheThreshold = GoodTrials()
+            .Where(t => t.Certain || t.OtherKindImmune || !(t.ResistPercent > 0 && t.ResistPercent < 100))
+            .Concat(new[] { T(false, 50, 50, false, 0.5) }).ToList();
+        OnlyRed(CheckResistance(partialOnlyAtTheThreshold, "x"), "没有\"部分抗性\"的有信息量样本");
+        // 负抗性 −50(阈值 0.75):同一个掷骰没有抗性挂不上、有抗性挂得上,有信息量;只剩这一个负抗性样本时,覆盖判据仍绿
+        List<ResistTrial> negativeOnlyAtTheThreshold = GoodTrials()
+            .Where(t => t.Certain || t.OtherKindImmune || t.ResistPercent >= 0)
+            .Concat(new[] { T(false, 50, -50, false, 0.5) }).ToList();
+        Green(CheckResistance(negativeOnlyAtTheThreshold, "x"));
     }
 
     [Fact]
