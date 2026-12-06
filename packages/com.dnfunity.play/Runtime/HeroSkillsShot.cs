@@ -69,10 +69,18 @@ namespace Dnf.Play
         /// 放一个单发特殊射击技能:挥击因子 = <see cref="GunnerSpecialShotRules.SwingFactor"/>(被别名的槽或自己的 [level info] 因子列当前等级的值;规格没有因子列为 1.0),
         /// 终结弹尾量底数 = 自己的 [static data] 那一项(负数按 0;规格没有底数就用普通尾量),收尾方式取规格;再请主角起特殊链(<see cref="TownHero.BeginSpecialShot"/>)。
         /// 主角腾不出手(不在站立、行走、冲刺,也不在认这个技能的取消闸门的开枪链里;特殊链里一律不认)、没有开枪方案等条件不满足时返回 false,主角什么也不改。
+        /// 挥击变速类(<see cref="GunnerSpecialShotSpec.IsChainBoost"/>,S47)不走上面这条:请主角起一轮从挥击 1 起手的普通链(<see cref="TownHero.BeginBoostedShot"/>),
+        /// 两次挥击速度的加项 = 自己的 [level info] 当前等级的加项列值(没有技能数据按 0)。
         /// </summary>
         private static bool BeginSpecialShot(HeroSkillSlot slot, TownHero hero, int heldX, int heldY)
         {
             GunnerSpecialShotSpec spec = slot.Shot;
+            if (spec.IsChainBoost)
+            {
+                // 挥击变速(S47):不起特殊链,起一轮从挥击 1 起手的普通链,两次挥击速度加上当前等级的加项列值(没有技能数据按 0:与普通链一样,不抛)
+                int add = slot.Def == null ? 0 : slot.Def.GetLevel(slot.Level, spec.SwingAddColumn, false);
+                return hero.BeginBoostedShot(slot.SkillId, add, Math.Sign(heldX), Math.Sign(heldY));
+            }
             HeroSkillSlot factorSlot = slot.MpSourceSlot ?? slot;
             int factorColumn = spec.SwingFactorColumn >= 0 && factorSlot.Def != null ? factorSlot.Def.GetLevel(factorSlot.Level, spec.SwingFactorColumn, false) : 0;
             int? finisherBase = spec.HasFinisherBase ? (int?)Math.Max(0, slot.Def == null ? 0 : slot.Def.GetStatic(spec.FinisherBaseStaticIndex, false)) : null;

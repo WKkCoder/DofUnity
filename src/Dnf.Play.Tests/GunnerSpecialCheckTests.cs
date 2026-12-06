@@ -51,22 +51,24 @@ public sealed class GunnerSpecialCheckTests
     public void TheExpectedLabelSetIsPinnedAsALiteral()
     {
         // 预期集合是数据驱动循环的源头:表缩水时下面所有"逐条"测试一起缩水,所以集合本身钉成字面量
-        Assert.Equal(new[] { "S46", "S48", "S49" }, Labels);
+        Assert.Equal(new[] { "S46", "S47", "S48", "S49" }, Labels);
         Assert.Equal(new[] { "S58", "S33", "S30", "S21", "S04" }, OtherKeyLabels.ToArray());
         Assert.Equal(new[] { GroundShotStep.Swing1, GroundShotStep.Burst, GroundShotStep.Swing2, GroundShotStep.Finisher, GroundShotStep.Reload }, ChainSteps);
     }
 
     [Theory]
-    [InlineData("S46", GunnerShotCancelClass.Unconditional, false, true, false, true)]
-    [InlineData("S48", GunnerShotCancelClass.ConditionalOnObject, false, true, false, true)]
-    [InlineData("S49", GunnerShotCancelClass.Unconditional, true, false, true, false)]
-    public void TheExpectationTablePerLabelIsPinnedAsALiteral(string label, GunnerShotCancelClass cancel, bool endsStanding, bool hasFactor, bool ownBase, bool reload)
+    [InlineData("S46", GunnerShotCancelClass.Unconditional, false, true, false, true, false)]
+    [InlineData("S47", GunnerShotCancelClass.Unconditional, false, false, false, true, true)]
+    [InlineData("S48", GunnerShotCancelClass.ConditionalOnObject, false, true, false, true, false)]
+    [InlineData("S49", GunnerShotCancelClass.Unconditional, true, false, true, false, false)]
+    public void TheExpectationTablePerLabelIsPinnedAsALiteral(string label, GunnerShotCancelClass cancel, bool endsStanding, bool hasFactor, bool ownBase, bool reload, bool boost)
     {
         Assert.Equal(cancel, ExpectedCancel(label));
         Assert.Equal(endsStanding, ExpectedEndsStanding(label));
         Assert.Equal(hasFactor, HasSwingFactor(label));
         Assert.Equal(ownBase, HasOwnFinisherBase(label));
         Assert.Equal(reload, ExpectsReload(label));
+        Assert.Equal(boost, IsBoost(label));
     }
 
     [Fact]
@@ -75,12 +77,15 @@ public sealed class GunnerSpecialCheckTests
         Assert.Equal("S46", AliasSourceLabel);
         Assert.True(IsAlias("S48"));
         Assert.False(IsAlias("S46"));
+        Assert.False(IsAlias("S47"));
         Assert.False(IsAlias("S49"));
         Assert.False(CancelsNormalChain("S48"));
         Assert.True(CancelsNormalChain("S46"));
+        Assert.True(CancelsNormalChain("S47"));
         Assert.True(CancelsNormalChain("S49"));
         Assert.Equal(new[] { "S46", "S48" }, LearnFor("S48").ToArray());           // 别名技能先学它借用的那一条
         Assert.Equal(new[] { "S46" }, LearnFor("S46").ToArray());
+        Assert.Equal(new[] { "S47" }, LearnFor("S47").ToArray());
         Assert.Equal(new[] { "S49" }, LearnFor("S49").ToArray());
     }
 
@@ -159,7 +164,7 @@ public sealed class GunnerSpecialCheckTests
 
     private static readonly int[] Jobs = { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob };
 
-    private static readonly string[] Expected = { "S46", "S48", "S49" };
+    private static readonly string[] Expected = { "S46", "S47", "S48", "S49" };
 
     /// <summary>登记表里每条技能该有的取消类别(这里独立再写一遍,与检查里的期望表互相印证):S48 是条件类,别的是无条件。</summary>
     private static GunnerShotCancelClass ClassOf(string label) => label == "S48" ? GunnerShotCancelClass.ConditionalOnObject : GunnerShotCancelClass.Unconditional;
@@ -184,9 +189,11 @@ public sealed class GunnerSpecialCheckTests
 
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob, "S46")]
+    [InlineData(JobCombatProfile.GunnerJob, "S47")]
     [InlineData(JobCombatProfile.GunnerJob, "S48")]
     [InlineData(JobCombatProfile.GunnerJob, "S49")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S46")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S47")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S48")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S49")]
     public void ARegistrationMissingOneEntryOfOneJobIsRed(int job, string label)
@@ -198,9 +205,11 @@ public sealed class GunnerSpecialCheckTests
 
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob, "S46")]
+    [InlineData(JobCombatProfile.GunnerJob, "S47")]
     [InlineData(JobCombatProfile.GunnerJob, "S48")]
     [InlineData(JobCombatProfile.GunnerJob, "S49")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S46")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S47")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S48")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S49")]
     public void ARegistrationWithOneEntryTwiceIsRed(int job, string label)
@@ -245,12 +254,16 @@ public sealed class GunnerSpecialCheckTests
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob, "S46", GunnerShotCancelClass.None, "Unconditional")]
     [InlineData(JobCombatProfile.GunnerJob, "S46", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
+    [InlineData(JobCombatProfile.GunnerJob, "S47", GunnerShotCancelClass.None, "Unconditional")]
+    [InlineData(JobCombatProfile.GunnerJob, "S47", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
     [InlineData(JobCombatProfile.GunnerJob, "S48", GunnerShotCancelClass.None, "ConditionalOnObject")]
     [InlineData(JobCombatProfile.GunnerJob, "S48", GunnerShotCancelClass.Unconditional, "ConditionalOnObject")]
     [InlineData(JobCombatProfile.GunnerJob, "S49", GunnerShotCancelClass.None, "Unconditional")]
     [InlineData(JobCombatProfile.GunnerJob, "S49", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S46", GunnerShotCancelClass.None, "Unconditional")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S46", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S47", GunnerShotCancelClass.None, "Unconditional")]
+    [InlineData(JobCombatProfile.FemaleGunnerJob, "S47", GunnerShotCancelClass.ConditionalOnObject, "Unconditional")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S48", GunnerShotCancelClass.None, "ConditionalOnObject")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S48", GunnerShotCancelClass.Unconditional, "ConditionalOnObject")]
     [InlineData(JobCombatProfile.FemaleGunnerJob, "S49", GunnerShotCancelClass.None, "Unconditional")]
@@ -276,7 +289,7 @@ public sealed class GunnerSpecialCheckTests
     }
 
     [Fact]
-    public void TheDefaultRegistryPassesTheRegistrationCheckAndListsExactlyTheSixExpectedEntries()
+    public void TheDefaultRegistryPassesTheRegistrationCheckAndListsExactlyTheEightExpectedEntries()
     {
         (List<RegisteredShot> entries, ShotScopeProbe probe) = SampleRegistration(SkillRecipes.Default);
         Assert.Equal(new ShotScopeProbe(0, 0, 0), probe);
@@ -284,14 +297,16 @@ public sealed class GunnerSpecialCheckTests
             new HashSet<RegisteredShot>
             {
                 new(JobCombatProfile.GunnerJob, "S46", GunnerShotCancelClass.Unconditional),
+                new(JobCombatProfile.GunnerJob, "S47", GunnerShotCancelClass.Unconditional),
                 new(JobCombatProfile.GunnerJob, "S48", GunnerShotCancelClass.ConditionalOnObject),
                 new(JobCombatProfile.GunnerJob, "S49", GunnerShotCancelClass.Unconditional),
                 new(JobCombatProfile.FemaleGunnerJob, "S46", GunnerShotCancelClass.Unconditional),
+                new(JobCombatProfile.FemaleGunnerJob, "S47", GunnerShotCancelClass.Unconditional),
                 new(JobCombatProfile.FemaleGunnerJob, "S48", GunnerShotCancelClass.ConditionalOnObject),
                 new(JobCombatProfile.FemaleGunnerJob, "S49", GunnerShotCancelClass.Unconditional),
             },
             entries.ToHashSet());
-        Assert.Equal(6, entries.Count);
+        Assert.Equal(8, entries.Count);
         AssertGreen(Registration(entries, probe));
     }
 
@@ -310,7 +325,7 @@ public sealed class GunnerSpecialCheckTests
         // 探测对每个非枪手职业(0 到 10)都问一遍:S46 这个号在枪手两职业各一条、再加这一条越界的,每条都被越界的职业查到 → 3 次
         (List<RegisteredShot> entries, ShotScopeProbe probe) = SampleRegistration(WithShotUnder(job));
         Assert.Equal(new ShotScopeProbe(3, 0, 0), probe);
-        Assert.Equal(7, entries.Count);
+        Assert.Equal(9, entries.Count);
         List<(bool Ok, string What)> checks = Registration(entries, probe);
         AssertFails(checks, "被别的职业或不带职业的查询查到了 3 次");
         AssertFails(checks, "登记在枪手系之外的职业下的项有 1 条");

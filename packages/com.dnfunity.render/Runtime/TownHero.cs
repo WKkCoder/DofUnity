@@ -869,7 +869,7 @@ namespace Dnf.Render
         /// 另外,地面开枪链在走(<see cref="GroundShotActive"/>)、没有腾空、受伤、倒地,而且 <see cref="ShotCancelGate"/> 认这个技能(无条件取消),也能进——
         /// 进的时候链作废(<see cref="BeginSkillMotion"/> 里清链状态),在飞的子弹不受影响。没挂闸门(默认)时与 <see cref="CanBeginSkill"/> 完全一样。
         /// 一轮特殊射击链(<see cref="GroundShotSpecialActive"/>,M5c-1)在走时闸门整条关闭:不再问 <see cref="ShotCancelGate"/>,任何技能都不放行(链继续)。
-        /// 只有 <see cref="BeginSkillMotion"/> 与 <see cref="BeginSpecialShot"/> 用它;别的入口不放宽。
+        /// 只有 <see cref="BeginSkillMotion"/>、<see cref="BeginSpecialShot"/> 与 <see cref="BeginBoostedShot"/> 用它;别的入口不放宽。
         /// </summary>
         public bool CanBeginSkillFor(int skillId)
         {

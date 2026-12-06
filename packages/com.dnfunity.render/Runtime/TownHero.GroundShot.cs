@@ -15,6 +15,8 @@ using Dnf.Data;
 // 神枪手线 M5c-1(单发特殊射击,SpecialShotPlan):BeginSpecialShot 起一轮特殊链——从挥击 2 的第 StartFrame 帧开头起手(跳过挥击 1 与连发)→ 一发终结弹 → 换弹或直接站立;
 // 特殊链里取消闸门关闭(CanBeginSkillFor 看 GroundShotSpecialActive),挥击速度 = 方案挥击速度 × 技能因子,终结弹步的 tEnd 可以按技能自己的底数算(GroundShotPlan.FinisherEndMsFor);
 // 放行快照里多记一个技能号(GroundShotReleaseSpecialSkillId,普通链是 0),会话据此给那一发终结弹换伤害。普通链(_gSpecial 为空)的每一步与以前逐位一致。
+// 同批的 BeginBoostedShot(S47 一类"挥击变速",N-8b):起一轮从挥击 1 起手的普通链,两次挥击的动画速度 = 方案的挥击速度千分 + 技能的加项(GroundShotPlan.SwingPermilleWith),
+// 链不是特殊链(取消闸门照普通链的规矩),链结束即失效。
 namespace Dnf.Render
 {
     public sealed partial class TownHero
@@ -374,6 +376,47 @@ namespace Dnf.Render
             int last = _gSwing2.Timeline.FrameCount > 0 ? _gSwing2.Timeline.FrameCount - 1 : 0;
             _gStartFrame = Math.Min(SpecialShotPlan.StartFrame, last);
             _gAnimOffsetMs = _gSwing2.Timeline.StartMs(_gStartFrame);
+            return true;
+        }
+
+        /// <summary>
+        /// 放一个"挥击变速"技能(神枪手线 M5c-1,S47 一类;N-8b):从站立、行走、冲刺起手,或在地面开枪链里取消出来(取消闸门认这个技能时),
+        /// 起一轮<b>普通链</b>——从挥击 1 起手(与普攻起手一样,不跳步),只是两次挥击(挥击 1 与挥击 2)的动画速度换成 <see cref="GroundShotPlan.SwingPermilleWith"/>(方案的挥击速度千分 + 加项);
+        /// 连发间隔、终结弹步、换弹的速度都不变。链不是特殊链(<see cref="GroundShotSpecialActive"/> 为假):取消闸门照普通链的规矩继续问,放行记录里的特殊技能号是 0;
+        /// 链结束(回站立、被取消、受击等)加项即失效——下一轮普攻起手时挥击速度重新取方案的值。起手这一步不耗时间,时间由接下来的 <see cref="Update"/> 走。
+        /// 前提(任何一条不满足返回 false、什么也不改,包括不去问玩法层要方案):<see cref="CanBeginSkillFor"/> 认这个技能(不在特殊链里);链委托已挂、普攻有两段、五个动作读得到、方案拿得到。
+        /// 链在走时先作废(清缓冲与步,在飞的子弹不受影响);从站立等状态起手时,<paramref name="dirX"/> 不为 0 就转身,链里取消出来朝向不变。
+        /// </summary>
+        /// <param name="skillId">放出这一轮的技能编号(取消闸门问谁用;为正才会被闸门认,这里不另校验)。</param>
+        /// <param name="swingAddPermille">两次挥击速度的加项(千分,可为负;0 = 与普通链一样)。</param>
+        /// <param name="dirX">这一步的横向方向键符号(负为左、正为右)。</param>
+        /// <param name="dirY">这一步的纵向方向键符号(负为上、正为下)。</param>
+        public bool BeginBoostedShot(int skillId, int swingAddPermille, int dirX, int dirY)
+        {
+            if (!CanBeginSkillFor(skillId))
+            {
+                return false;
+            }
+            if (GroundShotPlanSource == null || _attacks.Length < 2)
+            {
+                return false;
+            }
+            bool fresh = CanBeginSkill;         // 不在链里(站立、行走、冲刺起手):可以转身;链里取消出来不转
+            if (!LoadGroundShotPlan())
+            {
+                return false;
+            }
+            GroundShotAbort();                  // 链在走:作废(清缓冲、步与特殊方案——这一轮是普通链,取消闸门照常、放行记录不带特殊技能号),在飞的子弹不受影响;没在走时无事可清
+            _gSwingSpeed = _gPlan.SwingPermilleWith(swingAddPermille) / 1000.0;
+            _gRunning = true;
+            _gCounter = 0;
+            _gYaw = 0;
+            _gPitch = 0;
+            if (fresh && dirX != 0)
+            {
+                FacingLeft = dirX < 0;
+            }
+            EnterGroundStep(GroundShotStep.Swing1, dirX, dirY);
             return true;
         }
 

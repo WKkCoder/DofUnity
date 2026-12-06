@@ -4,8 +4,8 @@ using Dnf.Render;
 namespace Dnf.Play.Tests;
 
 /// <summary>
-/// 神枪手线 M5c-1(枪手主动技能第二批,单发特殊射击)的合成数据与它的手算底稿(<see cref="GunShotSpec.WithSpecialShots"/> 的世界用)。
-/// 技能号取自默认登记表(<see cref="SkillRecipes.AllJobShots"/> 里按匿名号 <c>S46</c>、<c>S49</c> 找),所以测试源码里没有任何真实编号;
+/// 神枪手线 M5c-1(枪手主动技能第二批,单发特殊射击与挥击变速)的合成数据与它的手算底稿(<see cref="GunShotSpec.WithSpecialShots"/> 的世界用)。
+/// 技能号取自默认登记表(<see cref="SkillRecipes.AllJobShots"/> 里按匿名号 <c>S46</c>、<c>S47</c>、<c>S48</c>、<c>S49</c> 找),所以测试源码里没有任何真实编号;
 /// 下面的数值(耗蓝、冷却、[static data]、[level info])全是编的小数,与原版数据无关,只为手算时一眼看得出"取的是哪一列、哪一项"。
 /// <para>
 /// 挥击因子 = 1.0 + 列值 × 0.01:列值取 25、50、100(第 1 到 3 级)→ 因子 1.25、1.5、2.0,都是二进制能精确表示的数,手算时间轴不会有舍入的争议。
@@ -21,6 +21,8 @@ internal static class SpecialShotData
     }
 
     public static int S46Id => Entry("S46", JobCombatProfile.GunnerJob).Spec.SkillId;
+
+    public static int S47Id => Entry("S47", JobCombatProfile.GunnerJob).Spec.SkillId;
 
     public static int S48Id => Entry("S48", JobCombatProfile.GunnerJob).Spec.SkillId;
 
@@ -52,6 +54,17 @@ internal static class SpecialShotData
 
     /// <summary>S48 的 [level info](每级只有 1 列:第 0 列伤害百分比;没有挥击速度列,它的挥击因子取被别名的 S46 的列与等级),第 1 到 3 级各一行。</summary>
     public static readonly int[][] S48Levels = { new[] { 410 }, new[] { 440 }, new[] { 470 } };
+
+    /// <summary>S47(挥击变速):耗蓝与冷却(毫秒)。</summary>
+    public const int S47Mp = 11;
+
+    public const int S47CoolMs = 5000;
+
+    /// <summary>
+    /// S47 的 [level info](每级 3 列:第 0 列挥击速度加项(千分),第 1、2 列没人读的填充),第 1 到 3 级各一行。
+    /// 加项 250、500、1000 → 挥击速度在方案的基础上 +0.25、+0.5、+1.0(男性方案 1.0 → 1.25、1.5、2.0)。
+    /// </summary>
+    public static readonly int[][] S47Levels = { new[] { 250, 7, 8 }, new[] { 500, 7, 8 }, new[] { 1000, 7, 8 } };
 
     /// <summary>S49:耗蓝与冷却(毫秒)。</summary>
     public const int S49Mp = 17;
@@ -103,6 +116,8 @@ internal sealed partial class GunnerShapedFixture
 
     private const string S48Skl = "gs/s_g.skl";
 
+    private const string S47Skl = "gs/s_h.skl";
+
     /// <summary>
     /// M5c-1(只有 <see cref="GunShotSpec.WithSpecialShots"/> 一类的规格才调,在 <see cref="AddAttackSkillCatalog"/> 里):单发特殊射击各技能在技能列表里的两个登记项(技能号 + .skl 路径)。
     /// </summary>
@@ -111,6 +126,7 @@ internal sealed partial class GunnerShapedFixture
         yield return (SpecialShotData.S46Id, S46Skl);
         yield return (SpecialShotData.S49Id, S49Skl);
         yield return (SpecialShotData.S48Id, S48Skl);
+        yield return (SpecialShotData.S47Id, S47Skl);
     }
 
     /// <summary>
@@ -160,5 +176,18 @@ internal sealed partial class GunnerShapedFixture
             g.AddRange(row.Select(Int));
         }
         put("skill/" + S48Skl, g.ToArray());
+
+        var h = new List<(byte Type, int Value)>                                      // S47:耗蓝、冷却与 3 列 [level info](只有第 0 列有人读)
+        {
+            Tag("[type]"), Str("[active]"), Tag("[maximum level]"), Int(SpecialShotData.MaxLevel),
+            Tag("[consume MP]"), Int(SpecialShotData.S47Mp), Int(SpecialShotData.S47Mp),
+            Tag("[cool time]"), Int(Shots.BoostCoolMs), Int(Shots.BoostCoolMs),
+            Tag("[level info]"), Int(3),
+        };
+        foreach (int[] row in SpecialShotData.S47Levels)
+        {
+            h.AddRange(row.Select((v, i) => Int(i >= 1 ? v * unwired : v)));                  // 第 1、2 列是没人读的填充
+        }
+        put("skill/" + S47Skl, h.ToArray());
     }
 }

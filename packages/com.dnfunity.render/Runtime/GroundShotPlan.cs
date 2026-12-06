@@ -92,6 +92,20 @@ namespace Dnf.Render
         /// <summary>两步挥击的动画速度倍数(1.0 = 原速)。</summary>
         public double SwingSpeed => SwingPermille / 1000.0;
 
+        /// <summary>挥击速度加项的结果的上限(千分);再大的和按它取,免得浮点转整数越界(原版没有这一条,数据里的加项也远不到这个量级)。</summary>
+        public const int MaxBoostedSwingPermille = 2000000000;
+
+        /// <summary>
+        /// 挥击速度加上一个加项之后的千分整数(S47 一类"挥击变速"技能,神枪手线 M5c-1,N-8b):ftol((float)<see cref="SwingPermille"/> + <paramref name="addPermille"/>)——
+        /// 先在浮点里相加、再向零截断(与原版一致),结果至少 1,至多 <see cref="MaxBoostedSwingPermille"/>。方案速度不超过 2 的 24 次方时加项 0 恰等于 <see cref="SwingPermille"/>
+        /// (更大的整数单精度浮点装不下,会舍入,原版同样如此)。加项可以为负(变慢)。技能数据的列按整数读(项目的数据层不读浮点列,数据里这一列是几位整数)。
+        /// </summary>
+        public int SwingPermilleWith(int addPermille)
+        {
+            float sum = (float)SwingPermille + addPermille;
+            return (int)Math.Max(1f, Math.Min(sum, (float)MaxBoostedSwingPermille));
+        }
+
         /// <summary>换弹动画的速度倍数。</summary>
         public double ReloadSpeed => ReloadPermille / 1000.0;
 

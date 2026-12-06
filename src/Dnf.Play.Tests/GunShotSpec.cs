@@ -10,8 +10,9 @@ internal sealed class GunShotSpec
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
         bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false,
         bool formulaBullets = false, bool seedSensitive = false, bool attackSkills = false, int attackRecoveryMs = AttackSkillData.S58RecoveryMs, int attackUnwiredFactor = 1,
-        bool specialShots = false)
+        bool specialShots = false, int boostCoolMs = SpecialShotData.S47CoolMs)
     {
+        BoostCoolMs = boostCoolMs;
         SpecialShots = specialShots;
         AttackUnwiredFactor = attackUnwiredFactor;
         AttackRecoveryMs = attackRecoveryMs;
@@ -235,6 +236,18 @@ internal sealed class GunShotSpec
     {
         return new GunShotSpec(true, groundChain: true, attackSkills: true, attackUnwiredFactor: factor, specialShots: true);
     }
+
+    /// <summary>
+    /// M5c-1:同 <see cref="WithSpecialShots"/>,但 S47(挥击变速)的冷却改成 <paramref name="coolMs"/> 毫秒(缺省 <see cref="SpecialShotData.S47CoolMs"/>):
+    /// 验"冷却比普通链还短的技能,链的后几步按它自己的键放得出来"(<c>gunner-check special</c> 的冷却内样本只取冷却还没过的链步)。
+    /// </summary>
+    public static GunShotSpec WithSpecialShotsAndBoostCooldown(int coolMs)
+    {
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, specialShots: true, boostCoolMs: coolMs);
+    }
+
+    /// <summary>M5c-1:S47 的冷却(毫秒),缺省 <see cref="SpecialShotData.S47CoolMs"/>。</summary>
+    public int BoostCoolMs { get; }
 
     /// <summary>M5c-1:是否放单发特殊射击的技能目录(见 <see cref="WithSpecialShots"/>)。</summary>
     public bool SpecialShots { get; }

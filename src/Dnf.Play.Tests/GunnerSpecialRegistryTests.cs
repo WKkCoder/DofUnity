@@ -20,6 +20,7 @@ public class GunnerSpecialRegistryTests
         ("S46", GunnerShotCancelClass.Unconditional),
         ("S49", GunnerShotCancelClass.Unconditional),
         ("S48", GunnerShotCancelClass.ConditionalOnObject),
+        ("S47", GunnerShotCancelClass.Unconditional),
     };
 
     private static JobShotEntry Entry(int job, string label)
@@ -46,7 +47,7 @@ public class GunnerSpecialRegistryTests
         var set = new HashSet<(int, string)>(Registry.AllJobShots.Select(e => (e.Job, e.Label)));
         Assert.True(set.SetEquals(new HashSet<(int, string)>
         {
-            (2, "S46"), (2, "S49"), (2, "S48"), (5, "S46"), (5, "S49"), (5, "S48"),
+            (2, "S46"), (2, "S49"), (2, "S48"), (2, "S47"), (5, "S46"), (5, "S49"), (5, "S48"), (5, "S47"),
         }));
         Assert.Equal(2, JobCombatProfile.GunnerJob);
         Assert.Equal(5, JobCombatProfile.FemaleGunnerJob);
@@ -195,9 +196,9 @@ public class GunnerSpecialRegistryTests
 
     // ------------------------------------------------------------------ 规格的形状
 
-    private static (int, int, int, int, bool, int, string) ShapeOf(GunnerSpecialShotSpec s)
+    private static (int, int, int, int, bool, int, string, int) ShapeOf(GunnerSpecialShotSpec s)
     {
-        return (s.RateColumn, s.FixedColumn, s.SwingFactorColumn, s.FinisherBaseStaticIndex, s.EndsStanding, s.AliasOfSkillId, string.Join(",", s.Unwired));
+        return (s.RateColumn, s.FixedColumn, s.SwingFactorColumn, s.FinisherBaseStaticIndex, s.EndsStanding, s.AliasOfSkillId, string.Join(",", s.Unwired), s.SwingAddColumn);
     }
 
     [Fact]
@@ -260,6 +261,43 @@ public class GunnerSpecialRegistryTests
     }
 
     [Fact]
+    public void S47IsAChainBoostThatTakesOnlyTheSwingAddFromColumnZeroAndHasNoDamageFactorBaseOrAlias()
+    {
+        foreach (int job in GunnerJobs)
+        {
+            GunnerSpecialShotSpec s = Entry(job, "S47").Spec;
+            Assert.Equal((-1, -1, -1, -1, false, 0, 0), (s.RateColumn, s.FixedColumn, s.SwingFactorColumn, s.FinisherBaseStaticIndex, s.EndsStanding, s.AliasOfSkillId, s.SwingAddColumn));
+            Assert.True(s.IsChainBoost);
+            Assert.False(s.HasDamage);
+            Assert.False(s.HasFinisherBase);
+            Assert.False(s.IsAlias);
+            Assert.Equal(new[] { GunnerSpecialUnwired.EffectObjects, GunnerSpecialUnwired.StartSound }, s.Unwired.ToArray());
+            Assert.Equal(2, GunnerSpecialRules.PlaceholderCount(s));
+        }
+    }
+
+    [Fact]
+    public void OnlyS47IsAChainBoostAmongTheRegisteredShots()
+    {
+        foreach (JobShotEntry e in Registry.AllJobShots)
+        {
+            Assert.Equal(e.Label == "S47", e.Spec.IsChainBoost);
+            Assert.Equal(e.Label == "S47" ? 0 : -1, e.Spec.SwingAddColumn);
+        }
+    }
+
+    [Fact]
+    public void TheUnwiredItemsOfTheWholeTableAddUpToTheCountThePlaceholderLineReports()
+    {
+        // 每个职业五 + 二 + 三 + 五;两个职业共三十(检查命令的"未接线项"行用同一个数)
+        Assert.Equal(30, Registry.AllJobShots.Sum(e => GunnerSpecialRules.PlaceholderCount(e.Spec)));
+        foreach (int job in GunnerJobs)
+        {
+            Assert.Equal(15, Registry.AllJobShots.Where(e => e.Job == job).Sum(e => GunnerSpecialRules.PlaceholderCount(e.Spec)));
+        }
+    }
+
+    [Fact]
     public void OnlyS48IsAnAliasAmongTheRegisteredShots()
     {
         foreach (JobShotEntry e in Registry.AllJobShots)
@@ -274,6 +312,7 @@ public class GunnerSpecialRegistryTests
         Assert.Equal(0, GunnerSpecialRules.S46RateColumn);
         Assert.Equal(1, GunnerSpecialRules.S46SwingFactorColumn);
         Assert.Equal(0, GunnerSpecialRules.S48RateColumn);
+        Assert.Equal(0, GunnerSpecialRules.S47SwingAddColumn);
         Assert.Equal(2, GunnerSpecialRules.S49RateColumn);
         Assert.Equal(3, GunnerSpecialRules.S49FixedColumn);
         Assert.Equal(0, GunnerSpecialRules.S49FinisherBaseStaticIndex);
@@ -287,7 +326,9 @@ public class GunnerSpecialRegistryTests
         GunnerSpecialShotSpec a = SkillRecipes.GunnerSpecialS46(900301);
         GunnerSpecialShotSpec b = SkillRecipes.GunnerSpecialS49(900302);
         GunnerSpecialShotSpec c = SkillRecipes.GunnerSpecialS48(900303, 900301);
-        Assert.Equal((900301, 900302, 900303, 900301), (a.SkillId, b.SkillId, c.SkillId, c.AliasOfSkillId));
+        GunnerSpecialShotSpec d = SkillRecipes.GunnerSpecialS47(900304);
+        Assert.Equal((900301, 900302, 900303, 900301, 900304), (a.SkillId, b.SkillId, c.SkillId, c.AliasOfSkillId, d.SkillId));
+        Assert.Equal(ShapeOf(Entry(JobCombatProfile.GunnerJob, "S47").Spec), ShapeOf(d));
         Assert.Equal(ShapeOf(Entry(JobCombatProfile.GunnerJob, "S46").Spec), ShapeOf(a));
         Assert.Equal(ShapeOf(Entry(JobCombatProfile.GunnerJob, "S49").Spec), ShapeOf(b));
         // S48 的形状里只有别名号随传入的号变(登记里的别名号是该职业 S46 的号),其余同登记

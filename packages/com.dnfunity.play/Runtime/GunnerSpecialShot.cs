@@ -2,7 +2,8 @@ using System;
 using System.Collections.Generic;
 
 // 神枪手线 M5c-1(枪手主动技能第二批,机制类 ② B1"单发特殊射击"):射击链里的一类技能,按下后从"挥击 2 的第 2 帧开头"起手,
-// 跳过挥击 1 与连发,出一发终结弹,再按各自的收尾方式回站立(换弹一步,或直接站立)。
+// 跳过挥击 1 与连发,出一发终结弹,再按各自的收尾方式回站立(换弹一步,或直接站立)。另有一种"挥击变速"(S47,N-8b):不是特殊链,而是起一轮从挥击 1 起手的普通链,
+// 两次挥击的动画速度加上技能数据的一列(取消闸门保持开),链结束即失效。
 // 本文件只放规格与纯规则(不碰主角、会话、数据读取):
 //   · GunnerSpecialShotSpec:一条技能的规格(伤害列、挥击因子列、收尾方式、别名),按职业作用域登记在 SkillRecipes 的第五张表(JobShotEntry,SkillRecipes.CrossJob.cs);
 //   · GunnerSpecialShotRules:换算公式(挥击因子)。
@@ -37,6 +38,7 @@ namespace Dnf.Play
     /// <summary>
     /// 单发特殊射击一条技能的规格(不可变)。列号与 [static data] 下标都是引擎常量;-1 表示"没有这一项"。
     /// 别名(<see cref="AliasOfSkillId"/> 非 0)的技能借用被别名技能的魔法值、挥击因子的列与等级,自己只有冷却与伤害列(见 <see cref="HeroSkills.Cast"/>)。
+    /// 挥击变速(<see cref="SwingAddColumn"/> 不小于 0,<see cref="IsChainBoost"/>)的技能不带伤害、因子、尾量底数、别名与直接站立的收尾,只有一列"挥击速度加项"。
     /// </summary>
     public sealed class GunnerSpecialShotSpec
     {
@@ -53,10 +55,11 @@ namespace Dnf.Play
         /// <param name="endsStanding">终结弹步结束后直接回站立(真)还是进换弹一步再回站立(假)。</param>
         /// <param name="aliasOfSkillId">不为 0 时这条技能是那一条的别名(魔法值、挥击因子的列与等级都取那一条的槽;0 = 不是别名)。</param>
         /// <param name="unwired">这条技能已落表、未接线的项(类别词,按给的顺序;缺省空)。</param>
+        /// <param name="swingAddColumn">挥击速度加项取 [level info] 的哪一列(-1 = 不是挥击变速类;不小于 0 时这条技能是挥击变速,见 <see cref="IsChainBoost"/>,此时不得带伤害列、因子列、尾量底数、别名、直接站立的收尾)。</param>
         /// <exception cref="ArgumentOutOfRangeException">编号不为正、任何列号或下标小于 -1、别名号为负或等于自己。</exception>
-        /// <exception cref="ArgumentException">未接线项里有 <see cref="GunnerSpecialUnwired.None"/>。</exception>
+        /// <exception cref="ArgumentException">未接线项里有 <see cref="GunnerSpecialUnwired.None"/>;挥击变速类同时带了伤害列、因子列、尾量底数、别名或直接站立的收尾。</exception>
         public GunnerSpecialShotSpec(int skillId, int rateColumn, int fixedColumn, int swingFactorColumn, int finisherBaseStaticIndex, bool endsStanding, int aliasOfSkillId = 0,
-            GunnerSpecialUnwired[] unwired = null)
+            GunnerSpecialUnwired[] unwired = null, int swingAddColumn = NoColumn)
         {
             if (skillId <= 0)
             {
@@ -82,6 +85,15 @@ namespace Dnf.Play
             {
                 throw new ArgumentOutOfRangeException(nameof(aliasOfSkillId), aliasOfSkillId, "别名号不得为负,也不得是自己");
             }
+            if (swingAddColumn < NoColumn)
+            {
+                throw new ArgumentOutOfRangeException(nameof(swingAddColumn), swingAddColumn, "列号不得小于 -1");
+            }
+            if (swingAddColumn >= 0
+                && (rateColumn != NoColumn || fixedColumn != NoColumn || swingFactorColumn != NoColumn || finisherBaseStaticIndex != NoColumn || endsStanding || aliasOfSkillId != 0))
+            {
+                throw new ArgumentException("挥击变速类技能不得再带伤害列、挥击因子列、尾量底数、别名或直接站立的收尾", nameof(swingAddColumn));
+            }
             if (unwired != null && Array.IndexOf(unwired, GunnerSpecialUnwired.None) >= 0)
             {
                 throw new ArgumentException("未接线项里不能有 None", nameof(unwired));
@@ -94,6 +106,7 @@ namespace Dnf.Play
             FinisherBaseStaticIndex = finisherBaseStaticIndex;
             EndsStanding = endsStanding;
             AliasOfSkillId = aliasOfSkillId;
+            SwingAddColumn = swingAddColumn;
         }
 
         public int SkillId { get; }
@@ -117,6 +130,15 @@ namespace Dnf.Play
         public int AliasOfSkillId { get; }
 
         public bool IsAlias => AliasOfSkillId != 0;
+
+        /// <summary>挥击速度加项的 [level info] 列;-1 = 不是挥击变速类。</summary>
+        public int SwingAddColumn { get; }
+
+        /// <summary>
+        /// 挥击变速类(S47,N-8b):不起特殊链,起一轮从挥击 1 起手的普通链,两次挥击的动画速度 = 方案的挥击速度千分 + 当前等级的 <see cref="SwingAddColumn"/> 列值
+        /// (<see cref="GroundShotPlan.SwingPermilleWith"/>);取消闸门照普通链的规矩,链结束即失效。
+        /// </summary>
+        public bool IsChainBoost => SwingAddColumn >= 0;
 
         /// <summary>有伤害列:这一发终结弹的伤害数由技能覆盖(<see cref="HeroProjectile.StrikeOverride"/>);没有就沿用子弹自己的攻击信息。</summary>
         public bool HasDamage => RateColumn >= 0 || FixedColumn >= 0;
