@@ -911,7 +911,7 @@ internal static class GunnerAttackCheck
     }
 
     /// <summary>一个职业:读技能目录、每种枪造一个格子的会话来源并整套核对;返回这个职业登记的、仍算占位的未接线数据项个数。</summary>
-    private static int AttackJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, RoomMonsterSpawn sample, int job, Options opts,
+    internal static int AttackJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, RoomMonsterSpawn sample, int job, Options opts,
         GunnerShoot.Tally tally)
     {
         string name = "职业 " + job;
