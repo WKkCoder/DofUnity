@@ -13,6 +13,8 @@ namespace Dnf.Play
     /// (与命中停顿 <see cref="MonsterActor.PauseMs"/> 同一种"定住",两者同时存在就都停、各自按自己的到期时刻恢复,重叠的那一段只定住一次);
     /// 到期那一小步里剩下的时间照常推进,进度一点不丢。受控的怪物仍然挨得到打(<see cref="MonsterActor.ApplyHit(int, bool, double, bool)"/> 不看它);
     /// 召唤物的存活倒计时、属性附加物的时限、受击硬直的秒表都按墙钟,不受控制(与命中停顿同一约定,推断)。
+    /// "受控期间怪物自己的时钟整段停"是对原版机制的近似(N-14:原版是对怪物发"受控"的状态请求,怪物的行为状态切到受控态,出招途中被控是打断,见下一段);
+    /// 受控态里的表现(受击姿势、着色、特效)与眩晕等受击、倒地结束这里都没有做,登记在 gunner-check status 的占位清单里。
     /// 冰冻被带火属性的一击打碎、眩晕不被普通命中解除(<see cref="NotifyStatusHit"/>);死亡、消失(<see cref="MonsterPhase.Gone"/>)与换房间时清空。
     /// 怪物不"摇脱"(没有方向键可按,<see cref="ActiveStatusSet.Shake"/> 不调用),也没有受击抖动。
     /// </para>
@@ -105,8 +107,9 @@ namespace Dnf.Play
         /// 刷新成更久的 Refreshed、已有的不比新的短 Kept)加"没有效果" Ignored。
         /// <para>
         /// 受害者等级取怪物自己的 <see cref="Level"/>(状态等级与它之差修正几率与时长,<see cref="ActiveStatusSet.Apply"/> 的既有规则);
-        /// 持续时间:槽里写了(&gt; 0)的毫秒数原样用(不折半,【推】:怪物减半只在数值表默认时长那一步,与服务端 getActiveStatusDurationServer 的结构一致);
-        /// 没写(0 或负)就按数值表,并按怪物的对象类型折半(<see cref="ActiveStatusFormulas.DurationMs"/> 的 <see cref="ActiveStatusFormulas.MonsterObjectType"/> 那一支);
+        /// 持续时间:槽里写了(&gt; 0)的毫秒数原样用(不折半;N-14 读码已证:受击链上没有"怪物减半",槽毫秒经攻击者加成与等级差修正就是最终持续);
+        /// 没写(0 或负)就按数值表,并按怪物的对象类型折半(<see cref="ActiveStatusFormulas.DurationMs"/> 的 <see cref="ActiveStatusFormulas.MonsterObjectType"/> 那一支;
+        /// "槽为 0 取表默认并折半"没有客户端依据【推】,沿用 MS-1 的写法,当前内容的槽持续都不为 0、走不到);
         /// 算出来不是正数就 Ignored。已死或已消失的怪物、表为 null、槽为 null 一律 Ignored(不建集合)。
         /// 状态等级不大于 0 的槽对怪物不生效(MS-1-F2 R3,N-14:客户端受击入口 0x008184e0 对这样的槽先返回、到不了掷骰),同样 Ignored、不建集合;
         /// 主角一侧的 <see cref="ActiveStatusSet.Apply"/> 不受这条影响。

@@ -54,9 +54,14 @@ public sealed class GunnerStatusCheckTests
     }
 
     [Fact]
-    public void ThePlaceholderListIsThePinnedFiveItems()
+    public void ThePlaceholderListIsThePinnedSevenItems()
     {
-        Assert.Equal(new[] { "Boss 抗性", "动画与着色", "受击加成", "几率与持续的量纲读法", "召唤物存活倒计时按墙钟" }, Placeholders);
+        // MS-1-F2 之后:首领抗性(数据驱动)与几率、持续的量纲读法(千分数读通)两项去掉;新登记类钩子免疫、表默认持续折半、S05 几率量纲、眩晕等受击与倒地(顺序也钉死:命令末尾那一行按这个顺序打)
+        Assert.Equal(7, Placeholders.Length);
+        Assert.Equal(new[] { "动画与着色", "受击加成", "召唤物存活倒计时按墙钟", "类钩子免疫", "表默认持续折半", "S05 几率量纲", "眩晕等受击与倒地" }, Placeholders);
+        Assert.Equal(7, Placeholders.Distinct().Count());
+        Assert.DoesNotContain("Boss 抗性", Placeholders);
+        Assert.DoesNotContain("几率与持续的量纲读法", Placeholders);
     }
 
     [Fact]
@@ -256,7 +261,7 @@ public sealed class GunnerStatusCheckTests
         Assert.Equal("未接线项 3 个(KnockbackRatio、StiffnessRatio):已落表、还没有消费者的数据位,只计数不取数",
             UnwiredLine(3, new[] { UnwiredCategory.StiffnessRatio, UnwiredCategory.KnockbackRatio, UnwiredCategory.KnockbackRatio }));
         Assert.StartsWith("未接线项 0 个():", UnwiredLine(0, Array.Empty<UnwiredCategory>()));
-        Assert.Equal("占位项 5 个(Boss 抗性、动画与着色、受击加成、几率与持续的量纲读法、召唤物存活倒计时按墙钟……):读不到原版规则、先按推断写的地方,读到后只改一处", PlaceholderLine());
+        Assert.Equal("占位项 7 个(动画与着色、受击加成、召唤物存活倒计时按墙钟、类钩子免疫、表默认持续折半、S05 几率量纲、眩晕等受击与倒地……):读不到原版规则、先按推断写的地方,读到后只改一处", PlaceholderLine());
     }
 
     [Fact]

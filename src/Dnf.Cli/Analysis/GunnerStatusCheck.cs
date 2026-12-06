@@ -9,28 +9,36 @@ using Dnf.Script;
 namespace Dnf.Cli.Analysis;
 
 /// <summary>
-/// gunner-check status:神枪手线 MS-1(怪物侧受控状态第一版:S05 弹药持有物的冰冻、S33 身体命中的眩晕)的本机数据核对,只读本机数据、不联网、不写文件。
-/// 五类核对,每个比较位置两侧都有失败样例(M4W-F1 的教训:只拦一侧的判据会放过另一侧的同类错误):
+/// gunner-check status:神枪手线怪物侧受控状态(S05 弹药持有物的冰冻、S33 身体命中的眩晕;MS-1 第一版,MS-1-F2 按 N-14 的静态读码修订规则)的本机数据核对,只读本机数据、不联网、不写文件。
+/// 九类核对,每个比较位置两侧都有失败样例(M4W-F1 的教训:只拦一侧的判据会放过另一侧的同类错误):
 /// <list type="number">
 /// <item>登记:每个枪手职业各有恰好一条 S05(持有物规格的列表)与一条 S33(配方的登记项);每条登记的类别词与"状态族"对得上(S05 只有冰冻三项、S33 只有眩晕三项,
-/// 各恰一项、都是 [level info] 的列、没有另一族的词);用互不相同的合成值按类别折一遍,折出恰一个槽、种类对、几率/等级/持续各落在自己的字段(交换种类、少一项、多一项都红);
-/// 已接线的类别词集合恰是六个。</item>
+/// 各恰一项、都是 [level info] 的列、没有另一族的词);用互不相同的合成值按类别折一遍,折出恰一个槽、种类对、几率/等级/持续各落在自己的字段(交换种类、少一项、多一项都红;
+/// 几率列是千分数,合成列值 40 折出槽里几率 4.0);已接线的类别词集合恰是六个。</item>
 /// <item>施加(在合成的状态表上,直接对怪物调公开的 <see cref="MonsterActor.ApplyStatus"/>,掷骰序列自己给):几率 0 恒不挂、必中(1000)恒挂、中间值每个样本都等于"掷骰 &lt; 几率"并且比例落在期望附近;
-/// 等级差修正的方向(状态等级高于怪物提高、低于降低、相等或 0 不改);持续 = 槽里写的毫秒数原样用(不折半)、没写或写负数取表里默认再按怪物折半;同种不叠加、更久的刷新、更短与同样久的保持;
-/// 两种不同的状态并存、报告剩得最久的;带火属性的一击打碎冰冻、眩晕不被任何命中解除。</item>
-/// <item>行为(真实会话里的怪物,孪生对比:同种子同摆法的两个会话,一个自由一个被挂上状态):受控期间怪物的位置、阶段与阶段计时、AI 时钟、动画帧与出招序号逐步一个也不变,
+/// 等级差修正的方向(状态等级高于怪物提高、低于降低、相等不改;状态等级为 0 的槽对怪物不生效);持续 = 槽里写的毫秒数原样用(不折半)、没写或写负数取表里默认再按怪物折半;
+/// 同种不叠加、更久的刷新、更短与同样久的保持;两种不同的状态并存、报告剩得最久的;带火属性的一击打碎冰冻、眩晕不被任何命中解除。</item>
+/// <item>几率量纲(MS-1-F2 R1,<see cref="CheckChanceDimension"/>、<see cref="CheckHealth"/>):每个可学等级的几率列原始值折成槽后挂到真实怪物上(中性状态表:等级差不插手;抗性为 0),
+/// 掷骰取"列值 ÷ 1000"这个阈值之下一点必挂、之上一点必不挂(阈值不小于 1 时之上也挂);折出来的几率读数都在 (0, 100] 内、持续读数都为正。读成百分数、×0.01、×0.2、×0.05 各红在对应的一侧。</item>
+/// <item>抗性折算(R2,<see cref="CheckResistance"/>):怪物对这种状态的抗性按"几率 × (100 − 抗性) ÷ 100"折在等级差修正之后、掷骰之前,必中(1000)不折;抗性 0、50、100、−50 各取样:
+/// 抗性 100 恒不挂、必中在任何抗性下都挂、另一种状态的抗性不波及这一种(下标不错位);普通怪物与首领(世界里有首领种类时)走同一组判据——没有"首领是否抵抗"的开关。</item>
+/// <item>状态等级 0(R3,<see cref="CheckLevelZero"/>):状态等级不大于 0 的槽对怪物直接施加得 Ignored、不建状态集合、命中结算里不抽随机数;等级 1 的对照槽得 Applied。</item>
+/// <item>行为(真实会话里的怪物,孪生对比:同种子同摆法的两个会话,一个自由一个被挂上状态;采样只取挂上那一刻怪物不在出招的):受控期间怪物的位置、阶段与阶段计时、AI 时钟、动画帧与出招序号逐步一个也不变,
 /// 到期那一步恢复、进度不丢(远处的怪:受控孪生错开受控步数后与自由孪生逐步相同);受控期间仍然挨得到打(掉血、不解除)、被打死后不再受控且集合清空。</item>
+/// <item>出招被打断(R4,<see cref="CheckAttackInterrupt"/>):出招途中被挂上受控状态的怪物,受控的第一步就回到站立(不接着放这一招、出招次数不变),受控期间冻结在站立起点,
+/// 到期后第一步重新决定、新的一招从阶段计时 0 起、出招次数加 1;对照:同一时刻挂一个没挂上的槽,怪物接着出招(打断来自真的挂上了受控)。</item>
 /// <item>默认路径:不带载荷的命中不掷骰、不建状态集,装不装状态表整段逐步指纹完全相同;S33 的身体命中与 S05 持有物的子弹命中(而不是没施放的普通子弹)才掷骰。</item>
 /// <item>隔离:怪物被打死与清空会话的怪物状态之后不再受控,别的怪物不受影响(与自由孪生逐步相同)。</item>
 /// </list>
-/// 任何一项不满足退出码为 1。只输出个数、匿名号(S05、S33)与"是 / 否 / 通过"这类布尔词;不输出技能号、任何数值(几率、等级、毫秒数、伤害)、枪表整数或怪物编号。
-/// 末尾两行:"未接线项 N 个"(已落表、还没有消费者的数据位,击退比率之类)与"占位项 N 个"(Boss 抗性、动画与着色……读不到原版规则、先按推断写的地方)。
-/// 判据全是不依赖游戏数据的纯函数(<see cref="CheckSources"/>、<see cref="CheckPayloadSource"/>、<see cref="CheckWiredSet"/>、<see cref="CheckChance"/>、<see cref="CheckLevelDirection"/>、
-/// <see cref="CheckDuration"/>、<see cref="CheckStacking"/>、<see cref="CheckKinds"/>、<see cref="CheckShatter"/>、<see cref="CheckControlled"/>、<see cref="CheckTimeShift"/>、
-/// <see cref="CheckBystander"/>、<see cref="CheckHittable"/>、<see cref="CheckPayloadFlow"/>、<see cref="CheckDefaultPath"/>、<see cref="CheckDeath"/>、<see cref="CheckClear"/>),
+/// 任何一项不满足退出码为 1。只输出个数、匿名号(S05、S33)、枚举词与"是 / 否 / 通过"这类布尔词;不输出技能号、任何数值(几率、等级、毫秒数、伤害)、枪表整数或怪物编号。
+/// 末尾两行:"未接线项 N 个"(已落表、还没有消费者的数据位,击退比率之类)与"占位项 N 个"(<see cref="Placeholders"/> 的清单:动画与着色、受击加成……读不到原版规则、先按推断写或还没做的地方)。
+/// 判据全是不依赖游戏数据的纯函数(<see cref="CheckSources"/>、<see cref="CheckPayloadSource"/>、<see cref="CheckWiredSet"/>、<see cref="CheckChance"/>、<see cref="CheckChanceDimension"/>、<see cref="CheckHealth"/>、
+/// <see cref="CheckResistance"/>、<see cref="CheckLevelZero"/>、<see cref="CheckLevelDirection"/>、<see cref="CheckDuration"/>、<see cref="CheckStacking"/>、<see cref="CheckKinds"/>、<see cref="CheckShatter"/>、
+/// <see cref="CheckControlled"/>、<see cref="CheckTimeShift"/>、<see cref="CheckBystander"/>、<see cref="CheckAttackInterrupt"/>、<see cref="CheckHittable"/>、<see cref="CheckSlotPayload"/>、
+/// <see cref="CheckPayloadFlow"/>、<see cref="CheckLethalHit"/>、<see cref="CheckDefaultPath"/>、<see cref="CheckDeath"/>、<see cref="CheckClear"/>),
 /// 测试用合成采样记录直接驱动;采样器只依赖"造会话"的委托(<see cref="StatusWorld"/>),所以同一套采样加判据也能在测试的合成世界里整条跑通(<see cref="CheckWorld"/>)。
 /// 期望值的来源:登记的类别词与种类对应取自本文件里的字面表(<see cref="Families"/>)、状态表是本检查自己造的合成表(默认秒数与等级差比率都是编的)、
-/// 等级差与持续的期望在判据里独立算一遍,不回头调生产代码的同一个函数。
+/// 几率列的量纲、抗性折算、等级差与持续的期望在判据里独立算一遍,不回头调生产代码的同一个函数。
 /// </summary>
 internal static partial class GunnerStatusCheck
 {
@@ -114,10 +122,14 @@ internal static partial class GunnerStatusCheck
         UnwiredCategory.StunChance, UnwiredCategory.StunLevel, UnwiredCategory.StunDuration,
     };
 
-    /// <summary>仍是占位(读不到原版规则、先按推断写)的地方,命令末尾那一行"占位项 N 个"的清单。</summary>
+    /// <summary>
+    /// 仍是占位(读不到原版规则、先按推断写,或还没做)的地方,命令末尾那一行"占位项 N 个"的清单(字面集合,测试钉死;改表要同步改测试)。
+    /// MS-1-F2 之后:首领抗性(改成数据驱动)与几率、持续的量纲读法(几率列读通为千分数)两项已不是占位,去掉;
+    /// 新登记:类钩子免疫(没做)、表默认持续折半(沿用 MS-1 的推断)、S05 几率量纲(载荷路径没读通,按同形数据推)、眩晕等受击与倒地(可选条关,没做)。
+    /// </summary>
     internal static readonly string[] Placeholders =
     {
-        "Boss 抗性", "动画与着色", "受击加成", "几率与持续的量纲读法", "召唤物存活倒计时按墙钟",
+        "动画与着色", "受击加成", "召唤物存活倒计时按墙钟", "类钩子免疫", "表默认持续折半", "S05 几率量纲", "眩晕等受击与倒地",
     };
 
     private static readonly int[] Jobs = { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob };
@@ -1119,7 +1131,7 @@ internal static partial class GunnerStatusCheck
         return "未接线项 " + count.ToString(CultureInfo.InvariantCulture) + " 个(" + string.Join("、", categories.Distinct().OrderBy(c => c)) + "):已落表、还没有消费者的数据位,只计数不取数";
     }
 
-    /// <summary>命令末尾的另一行:"占位项 N 个(Boss 抗性……)"。</summary>
+    /// <summary>命令末尾的另一行:"占位项 N 个(<see cref="Placeholders"/> 的清单……)"。</summary>
     internal static string PlaceholderLine()
     {
         return "占位项 " + Placeholders.Length.ToString(CultureInfo.InvariantCulture) + " 个(" + string.Join("、", Placeholders) + "……):读不到原版规则、先按推断写的地方,读到后只改一处";
