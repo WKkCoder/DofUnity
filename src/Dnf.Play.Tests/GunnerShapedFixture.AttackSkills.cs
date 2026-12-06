@@ -298,9 +298,13 @@ internal sealed partial class GunnerShapedFixture
             Tag("[cool time]"), Int(AttackSkillData.S33CoolMs), Int(AttackSkillData.S33CoolMs),
             Tag("[level info]"), Int(7),
         };
+        int[] stun = Shots.AttackStun;
+        int knockback = Shots.AttackKnockbackFactor;
         foreach (int[] row in AttackSkillData.S33Levels)
         {
-            b.AddRange(row.Select((v, i) => Int(i >= 2 && i <= 5 ? v * unwired : v)));    // 第 2 到 5 列(眩晕几率、等级、持续时间、击退时间比率)是未接线的
+            // 第 2 到 4 列(眩晕几率、等级、持续时间)从神枪手线 MS-1 起有消费者(怪物侧受控状态):给了覆盖值就用覆盖值,否则沿用行值 × 放大倍数;
+            // 第 5 列(击退时间比率)仍是未接线的
+            b.AddRange(row.Select((v, i) => Int(i >= 2 && i <= 4 ? (stun != null ? stun[i - 2] : v * unwired) : i == 5 ? v * unwired * knockback : v)));
         }
         put("skill/gs/s_b.skl", b.ToArray());
 

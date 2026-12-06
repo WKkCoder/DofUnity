@@ -121,9 +121,9 @@ public sealed class GunnerAttackUnwiredCountTests
 
     /// <summary>
     /// 默认登记表里每个枪手职业本批三条登记的占位数(手算):S58 = 僵直比率 1 列 + 对象参数 2 位 + 次数上限 1 位(上限 ≤ 1 不算)= 3;
-    /// S33 = 眩晕几率、等级、持续 3 列 + 击退比率 1 列 = 4;S30 = 保留列 1 列。三条共 8。
+    /// S33 = 击退比率 1 列(眩晕几率、等级、持续 3 列从神枪手线 MS-1 起有了消费者,不再算占位;此前是 4);S30 = 保留列 1 列。三条共 5(此前 8)。
     /// </summary>
-    private const int PerJobTotal = 8;
+    private const int PerJobTotal = 5;
 
     [Theory]
     [InlineData(JobCombatProfile.GunnerJob)]
@@ -144,7 +144,7 @@ public sealed class GunnerAttackUnwiredCountTests
     }
 
     [Theory]
-    [InlineData(-1, 2 * PerJobTotal)]                        // 不过滤:两个职业各数自己的,加总 16(过滤被取消时每个职业会数两倍;累加丢掉时是 0)
+    [InlineData(-1, 2 * PerJobTotal)]                        // 不过滤:两个职业各数自己的,加总 10(过滤被取消时每个职业会数两倍;累加丢掉时是 0)
     [InlineData(JobCombatProfile.GunnerJob, PerJobTotal)]    // 过滤成一个职业:只数它自己
     [InlineData(JobCombatProfile.FemaleGunnerJob, PerJobTotal)]
     public void TheTotalFollowsTheJobFilterAndAddsEachSelectedJobOnce(int filter, int expected)

@@ -226,13 +226,21 @@ internal static class GunnerBuffsCheck
         return true;
     }
 
-    /// <summary>弹药制增益:列 A、列 B 的消费者在纯函数里(各数一项);异常状态表与"已落表"的列和静态位没有消费者。</summary>
+    /// <summary>
+    /// 弹药制增益:列 A、列 B 的消费者在纯函数里(各数一项);异常状态表(S05 的冰冻几率、等级、持续)神枪手线 MS-1 起有了消费者
+    /// (<see cref="MonsterStatusRules.IsWired"/>,子弹命中时折成怪物身上的冰冻),也各数一项;其余"已落表"的列和静态位没有消费者。
+    /// </summary>
     internal static void Classify(ThrowRecipe recipe, List<DataItem> unwired, ref int consumed)
     {
         GunnerHoldingSpec spec = recipe.Holding!;
         consumed += 2;
         foreach (UnwiredColumn item in spec.List.Concat(spec.Unwired))
         {
+            if (MonsterStatusRules.IsWired(item.Category))
+            {
+                consumed++;
+                continue;
+            }
             unwired.Add(new DataItem(recipe.Label, item.IsStatic, item.Index, item.Category));
         }
     }

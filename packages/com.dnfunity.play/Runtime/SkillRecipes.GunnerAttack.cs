@@ -92,7 +92,8 @@ namespace Dnf.Play
 
         /// <summary>
         /// 一条配方登记的未接线项里,在给定技能定义下仍算占位的个数。"攻击次数上限"那一位(<see cref="UnwiredCategory.ObjectHitCap"/>)要看技能数据:
-        /// 值不大于 1 时与项目的"每个目标只打一次"等价,不算占位;大于 1 才算(项目没做多次命中)。读不到技能定义时按占位数。其余各项一律算占位。
+        /// 值不大于 1 时与项目的"每个目标只打一次"等价,不算占位;大于 1 才算(项目没做多次命中)。读不到技能定义时按占位数。
+        /// 神枪手线 MS-1 起眩晕三项(几率、等级、持续)有了消费者(怪物侧受控状态,<see cref="MonsterStatusRules.IsWired"/>),不再算占位;其余各项一律算占位。
         /// </summary>
         public static int PlaceholderCount(SkillRecipe recipe, SkillDef def)
         {
@@ -103,6 +104,10 @@ namespace Dnf.Play
             int count = 0;
             foreach (UnwiredColumn item in recipe.UnwiredColumns)
             {
+                if (MonsterStatusRules.IsWired(item.Category))
+                {
+                    continue;
+                }
                 if (item.Category == UnwiredCategory.ObjectHitCap && def != null && item.IsStatic && def.GetStatic(item.Index, false) <= 1)
                 {
                     continue;

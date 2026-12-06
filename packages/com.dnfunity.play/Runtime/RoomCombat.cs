@@ -88,6 +88,14 @@ namespace Dnf.Play
         /// </summary>
         public IReadOnlyList<ActiveStatusEntry> Statuses => _statuses ?? Array.Empty<ActiveStatusEntry>();
 
+        private readonly ActiveStatusEntry[] _monsterStatuses;
+
+        /// <summary>
+        /// 这一击打中怪物时带的怪物侧状态槽(神枪手线 MS-1:S33 身体命中在建槽时折进每一击的眩晕;与 <see cref="Statuses"/> 分开——那是 .atk 里写的、打主角用的槽);
+        /// 缺省是空表,<c>default</c> 与旧的构造都是空。命中之后按几率掷骰挂到怪物身上(<see cref="MonsterActor.ApplyStatus"/>)。
+        /// </summary>
+        public IReadOnlyList<ActiveStatusEntry> MonsterStatuses => _monsterStatuses ?? Array.Empty<ActiveStatusEntry>();
+
         // 内部存"比率 − 1":default(HeroStrikeInfo) 里是 0,正好对应缺省的 1
         private readonly float _humanStatusRateDelta;
 
@@ -128,8 +136,9 @@ namespace Dnf.Play
             int hitValue = -1, bool useWeaponHitDelayRate = false, float hitScale = -1f, int knockBackType = 0, bool noKnockBack = false,
             int forceHitStunMs = 0, bool magical = false, int liftUp = 0, bool bounce = false, bool ignoreWeight = false, bool reactionDamage = false,
             string hitWav = null, bool reactionNone = false, HitInput source = null, ActiveStatusEntry[] statuses = null, float humanActiveStatusRate = 1f,
-            bool fireElement = false, bool ignoreSuperArmor = false)
+            bool fireElement = false, bool ignoreSuperArmor = false, ActiveStatusEntry[] monsterStatuses = null)
         {
+            _monsterStatuses = monsterStatuses != null && monsterStatuses.Length > 0 ? monsterStatuses : null;
             IgnoreSuperArmor = ignoreSuperArmor;
             FireElement = fireElement;
             _source = source;
@@ -189,7 +198,15 @@ namespace Dnf.Play
         {
             return new HeroStrikeInfo(DamageBonus, PushAside, KnockDown, ratePercent, fixedDamage, HitValue, UseWeaponHitDelayRate,
                 HitScale, KnockBackType, NoKnockBack, ForceHitStunMs, Magical, LiftUp, Bounce, IgnoreWeight, ReactionDamage, HitWav, ReactionNone, _source,
-                _statuses, HumanActiveStatusRate, FireElement, IgnoreSuperArmor);
+                _statuses, HumanActiveStatusRate, FireElement, IgnoreSuperArmor, _monsterStatuses);
+        }
+
+        /// <summary>同一份攻击信息,换上怪物侧状态槽(<see cref="MonsterStatuses"/>);传 null 或空表就是不带。</summary>
+        public HeroStrikeInfo WithMonsterStatuses(ActiveStatusEntry[] monsterStatuses)
+        {
+            return new HeroStrikeInfo(DamageBonus, PushAside, KnockDown, SkillRatePercent, SkillFixed, HitValue, UseWeaponHitDelayRate,
+                HitScale, KnockBackType, NoKnockBack, ForceHitStunMs, Magical, LiftUp, Bounce, IgnoreWeight, ReactionDamage, HitWav, ReactionNone, _source,
+                _statuses, HumanActiveStatusRate, FireElement, IgnoreSuperArmor, monsterStatuses);
         }
     }
 
@@ -1117,6 +1134,7 @@ namespace Dnf.Play
         public void UseStatuses(ActiveStatusTable table)
         {
             _heroStatus = table == null ? null : new ActiveStatusSet(table);
+            _monsterStatusTable = table;                                         // MS-1:同一张表也管怪物身上的状态;null 关掉
         }
 
         /// <summary>这个房间里挂到主角身上的异常状态次数(含刷新)。</summary>
@@ -1564,6 +1582,7 @@ namespace Dnf.Play
             _physicsRandom = new Random(unchecked(seed * 31 + 17));
             _numberRandom = new Random(unchecked(seed * 53 + 41));
             _statusRandom = new Random(unchecked(seed * 197 + 83));
+            _monsterStatusRandom = new Random(MonsterStatusSeedOf(seed));       // MS-1:怪物侧状态自己的一条线(RoomCombat.MonsterStatus.cs)
             _procRandom = new Random(unchecked(seed * 271 + 97));
             _heroDown = new HeroKnockdown(_room.Hero);
             _voiceSeed = unchecked((uint)seed * 2246822519u + 3266489917u);
@@ -3044,6 +3063,7 @@ namespace Dnf.Play
             {
                 MonsterArmorAbsorbed++;
             }
+            ApplyMonsterStatuses(monster, info, origin, killed);      // 怪物侧受控状态(冰冻、眩晕;MS-1):先按这一击解除、再按载荷掷骰
             EmitHitCues(hero, info, monster, killed);
             int stun = HitStop.StunMs(info.HitValue, info.UseWeaponHitDelayRate, WeaponStunMs);
             if (stun > 0)

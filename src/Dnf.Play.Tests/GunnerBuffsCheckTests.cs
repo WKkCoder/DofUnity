@@ -141,8 +141,8 @@ public sealed class GunnerBuffsCheckTests
         Assert.Equal(job, report.Job);                                                   // 报告记得自己是哪个职业的
         Assert.Equal((5, 4, 1, 1), (report.TimedRegistered, report.AmmoRegistered, report.PassivesGood, report.PassivesWanted));
         Assert.Equal((5 * 3, 4 * 3), (report.DurationLevels, report.AmmoLevels));       // 五条 × 三个等级、四条 × 三个等级
-        Assert.Equal(11, report.Unwired.Count);                                          // M4X:S21 的五个发数上限列有了消费者,从未接线清单挪进有消费者的项数
-        Assert.Equal(18, report.Consumed);
+        Assert.Equal(8, report.Unwired.Count);                                           // M4X:S21 的五个发数上限列有了消费者,从未接线清单挪进有消费者的项数;MS-1:S05 的冰冻三列也挪走(11 → 8)
+        Assert.Equal(21, report.Consumed);                                               // 18 + S05 的冰冻几率、等级、持续三列(MS-1)
     }
 
     [Fact]
@@ -210,16 +210,16 @@ public sealed class GunnerBuffsCheckTests
     }
 
     [Theory]
-    [InlineData("S04", 2)]
-    [InlineData("S05", 3)]
-    [InlineData("S06", 0)]
-    [InlineData("S10", 0)]
-    public void TheAmmoBuffsCountTheirTwoPercentColumnsAsConsumedAndListTheRest(string label, int unwired)
+    [InlineData("S04", 2, 2)]
+    [InlineData("S05", 5, 0)]            // MS-1:两个百分点列 + 冰冻几率、等级、持续三列都有消费者(此前是 2 项有消费者、3 项未接线)
+    [InlineData("S06", 2, 0)]
+    [InlineData("S10", 2, 0)]
+    public void TheAmmoBuffsCountTheirTwoPercentColumnsAndTheWiredFreezeColumnsAsConsumedAndListTheRest(string label, int consumed, int unwired)
     {
         var items = new List<GunnerBuffsCheck.DataItem>();
         int count = 0;
         GunnerBuffsCheck.Classify(ThrowOf(JobCombatProfile.GunnerJob, label), items, ref count);
-        Assert.Equal((2, unwired), (count, items.Count));
+        Assert.Equal((consumed, unwired), (count, items.Count));
     }
 
     [Fact]
@@ -233,8 +233,7 @@ public sealed class GunnerBuffsCheckTests
             ("S23", false, 3, UnwiredCategory.RobotIntelligence), ("S23", false, 4, UnwiredCategory.RobotMoveSpeed),
             ("S25", false, 1, UnwiredCategory.HitRate),
             ("S04", true, 2, UnwiredCategory.ExplosionCap), ("S04", true, 3, UnwiredCategory.SecondExplosionRate),
-            ("S05", false, 1, UnwiredCategory.FreezeLevel), ("S05", false, 2, UnwiredCategory.FreezeChance), ("S05", false, 4, UnwiredCategory.FreezeDuration),
-        };
+        };                                                                               // MS-1:S05 的冰冻三列(列 1、2、4)有了消费者,不在清单里
         Assert.Equal(expected, report.Unwired.Select(i => (i.Label, i.IsStatic, i.Index, i.Category)).ToArray());
     }
 
@@ -244,12 +243,12 @@ public sealed class GunnerBuffsCheckTests
     public void ThePassingOutputIsTheCountsLineSummaryAndTheUnwiredListAndNothingElse()
     {
         string[] lines = GunnerBuffsCheck.Describe(Check(JobCombatProfile.GunnerJob)).ToArray();
-        Assert.Equal(15, lines.Length);
+        Assert.Equal(12, lines.Length);                                                  // MS-1:未接线清单少三行(15 → 12)
         Assert.Equal("  登记:限时增益 5/5 条(0x11)、弹药制增益 4/4 条(0x0d);被动 1/1 条读得到且列数对", lines[0]);
         Assert.Equal("  逐级核对:限时增益时长列 15 个等级、弹药制增益弹药数列 12 个等级", lines[1]);
-        Assert.Equal("  已落表、未接线(没有消费者)11 项:列 9 项、静态位 2 项", lines[2]);
-        Assert.Equal("  有消费者(纯函数已写)、射击链已调用(命中结算与空中开枪方案) 18 项", lines[14]);
-        foreach (string line in lines.Skip(3).Take(11))
+        Assert.Equal("  已落表、未接线(没有消费者)8 项:列 6 项、静态位 2 项", lines[2]);
+        Assert.Equal("  有消费者(纯函数已写)、射击链已调用(命中结算与空中开枪方案) 21 项", lines[11]);
+        foreach (string line in lines.Skip(3).Take(8))
         {
             Assert.Matches(new Regex("^    S[0-9]{2} (列|静态位) [0-9]+ [A-Za-z]+$"), line);       // 只有匿名号、种类、序号与枚举词
         }

@@ -9,8 +9,11 @@ internal sealed class GunShotSpec
 {
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
         bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false,
-        bool formulaBullets = false, bool seedSensitive = false, bool attackSkills = false, int attackRecoveryMs = AttackSkillData.S58RecoveryMs, int attackUnwiredFactor = 1)
+        bool formulaBullets = false, bool seedSensitive = false, bool attackSkills = false, int attackRecoveryMs = AttackSkillData.S58RecoveryMs, int attackUnwiredFactor = 1,
+        int[] attackStun = null, int attackKnockbackFactor = 1)
     {
+        AttackStun = attackStun;
+        AttackKnockbackFactor = attackKnockbackFactor;
         AttackUnwiredFactor = attackUnwiredFactor;
         AttackRecoveryMs = attackRecoveryMs;
         AttackSkills = attackSkills;
@@ -207,6 +210,30 @@ internal sealed class GunShotSpec
     {
         return new GunShotSpec(true, groundChain: true, attackSkills: true, attackUnwiredFactor: factor);
     }
+
+    /// <summary>
+    /// 神枪手线 MS-1:同 <see cref="WithAttackSkills"/>,但 S33 的 [level info] 第 2、3、4 列(眩晕几率、等级、持续)在每一级上都改成给定的值
+    /// (几率 1000 = 必中;等级 0 = 不做等级差修正;持续单位毫秒)。击退比率列(第 5 列)原样。用来摆"必定眩晕 / 从不眩晕 / 某个持续"的世界。
+    /// </summary>
+    public static GunShotSpec WithAttackSkillsStun(int chance, int level, int duration)
+    {
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, attackStun: new[] { chance, level, duration });
+    }
+
+    /// <summary>
+    /// 神枪手线 MS-1:同 <see cref="WithAttackSkills"/>,但只有 S33 的第 5 列(击退时间比率,仍只落表)乘以 <paramref name="factor"/>,眩晕三列原样:
+    /// 用来证明这一列改了不影响任何行为。
+    /// </summary>
+    public static GunShotSpec WithAttackSkillsKnockback(int factor)
+    {
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, attackKnockbackFactor: factor);
+    }
+
+    /// <summary>MS-1:S33 的眩晕三列(几率、等级、持续)的覆盖值;null 是用数据行里的原值(再乘 <see cref="AttackUnwiredFactor"/>)。</summary>
+    public int[] AttackStun { get; }
+
+    /// <summary>MS-1:S33 的击退比率列(第 5 列)的放大倍数,缺省 1。</summary>
+    public int AttackKnockbackFactor { get; }
 
     /// <summary>M5a:是否放枪手主动技能第一批的合成数据(见 <see cref="WithAttackSkills"/>)。</summary>
     public bool AttackSkills { get; }

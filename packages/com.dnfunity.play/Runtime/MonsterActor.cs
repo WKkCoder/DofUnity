@@ -1455,6 +1455,7 @@ namespace Dnf.Play
         {
             if (Phase == MonsterPhase.Gone)
             {
+                _status?.Clear();                  // 身体没了,身上的状态一并清掉(MS-1)
                 TickGhostFamilies(deltaMs);        // 身体没了,最后一幕的脚本还可以跑完(E-146)
                 return;
             }
@@ -1481,12 +1482,24 @@ namespace Dnf.Play
                 // 按公式算的硬直是一块秒表:命中停顿冻结动画、行走与击退,但不冻结它(推断,E-080)
                 _hurtClockMs += deltaMs;
             }
+            // 受控(冰冻、眩晕;MS-1):状态时钟按墙钟走整段,返回这一小步开头起还受控的毫秒数;没挂过状态的怪物只多这一次空判断
+            double controlledMs = _status == null ? 0.0 : StepStatus(deltaMs);
             if (PauseMs > 0)
             {
                 // 定住的时间先用掉;这一小步里停顿结束的话,剩下的时间照常推进
                 double used = Math.Min(PauseMs, deltaMs);
                 PauseMs -= used;
                 deltaMs -= used;
+                if (deltaMs <= 0)
+                {
+                    return;
+                }
+                controlledMs -= used;              // 受控与停顿都从这一小步的开头起算,重叠的那一段只定住一次
+            }
+            if (controlledMs > 0)
+            {
+                // 受控的时间从怪物自己的时钟里扣掉:到期的那一小步剩下的时间照常推进,进度不丢
+                deltaMs -= controlledMs;
                 if (deltaMs <= 0)
                 {
                     return;
@@ -2347,6 +2360,7 @@ namespace Dnf.Play
             _pushMs = 0;
             if (Hp == 0)
             {
+                _status?.Clear();                    // 被打死:身上的状态清空(别的死法由 Update 开头的清空兜底;MS-1)
                 if (down.IsSet && _anis.Down != null)
                 {
                     // 已死而且有倒地动作:请求倒地(E-079 第 3 步),列表是这一击自己的推力与抬升,阶段 0;
