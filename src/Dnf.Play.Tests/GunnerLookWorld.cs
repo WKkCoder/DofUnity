@@ -133,6 +133,31 @@ internal sealed class GunnerLookWorld : IDisposable
             new List<int[]> { null, null, null, null }, null);
     }
 
+    /// <summary>
+    /// M5b-1 追加:通行表有 <paramref name="rows"/> 行(每行 12 像素)的可走空房。<see cref="EmptyMap()"/> 的通行表只有 6 行(世界 y &lt; 72),
+    /// 主角站的 y = 100 在表外、一步也走不动;要测水平位移(前冲)的测试用这一张(y = 100 落在第 8 行,默认 10 行够用)。
+    /// <paramref name="blockedColumn"/> 不为负时,那一列(全图的列号,每列 16 像素宽;瓦片号 = 列号 ÷ 14,瓦片内列 = 余数)整列挡路:
+    /// 世界 x ∈ [16 × 列, 16 × 列 + 16) 走不进去,拿来量"撞墙停在墙前"。
+    /// </summary>
+    public static RoomMap WalkableMap(int blockedColumn = -1, int rows = 10)
+    {
+        var tiles = new List<TileFile>();
+        for (int i = 0; i < 5; i++)
+        {
+            var pass = new byte[14 * rows];
+            if (blockedColumn >= 0 && blockedColumn / 14 == i)
+            {
+                for (int row = 0; row < rows; row++)
+                {
+                    pass[row * 14 + blockedColumn % 14] = 2;
+                }
+            }
+            tiles.Add(new TileFile("t" + i, new List<KeyValuePair<string, int>>(), 80, pass));
+        }
+        return new RoomMap("map/test/job-look.map", "[normal]", tiles, 50, 80, 120, new List<RoomBackground>(), new List<MapAnimation>(),
+            new List<int[]> { null, null, null, null }, null);
+    }
+
     /// <summary>同 <see cref="EmptyMap()"/>,房里另摆 <paramref name="objects"/>(被动物件;G-2 步 6 追加)。</summary>
     public static RoomMap EmptyMapWith(IReadOnlyList<PassivePlacement> objects)
     {
@@ -156,6 +181,15 @@ internal sealed class GunnerLookWorld : IDisposable
     {
         RoomCombatSession s = HostedRoomCombat.CreateJobSession(
             Assets, EmptyMap(), new List<RoomGate>(), 300, 100, false, 1, heroVitals, progress, PlanAt(monsterXs), Job);
+        Assert.NotNull(s);
+        return s;
+    }
+
+    /// <summary>同 <see cref="CreateSession"/>,房间地图由 <paramref name="map"/> 给(M5b-1:要测水平位移的测试给 <see cref="WalkableMap"/>)。</summary>
+    public RoomCombatSession CreateSessionOn(RoomMap map, HeroProgress progress, bool heroVitals = false, params int[] monsterXs)
+    {
+        RoomCombatSession s = HostedRoomCombat.CreateJobSession(
+            Assets, map, new List<RoomGate>(), 300, 100, false, 1, heroVitals, progress, PlanAt(monsterXs), Job);
         Assert.NotNull(s);
         return s;
     }

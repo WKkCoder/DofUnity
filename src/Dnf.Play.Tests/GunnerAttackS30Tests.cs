@@ -4,8 +4,8 @@ using Dnf.Render;
 namespace Dnf.Play.Tests;
 
 /// <summary>
-/// S30(枪手系状态 0x14,身体命中,原版另有一段前冲这一版不做)在战斗会话里的整条链:快捷键 F → 起手(耗蓝、冷却)→ 播身体动画(自带攻击框,第 1、2 帧)→ 命中一次 → 动画播完回站立。
-/// 与 S33 同形(没有放出的对象、不滑行、变速 = 1 + [level info] 第 1 列 × 0.01),但动作、攻击信息、伤害列(百分比第 0 列、固定值第 3 列)、第 2 列(没读通的字段,只落表)都是自己的。
+/// S30(枪手系状态 0x14,身体命中;M5b-1 起另带一段帧触发的前冲,逐步曲线见 <see cref="GunnerAttackLungeSessionTests"/>)在战斗会话里的整条链:快捷键 F → 起手(耗蓝、冷却)→ 播身体动画(自带攻击框,第 1、2 帧)→ 命中一次 → 动画播完回站立。
+/// 与 S33 同形(没有放出的对象、变速 = 1 + [level info] 第 1 列 × 0.01),但动作、攻击信息、伤害列(百分比第 0 列、固定值第 3 列)、第 2 列(没读通的字段,只落表)都是自己的。
 /// <para>
 /// 世界的手算底稿(见 <see cref="AttackSkillData"/>):动画 3 帧 80、60、100 毫秒,整段 240 毫秒,第 1、2 帧([80, 240) 动画毫秒)带攻击框;[level info] 第 1 列 10 / 20 / 40(第 1 到 3 级);
 /// 耗蓝 9、冷却 4000、主角 MP 100;每步 10 毫秒,第 k 步结束时状态计时器是 (k + 1) × 10。公式:r = 1.0 × (1 + 列 × 0.01);
@@ -155,7 +155,7 @@ public class GunnerAttackS30Tests
         Assert.Equal(4000.0 - 820, rig.Slot30.CooldownLeftMs);
     }
 
-    // ------------------------------------------------------------------ 命中:谁挨、挨几次、不放对象、不滑行
+    // ------------------------------------------------------------------ 命中:谁挨、挨几次、不放对象
 
     [Fact]
     public void OnlyTheMonstersInTheBodyBoxAheadOfTheHeroAreHitAndEachOnlyOnce()
@@ -186,14 +186,21 @@ public class GunnerAttackS30Tests
         Assert.True(rig.DamageTaken() > 0);
     }
 
+    // 神枪手线 M5b-1 改写(旧值 → 新值 → 为什么):旧测试名 TheHeroDoesNotSlideDuringTheSkillEvenWithTheDirectionKeyHeld,
+    // 旧断言"按着朝向方向键放 S30 也原地不动"(那时前冲还没读通、没做)→ 新断言"放技能那一步按着朝向一侧的方向键就往前冲 22.5 像素(朝左镜像),没按 / 反着按原地不动"
+    // → 因为原版 S30 的状态代码在动画帧号走到 1 的第一步发一次前冲(E-593,E-598)。
+    // 另:旧测试跑在默认合成空房里,那张图的通行表只有 6 行、主角站的 y = 100 在表外,一步也走不动,所以旧断言在那个世界里是空转;
+    // 新测试改用可走的合成房(GunnerLookWorld.WalkableMap),前冲的逐步曲线与边缘夹住见 GunnerAttackLungeSessionTests。
     [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 0)]
-    [InlineData(false, 1)]      // 原版 S30 有一段前冲(按住朝向方向键时);这一版不做:按着方向键放也原地不动
-    [InlineData(true, -1)]
-    public void TheHeroDoesNotSlideDuringTheSkillEvenWithTheDirectionKeyHeld(bool facingLeft, int heldDirection)
+    [InlineData(false, 0, 0.0)]         // 朝右、没按:原地
+    [InlineData(true, 0, 0.0)]          // 朝左、没按:原地
+    [InlineData(false, 1, 22.5)]        // 朝右、按右:前冲 22.5(朝右为 +)
+    [InlineData(true, -1, -22.5)]       // 朝左、按左:前冲 22.5(朝左为 -)
+    [InlineData(false, -1, 0.0)]        // 朝右、按左(反着按):原地
+    [InlineData(true, 1, 0.0)]          // 朝左、按右(反着按):原地
+    public void TheHeroLungesOnlyWhenTheDirectionKeyOfTheFacingIsHeldAtTheCast(bool facingLeft, int heldDirection, double displacement)
     {
-        using var rig = AttackRig.Create(2, 0, new[] { 350 }, learnS30: true);
+        using var rig = AttackRig.Create(2, 0, new[] { 350 }, learnS30: true, map: GunnerLookWorld.WalkableMap());
         if (facingLeft)
         {
             rig.Tick(dirX: -1);
@@ -203,10 +210,10 @@ public class GunnerAttackS30Tests
         double y = rig.Hero.Y;
         for (int i = 0; i < 20; i++)
         {
-            rig.Tick(i == 0 ? SkillKeys.F : SkillKeys.None, dirX: heldDirection);
-            Assert.Equal(x, rig.Hero.X);
-            Assert.Equal(y, rig.Hero.Y);
+            rig.Tick(i == 0 ? SkillKeys.F : SkillKeys.None, dirX: i == 0 ? heldDirection : 0);
+            Assert.Equal(y, rig.Hero.Y);                                   // 纵向从不动
         }
+        Assert.Equal(x + displacement, rig.Hero.X, 9);
     }
 
     [Fact]

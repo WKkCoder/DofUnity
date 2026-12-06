@@ -51,8 +51,10 @@ internal sealed class AttackRig : IDisposable
     /// <param name="spec">合成世界的规格,缺省 <see cref="GunShotSpec.WithAttackSkills"/>。</param>
     /// <param name="quickGun">为真时穿带攻速的快枪(要用 <see cref="GunShotSpec.WithAttackSkillsAndAttackSpeed"/> 的世界)。</param>
     /// <param name="sync">M5c-1:自己给的服务端技能树(<see cref="SpecialShotData.Sync"/>);给了就不用上面的 learn 系列参数摆技能(<paramref name="learn"/> 为假时仍然不学)。</param>
+    /// <param name="map">M5b-1:房间地图,缺省是 <see cref="GunnerLookWorld.EmptyMap()"/>(主角站的 y = 100 在通行表外,一步也走不动);测水平位移的给 <see cref="GunnerLookWorld.WalkableMap"/>。</param>
     public static AttackRig Create(int job, int gun = 0, int[] monsterXs = null, int level58 = 2, int level33 = 2, bool learn = true, bool vitals = true,
-        GunShotSpec spec = null, bool quickGun = false, bool learnBuff = false, bool learnS30 = false, int level30 = 2, OnlineSkillSyncData sync = null)
+        GunShotSpec spec = null, bool quickGun = false, bool learnBuff = false, bool learnS30 = false, int level30 = 2, OnlineSkillSyncData sync = null,
+        RoomMap map = null)
     {
         var world = new GunnerLookWorld(spec ?? GunShotSpec.WithAttackSkills, job);
         try
@@ -64,7 +66,9 @@ internal sealed class AttackRig : IDisposable
                 OnlineSkillSyncReport report = progress.ApplyOnlineSkills(sync ?? AttackSkillData.Sync(level58, level33, learnBuff, learnS30, level30));
                 Assert.True(report.Applied, "合成的技能同步数据没有落下");
             }
-            RoomCombatSession session = world.CreateSession(progress, vitals, monsterXs ?? Array.Empty<int>());
+            RoomCombatSession session = map == null
+                ? world.CreateSession(progress, vitals, monsterXs ?? Array.Empty<int>())
+                : world.CreateSessionOn(map, progress, vitals, monsterXs ?? Array.Empty<int>());
             return new AttackRig(world, session, progress);
         }
         catch
