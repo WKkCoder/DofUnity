@@ -989,9 +989,10 @@ internal static partial class GunnerStatusCheck
                     Apply(tally, CheckBystander(run.Held[1], run.Free[1], who + " 旁观的怪物"));
                 });
             }
-            if (noAttack > 0)
+            string? attackNote = NoAttackNote(noAttack);
+            if (attackNote != null)
             {
-                w.Notes.Add("未取到出招样本 " + noAttack.ToString(CultureInfo.InvariantCulture) + " 个:出招被打断只核对取到样本的");
+                w.Notes.Add(attackNote);
             }
             Guard(tally, name + " 状态等级 0", () =>
             {
@@ -1057,6 +1058,12 @@ internal static partial class GunnerStatusCheck
         int added = tally.Failures - failuresBefore;
         log?.Invoke(name + ":新增失败 " + added.ToString(CultureInfo.InvariantCulture));
         return added;
+    }
+
+    /// <summary>"未取到出招样本"的注:<paramref name="missed"/> 是没取到出招样本的(状态种类 × 近处距离)个数,一个也没缺(不大于 0)返回 null。</summary>
+    internal static string? NoAttackNote(int missed)
+    {
+        return missed > 0 ? "未取到出招样本 " + missed.ToString(CultureInfo.InvariantCulture) + " 个:出招被打断只核对取到样本的" : null;
     }
 
     /// <summary>一个(种类、候选距离)的观察缩写(只有序号、距离与计数,给失败行用):"种类序号@距离:命中数/掷骰数/挂上数/活或死"。</summary>

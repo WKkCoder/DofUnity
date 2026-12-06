@@ -533,4 +533,21 @@ public sealed class GunnerStatusInterruptCheckTests
         }
         Assert.True(picked > 30, "随机序列里应该选得出不少(" + picked + " 个),否则这一条没有测到东西");
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void NoSampleMissingMeansNoNote(int missed)
+    {
+        Assert.Null(NoAttackNote(missed));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(8)]
+    public void AnyNumberOfMissingSamplesFromOneOnIsReportedWithItsCount(int missed)
+    {
+        Assert.Equal("未取到出招样本 " + missed + " 个:出招被打断只核对取到样本的", NoAttackNote(missed));       // 恰好缺一个也要报(边界)
+    }
 }

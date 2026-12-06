@@ -158,6 +158,29 @@ public sealed partial class GunnerStatusCheckWorldTests
         Assert.Contains("怪物载荷抗性折算:职业 " + who + " S33:取样 84 次,0 处不符", world.Lines);
     }
 
+    [Fact]
+    public void TheSinglePayloadSamplersTakeTheFirstMonsterKindWhenNoKindIsGivenAndTheGivenKindOtherwise()
+    {
+        StatusWorld world = WorldWithBoss(JobCombatProfile.GunnerJob);          // 种类 0 普通怪物、种类 1 首领
+        var kinds = new List<int>();
+        Func<StatusSessionRequest, RoomCombatSession> make = world.Make;
+        world.Make = request =>
+        {
+            kinds.Add(request.Kind);
+            return make(request);
+        };
+        SampleStun(world, world.StunGaps[0]);
+        SampleFreeze(world, world.FreezeGaps[0], cast: true);
+        SampleFreeze(world, world.FreezeGaps[0], cast: false);
+        Assert.Equal(3, kinds.Count);                                         // 每个取样只造一个会话
+        Assert.All(kinds, k => Assert.Equal(0, k));                           // 没给种类:第一种(逐种类取样传入的 0 同一含义)
+        kinds.Clear();
+        SampleStun(world, world.StunGaps[0], 1);
+        SampleFreeze(world, world.FreezeGaps[0], cast: true, kind: 1);
+        Assert.Equal(2, kinds.Count);
+        Assert.All(kinds, k => Assert.Equal(1, k));                           // 对侧:给了种类就用给的
+    }
+
     // ------------------------------------------------------------------ 抗性取样本身
 
     [Theory]
