@@ -869,50 +869,88 @@ public sealed class GunnerBuffsCheckTests
         return extras.Length == 0 ? recipe : recipe.WithExtraStats(extras);
     }
 
-    /// <summary>(名字, 配方, 该不该算成套)。成套的 5 个、不成套的 16 个;表的大小在 <see cref="TheShotCapSampleTableKeepsItsSize"/> 里钉住。</summary>
-    private static IEnumerable<(string Name, BuffRecipe Recipe, bool WellFormed)> ShotCapSamples()
+    /// <summary>
+    /// 一个样本:名字、整组项(<see cref="GunnerBuffsCheck.ShotCapRow"/>)、能用 <see cref="BuffStatEntry"/> 造出来的配方(造不出的组合为 null)、该不该算成套。
+    /// 配方样本的行由配方的各项逐字段抄出来(测试自己抄,不借用产品里的转换),两条路径都要得出同一个结论。
+    /// </summary>
+    private sealed record CapSample(string Name, GunnerBuffsCheck.ShotCapRow[] Rows, BuffRecipe Recipe, bool WellFormed);
+
+    private static CapSample FromRecipe(string name, BuffRecipe recipe, bool wellFormed)
+    {
+        GunnerBuffsCheck.ShotCapRow[] rows = recipe.AllStatEntries()
+            .Select(e => new GunnerBuffsCheck.ShotCapRow(e.StatType, e.AmountStaticIndex, e.AmountColumn, e.Mode, e.Condition)).ToArray();
+        return new CapSample(name, rows, recipe, wellFormed);
+    }
+
+    /// <summary>
+    /// 样本表:成套的 5 个、不成套的 17 个(其中 1 个只能走行层);表的大小在 <see cref="TheShotCapSampleTableKeepsItsSize"/> 里钉住。
+    /// 最后那个样本是 M4X 验收里存活的变异(去掉"列号为负就拒"那一支)对应的:<see cref="BuffStatEntry"/> 的构造器不让"静态位下标与列号同时为负"的项存在,
+    /// 所以这一支靠配方样本永远卡不住,只能走行层;样本其余各处(五项、都不是静态位、加和、只在跳射生效、各枪种一项、取数列从最小列起按枪种顺序连续)全对,
+    /// 唯一的毛病是第一列是 -1——没有这一支时 -1 会被当成"最小的那一列",整组被判成套。
+    /// </summary>
+    private static IEnumerable<CapSample> ShotCapSamples()
     {
         BuffStatEntry[] good = FiveCaps();
-        yield return ("没有这类项", TimedWith(901), true);
-        yield return ("只有别的属性号", TimedWith(901, SyntheticExtra(-1, 2, UnwiredCategory.RobotStrength)), true);
-        yield return ("五项成套(列 2 到 6)", TimedWith(901, good), true);
-        yield return ("五项成套但整体右移(列 4 到 8)", TimedWith(901, FiveCaps(4)), true);
-        yield return ("五项成套且从第 0 列起(列 0 到 4)", TimedWith(901, FiveCaps(0)), true);
-        yield return ("缺最后一个枪种", TimedWith(901, good.Take(4).ToArray()), false);
-        yield return ("缺第一个枪种", TimedWith(901, good.Skip(1).ToArray()), false);
-        yield return ("多一项(同枪种再来一项)", TimedWith(901, good.Append(CapItem(4, 7)).ToArray()), false);
-        yield return ("五项但有枪种重复、有枪种缺(火枪的属性号写成自动的)", TimedWith(901, good[0], good[1], CapItem(2, 4, stat: GunnerBuffRules.ShotCapStatOf(GunKinds.Auto)), good[3], good[4]), false);
-        yield return ("缺第一个枪种、最后一个枪种又多一项(列 3 到 7)", TimedWith(901, good[1], good[2], good[3], good[4], CapItem(4, 7)), false);
-        yield return ("有一项取数来自静态位", TimedWith(901, good[0], good[1], CapItem(2, 0, staticIndex: 0), good[3], good[4]), false);
-        yield return ("有一项取数静态位是 0、同时还带着一个对得上的列号", TimedWith(901, good[0], good[1], CapItem(2, 4, staticIndex: 0, keepColumn: true), good[3], good[4]), false);
-        yield return ("有一项取值方式是百分比", TimedWith(901, good[0], good[1], CapItem(2, 4, mode: BuffValueMode.Percent), good[3], good[4]), false);
-        yield return ("有一项条件是无条件", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.None), good[3], good[4]), false);
-        yield return ("有一项条件是只认左轮", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.RevolverOnly), good[3], good[4]), false);
-        yield return ("有一项条件是技能白名单", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.SkillWhitelist), good[3], good[4]), false);
-        yield return ("最后一个枪种的列号偏大(2 3 4 5 7)", TimedWith(901, good.Take(4).Append(CapItem(4, 7)).ToArray()), false);
-        yield return ("最后一个枪种的列号偏小(2 3 4 5 5)", TimedWith(901, good.Take(4).Append(CapItem(4, 5)).ToArray()), false);
-        yield return ("前两个枪种的列号对调(3 2 4 5 6)", TimedWith(901, CapItem(0, 3), CapItem(1, 2), good[2], good[3], good[4]), false);
-        yield return ("列号整个倒过来(6 5 4 3 2)", TimedWith(901, Enumerable.Range(0, 5).Select(k => CapItem(k, 6 - k)).ToArray()), false);
-        yield return ("第一个枪种的列号偏大(3 3 4 5 6)", TimedWith(901, CapItem(0, 3), good[1], good[2], good[3], good[4]), false);
+        yield return FromRecipe("没有这类项", TimedWith(901), true);
+        yield return FromRecipe("只有别的属性号", TimedWith(901, SyntheticExtra(-1, 2, UnwiredCategory.RobotStrength)), true);
+        yield return FromRecipe("五项成套(列 2 到 6)", TimedWith(901, good), true);
+        yield return FromRecipe("五项成套但整体右移(列 4 到 8)", TimedWith(901, FiveCaps(4)), true);
+        yield return FromRecipe("五项成套且从第 0 列起(列 0 到 4)", TimedWith(901, FiveCaps(0)), true);
+        yield return FromRecipe("缺最后一个枪种", TimedWith(901, good.Take(4).ToArray()), false);
+        yield return FromRecipe("缺第一个枪种", TimedWith(901, good.Skip(1).ToArray()), false);
+        yield return FromRecipe("多一项(同枪种再来一项)", TimedWith(901, good.Append(CapItem(4, 7)).ToArray()), false);
+        yield return FromRecipe("五项但有枪种重复、有枪种缺(火枪的属性号写成自动的)", TimedWith(901, good[0], good[1], CapItem(2, 4, stat: GunnerBuffRules.ShotCapStatOf(GunKinds.Auto)), good[3], good[4]), false);
+        yield return FromRecipe("缺第一个枪种、最后一个枪种又多一项(列 3 到 7)", TimedWith(901, good[1], good[2], good[3], good[4], CapItem(4, 7)), false);
+        yield return FromRecipe("有一项取数来自静态位", TimedWith(901, good[0], good[1], CapItem(2, 0, staticIndex: 0), good[3], good[4]), false);
+        yield return FromRecipe("有一项取数静态位是 0、同时还带着一个对得上的列号", TimedWith(901, good[0], good[1], CapItem(2, 4, staticIndex: 0, keepColumn: true), good[3], good[4]), false);
+        yield return FromRecipe("有一项取值方式是百分比", TimedWith(901, good[0], good[1], CapItem(2, 4, mode: BuffValueMode.Percent), good[3], good[4]), false);
+        yield return FromRecipe("有一项条件是无条件", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.None), good[3], good[4]), false);
+        yield return FromRecipe("有一项条件是只认左轮", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.RevolverOnly), good[3], good[4]), false);
+        yield return FromRecipe("有一项条件是技能白名单", TimedWith(901, good[0], good[1], CapItem(2, 4, condition: BuffCondition.SkillWhitelist), good[3], good[4]), false);
+        yield return FromRecipe("最后一个枪种的列号偏大(2 3 4 5 7)", TimedWith(901, good.Take(4).Append(CapItem(4, 7)).ToArray()), false);
+        yield return FromRecipe("最后一个枪种的列号偏小(2 3 4 5 5)", TimedWith(901, good.Take(4).Append(CapItem(4, 5)).ToArray()), false);
+        yield return FromRecipe("前两个枪种的列号对调(3 2 4 5 6)", TimedWith(901, CapItem(0, 3), CapItem(1, 2), good[2], good[3], good[4]), false);
+        yield return FromRecipe("列号整个倒过来(6 5 4 3 2)", TimedWith(901, Enumerable.Range(0, 5).Select(k => CapItem(k, 6 - k)).ToArray()), false);
+        yield return FromRecipe("第一个枪种的列号偏大(3 3 4 5 6)", TimedWith(901, CapItem(0, 3), good[1], good[2], good[3], good[4]), false);
+        yield return new CapSample("五项取数列号从 -1 起连续(-1 0 1 2 3;构造器造不出,只能走行层)",
+            Enumerable.Range(0, 5).Select(k => new GunnerBuffsCheck.ShotCapRow(GunnerBuffRules.ShotCapStatOf(k), -1, k - 1, BuffValueMode.Sum, BuffCondition.JumpShotOnly)).ToArray(),
+            null, false);
     }
 
     [Fact]
     public void TheShotCapSampleTableKeepsItsSize()
     {
-        (string Name, BuffRecipe Recipe, bool WellFormed)[] samples = ShotCapSamples().ToArray();
-        Assert.Equal(21, samples.Length);
+        CapSample[] samples = ShotCapSamples().ToArray();
+        Assert.Equal(22, samples.Length);
         Assert.Equal(5, samples.Count(s => s.WellFormed));
-        Assert.Equal(16, samples.Count(s => !s.WellFormed));
+        Assert.Equal(17, samples.Count(s => !s.WellFormed));
+        Assert.Equal(1, samples.Count(s => s.Recipe == null));                      // 只能走行层的样本恰好一个(-1 起的那个)
         Assert.Equal(samples.Length, samples.Select(s => s.Name).Distinct().Count());
     }
 
     [Fact]
     public void TheShotCapSetIsWellFormedExactlyForTheHandJudgedSamples()
     {
-        foreach ((string name, BuffRecipe recipe, bool expected) in ShotCapSamples())
+        foreach (CapSample sample in ShotCapSamples())
         {
-            Assert.True(expected == GunnerBuffsCheck.ShotCapItemsWellFormed(recipe), name + ":该是 " + (expected ? "成套" : "不成套"));
+            string why = sample.Name + ":该是 " + (sample.WellFormed ? "成套" : "不成套");
+            Assert.True(sample.WellFormed == GunnerBuffsCheck.ShotCapItemsWellFormed(sample.Rows), "行层 " + why);
+            if (sample.Recipe != null)
+            {
+                Assert.True(sample.WellFormed == GunnerBuffsCheck.ShotCapItemsWellFormed(sample.Recipe), "配方层 " + why);
+            }
         }
+    }
+
+    [Fact]
+    public void TheBuffStatEntryConstructorRefusesAnEntryWithNeitherAStaticIndexNorAColumn()
+    {
+        // "取数列号为负就拒"这一支在配方层永远是冗余的(列号为负时构造器要求静态位非负,静态位非负那一支先拒了),
+        // 所以它的样本只能走行层;这里钉住"配方层造不出这个组合"这个前提:构造器若放宽,配方层也该补一个同样的样本
+        int stat = GunnerBuffRules.ShotCapStatOf(0);
+        Assert.Throws<ArgumentException>(() => new BuffStatEntry(stat, -1, -1));
+        Assert.Equal(-1, new BuffStatEntry(stat, 0, -1).AmountColumn);               // 静态位非负、列号为负:造得出,走"取数来自静态位"那一支
+        Assert.Equal(0, new BuffStatEntry(stat, -1, 0).AmountColumn);                // 列号非负、静态位为负:正常的列项
     }
 
     [Theory]
