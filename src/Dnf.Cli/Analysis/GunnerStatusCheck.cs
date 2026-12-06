@@ -379,6 +379,200 @@ internal static partial class GunnerStatusCheck
         };
     }
 
+    // ------------------------------------------------------------------ 记录与判据:怪物状态抗性(MS-1-F2 R2)
+
+    /// <summary>冰冻对应的怪物状态抗性下标(字面值,不回头读生产代码的映射):抗性标签的顺序是 缓慢 0、冰冻 1、中毒 2、眩晕 3……(<see cref="MonsterDef.StatusResistanceTags"/>)。</summary>
+    internal const int FreezeResistanceIndex = 1;
+
+    /// <summary>眩晕对应的怪物状态抗性下标(字面值,见 <see cref="FreezeResistanceIndex"/>)。</summary>
+    internal const int StunResistanceIndex = 3;
+
+    /// <summary>抗性取样用的抗性百分数:0(没有)、50(一半)、100(免疫)、−50(易感)。</summary>
+    internal static readonly int[] ResistanceGrid = { 0, 50, 100, -50 };
+
+    /// <summary>抗性取样用的非必中基准几率(百分数):50 在抗性 −50 时折成 75%;80 折成 120%(夹到 100%)。</summary>
+    internal static readonly double[] ResistanceBases = { 50.0, 80.0 };
+
+    /// <summary>
+    /// 一次抗性取样:种类、槽是否必中(1000 的哨兵)、基准几率(百分数,必中时没有意义)、装给怪物的"这个种类自己那一项"抗性百分数、
+    /// "另一种状态那一项"是否装成了免疫(为真是 100,为假是 0)、掷骰值、挂上与否。
+    /// </summary>
+    internal readonly record struct ResistTrial(ActiveStatusKind Kind, bool Certain, double BasePercent, int ResistPercent, bool OtherKindImmune, double Roll, bool Landed);
+
+    /// <summary>
+    /// 抗性折过之后的成功概率期望:非必中 = 基准几率 ÷ 100 × (100 − 抗性) ÷ 100,夹在 0 到 1 之间;必中(1000 的哨兵)恒为 1(哨兵不进抗性折算)。
+    /// 判据自己算,不调产品的 <see cref="ActiveStatusFormulas.ResistedChance"/>——调它的话,公式写错时期望会跟着错而不红。
+    /// </summary>
+    internal static double ExpectedResisted(bool certain, double basePercent, int resistPercent)
+    {
+        if (certain)
+        {
+            return 1.0;
+        }
+        double chance = basePercent / 100.0 * (100.0 - resistPercent) / 100.0;
+        return Math.Min(1.0, Math.Max(0.0, chance));
+    }
+
+    /// <summary>
+    /// 抗性取样的掷骰值:0 与 <see cref="DimensionRollCap"/>(两个极端);期望阈值严格落在 (0, 1) 之内时再加阈值之下一点与之上一点
+    /// (阈值为 0——免疫——或不小于 1——必中、被负抗性顶到 100%——时没有"阈值附近"可取,两个极端就够)。阈值由 <see cref="ExpectedResisted"/> 独立算出。
+    /// 取样用的基准几率与抗性都是 <see cref="ResistanceBases"/>、<see cref="ResistanceGrid"/> 里的字面值,落在 (0, 1) 之内的阈值最大 0.8,加上一点之后不会越过封顶。
+    /// </summary>
+    internal static List<double> ResistRolls(bool certain, double basePercent, int resistPercent)
+    {
+        var rolls = new List<double> { 0.0, DimensionRollCap };
+        if (certain)
+        {
+            return rolls;
+        }
+        double expected = ExpectedResisted(false, basePercent, resistPercent);
+        if (expected > 0.0 && expected < 1.0)
+        {
+            rolls.Add(expected - DimensionMargin);
+            rolls.Add(expected + DimensionMargin);
+        }
+        return rolls;
+    }
+
+    /// <summary>
+    /// 一格抗性取样要装给怪物的抗性数组(下标是怪物状态抗性的顺序号,<see cref="MonsterDifficultyTable.StatusCount"/> 个):这个种类自己那一项取 <paramref name="resist"/>,
+    /// <paramref name="otherImmune"/> 为真时另一种状态(冰冻与眩晕互为"另一种")那一项取 100,其余都是 0。下标用字面值(<see cref="FreezeResistanceIndex"/>、<see cref="StunResistanceIndex"/>),不读产品的映射。
+    /// </summary>
+    internal static int[] ResistanceArray(ActiveStatusKind kind, int resist, bool otherImmune)
+    {
+        int own = kind == ActiveStatusKind.Freeze ? FreezeResistanceIndex : StunResistanceIndex;
+        int other = kind == ActiveStatusKind.Freeze ? StunResistanceIndex : FreezeResistanceIndex;
+        var percents = new int[MonsterDifficultyTable.StatusCount];
+        percents[own] = resist;
+        if (otherImmune)
+        {
+            percents[other] = 100;
+        }
+        return percents;
+    }
+
+    /// <summary>结果与"掷骰 &lt; 抗性折过的成功概率"不一致的样本个数(各侧都算:该挂没挂与不该挂却挂了)。</summary>
+    internal static int ResistanceMismatches(IReadOnlyList<ResistTrial> trials)
+    {
+        return trials.Count(t => t.Landed != (t.Roll < ExpectedResisted(t.Certain, t.BasePercent, t.ResistPercent)));
+    }
+
+    /// <summary>抗性取样的结果行:"怪物载荷抗性折算:职业 N S##:取样 K 次,M 处不符"(只有个数与匿名号,不含任何数值)。</summary>
+    internal static string ResistanceLine(int job, string label, IReadOnlyList<ResistTrial> trials)
+    {
+        return "怪物载荷抗性折算:职业 " + job.ToString(CultureInfo.InvariantCulture) + " " + label + ":取样 " + trials.Count.ToString(CultureInfo.InvariantCulture) + " 次,"
+            + ResistanceMismatches(trials).ToString(CultureInfo.InvariantCulture) + " 处不符";
+    }
+
+    /// <summary>
+    /// 抗性折算(MS-1-F2 R2,N-14):非必中的几率 × (100 − 抗性) ÷ 100,必中不折;每个种类只吃自己那一项抗性(另一种状态的抗性装成免疫也不影响这一种)。
+    /// 逐样本核对"挂上与否 = 掷骰 &lt; 抗性折过的成功概率"之外,另有几条分别只红在一侧的判据:抗性 100 时没抗性本会挂上的掷骰不挂(免疫)、必中在任何抗性下都挂上(不被折)、
+    /// 另一种状态的抗性不波及这一种(下标没有错位);并要求每一类样本都有"有信息量"的一个——没有抗性时与有抗性时结果不同的掷骰(部分抗性、免疫、负抗性各一个)、
+    /// 抗性 100 的必中样本、另一种免疫而这一种本该挂上的样本、没有抗性的对照——缺哪一类都红,不会因为样本少而放过某个方向。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckResistance(IReadOnlyList<ResistTrial> trials, string name)
+    {
+        var checks = new List<(bool, string)> { (trials.Count > 0, name + ":没有样本") };
+        if (trials.Count == 0)
+        {
+            return checks;
+        }
+        int wrong = 0;
+        int immuneLanded = 0;
+        int certainMissed = 0;
+        int crossed = 0;
+        bool hasPlain = false;
+        bool hasPartial = false;
+        bool hasImmune = false;
+        bool hasNegative = false;
+        bool hasCertainImmune = false;
+        bool hasCrossProbe = false;
+        foreach (ResistTrial t in trials)
+        {
+            double expected = ExpectedResisted(t.Certain, t.BasePercent, t.ResistPercent);
+            bool expectLanded = t.Roll < expected;
+            if (t.Landed != expectLanded)
+            {
+                wrong++;
+            }
+            if (t.Certain)
+            {
+                if (!t.Landed)
+                {
+                    certainMissed++;
+                }
+                if (t.ResistPercent >= 100)
+                {
+                    hasCertainImmune = true;
+                }
+                continue;
+            }
+            if (t.OtherKindImmune)
+            {
+                if (expectLanded)
+                {
+                    hasCrossProbe = true;
+                    if (!t.Landed)
+                    {
+                        crossed++;
+                    }
+                }
+                continue;
+            }
+            // "有信息量":没有抗性时与有抗性时结果不同的掷骰(没有抗性时的成功概率是基准几率,封顶 100%)
+            bool informative = (t.Roll < Math.Min(1.0, t.BasePercent / 100.0)) != expectLanded;
+            if (t.ResistPercent >= 100 && t.Landed)
+            {
+                immuneLanded++;
+            }
+            hasPlain |= t.ResistPercent == 0;
+            hasPartial |= t.ResistPercent > 0 && t.ResistPercent < 100 && informative;
+            hasImmune |= t.ResistPercent >= 100 && informative;
+            hasNegative |= t.ResistPercent < 0 && informative;
+        }
+        string count = wrong.ToString(CultureInfo.InvariantCulture);
+        checks.Add((wrong == 0, name + ":有 " + count + " 个样本的结果与\"掷骰 < 几率 × (100 − 抗性) ÷ 100\"不一致(抗性没折、折了两次、符号反了或下标错位都会在这里露出来)"));
+        checks.Add((immuneLanded == 0, name + ":抗性 100 的怪物挂上了非必中的状态 " + immuneLanded.ToString(CultureInfo.InvariantCulture) + " 次(免疫应恒不挂)"));
+        checks.Add((certainMissed == 0, name + ":必中的槽有 " + certainMissed.ToString(CultureInfo.InvariantCulture) + " 次没挂上(必中的哨兵不该进抗性折算)"));
+        checks.Add((crossed == 0, name + ":另一种状态的抗性波及了这一种 " + crossed.ToString(CultureInfo.InvariantCulture) + " 次(抗性下标错位)"));
+        checks.Add((hasPlain, name + ":没有\"抗性为 0\"的对照样本"));
+        checks.Add((hasPartial, name + ":没有\"部分抗性\"的有信息量样本(没有抗性时与有抗性时结果不同的掷骰)"));
+        checks.Add((hasImmune, name + ":没有\"抗性 100\"的有信息量样本(没有抗性时会挂上的掷骰)"));
+        checks.Add((hasNegative, name + ":没有\"负抗性\"的有信息量样本(没有抗性时挂不上、有负抗性时挂得上的掷骰)"));
+        checks.Add((hasCertainImmune, name + ":没有\"抗性 100 的必中\"样本"));
+        checks.Add((hasCrossProbe, name + ":没有\"另一种状态免疫而这一种本该挂上\"的样本"));
+        return checks;
+    }
+
+    /// <summary>
+    /// 状态等级为 0 的槽对怪物不生效(MS-1-F2 R3)的观察:<paramref name="ResultLevel0"/> = 直接对怪物施加一个等级 0 的必中槽的结果;
+    /// <paramref name="StatusCreatedByLevel0"/> = 这之后怪物有没有建状态集合;<paramref name="RollsConsumedByLevel0"/> = 一次命中带着一个等级 0 的必中槽时会话给怪物掷了几次骰;
+    /// <paramref name="ResultLevel1"/> = 对照:直接施加一个等级 1 的必中槽的结果(等级 1 不该被误拒)。
+    /// </summary>
+    internal readonly record struct LevelZeroObs(ActiveStatusApply ResultLevel0, bool StatusCreatedByLevel0, int RollsConsumedByLevel0, ActiveStatusApply ResultLevel1);
+
+    /// <summary>状态等级 0 取样的结果行:"状态等级 0:职业 N:直接施加 Ignored,建状态集合 否,命中里掷骰 0 次;对照等级 1:Applied"(只有枚举词与个数)。</summary>
+    internal static string LevelZeroLine(int job, LevelZeroObs o)
+    {
+        return "状态等级 0:职业 " + job.ToString(CultureInfo.InvariantCulture) + ":直接施加 " + o.ResultLevel0 + ",建状态集合 " + (o.StatusCreatedByLevel0 ? "是" : "否") + ",命中里掷骰 "
+            + o.RollsConsumedByLevel0.ToString(CultureInfo.InvariantCulture) + " 次;对照等级 1:" + o.ResultLevel1;
+    }
+
+    /// <summary>
+    /// 状态等级为 0 的槽对怪物不生效:直接施加得 <see cref="ActiveStatusApply.Ignored"/>、不建状态集合、命中结算里不抽随机数(0 次);
+    /// 等级为 1 的对照槽直接施加得 <see cref="ActiveStatusApply.Applied"/>(拦住"把等级 1 也拒掉"的另一侧错误)。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckLevelZero(LevelZeroObs o, string name)
+    {
+        return new List<(bool, string)>
+        {
+            (o.ResultLevel0 == ActiveStatusApply.Ignored, name + ":状态等级为 0 的必中槽直接施加的结果是 " + o.ResultLevel0 + ",应是 Ignored(对怪物不生效)"),
+            (!o.StatusCreatedByLevel0, name + ":状态等级为 0 的槽建了状态集合(对怪物不生效的槽不该留下任何痕迹)"),
+            (o.RollsConsumedByLevel0 == 0, name + ":命中带着状态等级为 0 的槽时掷了 " + o.RollsConsumedByLevel0.ToString(CultureInfo.InvariantCulture) + " 次骰(不生效的槽不该抽随机数)"),
+            (o.ResultLevel1 == ActiveStatusApply.Applied, name + ":状态等级为 1 的必中槽直接施加的结果是 " + o.ResultLevel1 + ",应是 Applied(等级 1 不该被拒)"),
+        };
+    }
+
     /// <summary>一次等级差取样:状态等级、怪物等级、掷骰值、挂上与否。</summary>
     internal readonly record struct LevelTrial(int StatusLevel, int VictimLevel, double Roll, bool Applied);
 

@@ -309,14 +309,15 @@ public class MonsterActorStatusTests
     // ------------------------------------------------------------------ 首领
 
     [Fact]
-    public void BossesAreTreatedLikeOrdinaryMonstersAndTheOnlySwitchIsOneNamedConstant()
+    public void ABossIsTreatedLikeAnOrdinaryMonsterAndThereIsNoBossSwitchAnyMore()
     {
-        Assert.False(MonsterStatusTuning.BossesResistControl);              // 【占位】第一版首领不抵抗;读到真规则后只改这一处
+        // MS-1-F2 R2(N-14):"首领是否抵抗"的布尔门删掉了——抗性是 .mob 里的数据(钉在 MonsterStatusResistanceTests);没有抗性数据的首领与普通怪物同等对待
         using var arena = Arena(new[] { 700 }, boss: true);
         MonsterActor boss = Monster(arena);
         Assert.True(boss.IsBoss);
         Assert.Equal(ActiveStatusApply.Applied, boss.ApplyStatus(Entry(ActiveStatusKind.Stun, duration: 300), Tab, 0.0));
         Assert.True(boss.ControlLocked);
         Assert.Equal(300.0, boss.ControlRemainingMs);                        // 与普通怪物同样的时长,不折减
+        Assert.Null(typeof(MonsterStatusRules).Assembly.GetType("Dnf.Play.MonsterStatusTuning"));   // 旧的布尔开关类已整个删除(钉死,免得被悄悄加回来)
     }
 }

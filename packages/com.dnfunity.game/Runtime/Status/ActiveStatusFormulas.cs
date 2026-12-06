@@ -393,6 +393,18 @@ namespace Dnf.Game
         }
 
         /// <summary>
+        /// 受害者对这种状态的抗性折进几率(客户端掷骰函数 0x0081efc0 的抗性块,N-14 静态读码,非 REA):<c>几率' = 几率 × (100 − 抗性) / 100</c>,不会小于 0。
+        /// <paramref name="chance"/> 是 0 到 1 的概率(已经按等级差修正过的 <c>|概率| / 100</c>),<paramref name="resistancePercent"/> 是抗性百分数
+        /// (100 免疫、大于 100 更强、小于 0 易感;小于 0 时折出来可以超过 1,掷骰恒中)。
+        /// 调用方负责"必中(<see cref="CertainProbability"/>)不折、没有抗性的种类不折"(见 <see cref="ActiveStatusSet.Apply"/>)。
+        /// 原版抗性是"整数 × 浮点倍率"的属性对,怪物一侧的浮点倍率初值没读到,按 1.0 算(推断);负数折到 0 是推断(原版掷骰里阈值为负永不成功,等价于 0)。
+        /// </summary>
+        public static double ResistedChance(double chance, float resistancePercent)
+        {
+            return Math.Max(0.0, chance * ((100.0 - resistancePercent) / 100.0));
+        }
+
+        /// <summary>
         /// 持续时间的等级差修正(0x008b6f80)。减速、失明:<c>(1 ± 差 × 比率 × 0.01) × 时长 ± 差 × 绝对比率</c>(附加参数为空时整段不修正);
         /// 武器破坏、防具破坏:同一个式子;冰冻、眩晕、石化、睡眠、混乱、束缚:只乘系数;其余种类不变。结果向零取整,负数取 0。
         /// <paramref name="extraCount"/> 是这个槽附加参数的个数。

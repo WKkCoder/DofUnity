@@ -13,7 +13,7 @@ namespace Dnf.Play.Tests;
 /// (采样器真的把错误带到了判据面前,不是只在纯函数层面对称);(3)输出里只有匿名号与"通过 / 失败"。
 /// </summary>
 [Collection(GlobalStateCollection.Name)]
-public sealed class GunnerStatusCheckWorldTests : IDisposable
+public sealed partial class GunnerStatusCheckWorldTests : IDisposable
 {
     private readonly List<AttackRig> _rigs = new();
 
@@ -96,8 +96,9 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
         (GunnerShoot.Tally tally, string output) = Run(World(job));
         Assert.True(tally.Failures == 0, output);
         // 合成世界里整套判据的总项数钉死(少了一组采样或判据就会变)。MS-1 末为 151;MS-1-F2 R3 在等级差判据里多了一条"状态等级为 0 的样本挂上了"(冰冻、眩晕各一次):153;
-        // R1 多了"几率量纲"一组(冰冻、眩晕各 4 条:有样本、列值为正、阈值之下、阈值之上):161
-        Assert.Equal(161, tally.Checks);
+        // R1 多了"几率量纲"一组(冰冻、眩晕各 4 条:有样本、列值为正、阈值之下、阈值之上):161;
+        // R2 多了"抗性折算"(冰冻、眩晕各 11 条:有样本 + 十条判据)与"状态等级 0"(4 条,每个职业一次):161 + 22 + 4 = 187
+        Assert.Equal(187, tally.Checks);
     }
 
     /// <summary>候选距离里第一个"打中且怪物还活着"的样本(与载荷流程取样挑好样本的口径一致)。</summary>
@@ -254,7 +255,7 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
                 "怪物载荷几率量纲:职业 " + who + " S05:取样 7 个等级,边界两侧各 7 次,0 处不符",
                 "怪物载荷几率量纲:职业 " + who + " S33:取样 7 个等级,边界两侧各 7 次,0 处不符",
             },
-            world.Lines.ToArray());
+            world.Lines.Where(l => l.Contains("几率量纲")).ToArray());         // MS-1-F2 R2 起结果行里还有抗性折算与状态等级 0 的行(另见 GunnerStatusCheckWorldTests.Resistance.cs),这里只看量纲行
     }
 
     [Fact]
@@ -273,7 +274,7 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
         Assert.Equal(2, tally.Failures);
         Assert.Contains("S05 几率量纲 没有取到样本:S05 没有可取样的几率列", output);
         Assert.Contains("S33 几率量纲 没有取到样本:S33 没有可取样的几率列", output);
-        Assert.Empty(world.Lines);
+        Assert.DoesNotContain(world.Lines, l => l.Contains("几率量纲"));            // 量纲那一组没有任何结果行(抗性折算与状态等级 0 的行是别的组的,不受牵连)
 
         StatusWorld onlyFreeze = World(JobCombatProfile.GunnerJob);
         onlyFreeze.ChanceSources = onlyFreeze.ChanceSources.Where(s => s.Label == "S05").ToList();
@@ -281,7 +282,7 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
         Assert.Equal(1, half.Failures);
         Assert.Contains("S33 没有可取样的几率列", halfOutput);
         Assert.DoesNotContain("S05 没有可取样", halfOutput);
-        Assert.Single(onlyFreeze.Lines);
+        Assert.Single(onlyFreeze.Lines, l => l.Contains("几率量纲"));
     }
 
     /// <summary>把每个取样来源的槽里几率换成"列值 × factor 个百分点"(故意读错的折法),其余字段不变。</summary>

@@ -4,20 +4,11 @@ using Dnf.Game;
 
 // 神枪手线 MS-1:怪物侧受控状态(冰冻、眩晕)第一版。
 // 数据流:命中(RoomCombatSession.Strike)→ 这一击带的"怪物载荷"(HeroStrikeInfo.MonsterStatuses:S33 身体命中在建槽时折进每一击;
-// S05 弹药持有物在子弹命中时折)→ 独立小随机线掷骰 → MonsterActor.ApplyStatus → 逐帧受控的怪物(MonsterActor.Status.cs)→ 到点恢复。
-// 这个文件放两样东西:调参/占位开关(MonsterStatusTuning)与把"已落表的 [level info] 列"折成状态槽的纯函数(MonsterStatusRules)。
+// S05 弹药持有物在子弹命中时折)→ 独立小随机线掷骰 → MonsterActor.ApplyStatus(按种类取怪物自己的抗性,经 ActiveStatusSet.Apply 折进几率)
+// → 逐帧受控的怪物(MonsterActor.Status.cs)→ 到点恢复。
+// 这个文件放把"已落表的 [level info] 列"折成状态槽的纯函数,以及状态种类到怪物抗性下标的映射(MonsterStatusRules)。
 namespace Dnf.Play
 {
-    /// <summary>怪物侧受控状态的调参与占位开关(全部是【占位】,每一处读到真规则后只改这里)。</summary>
-    public static class MonsterStatusTuning
-    {
-        /// <summary>
-        /// 【占位】首领是否抵抗受控状态(冰冻、眩晕):为 false 时首领与普通怪物同等对待。原版首领对控制类状态的抗性(状态抗性属性、免疫标志)没有读到,
-        /// 第一版不给首领任何特殊待遇;读到真规则后只改这一处常量与 <see cref="MonsterActor.ApplyStatus"/> 里唯一用到它的那一行。
-        /// </summary>
-        public const bool BossesResistControl = false;
-    }
-
     /// <summary>
     /// 把"已落表的 [level info] 列"折成怪物侧的状态槽(<see cref="ActiveStatusEntry"/>)的纯函数,不读游戏数据、不碰会话状态。
     /// 登记仍用 <see cref="UnwiredColumn"/> 记列号与类别词(S05 在持有物规格的列表里、S33 在配方的登记项里),本类认得其中的六个类别词(冰冻三项、眩晕三项),
@@ -28,6 +19,8 @@ namespace Dnf.Play
     /// 等级列直接当状态等级;持续列按毫秒读(持续列的毫秒读法仍是【占位】,没有原版数据对拍)。折叠时几率列不是正数的状态不产生槽(0 恒不挂上、负数也不当绝对值用,同时不消耗随机数);
     /// 等级与持续为负时按 0(0 的持续取数值表里的默认秒数,与 <see cref="ActiveStatusSet.Apply"/> 同一规则;折出来等级为 0 的槽对怪物不生效——
     /// 怪物一侧的施加与命中结算掷骰都先拒掉它,见 <see cref="MonsterActor.ApplyStatus"/>,MS-1-F2 R3)。
+    /// 怪物对状态的抗性是数据驱动的(.mob 的 <c>[&lt;种类&gt; resistance]</c>),没有"首领是否抵抗"的开关:种类到抗性下标见 <see cref="ResistanceIndex"/>,
+    /// 折进几率的位置在 <see cref="ActiveStatusSet.Apply"/>(MS-1-F2 R2)。
     /// </para>
     /// </summary>
     public static class MonsterStatusRules
@@ -47,6 +40,30 @@ namespace Dnf.Play
         public static float ChanceFromColumn(int column)
         {
             return (float)((double)column * (double)ChanceColumnScale);
+        }
+
+        /// <summary>
+        /// 状态种类 → 怪物状态抗性的下标(<see cref="MonsterDef.StatusResistanceTags"/> 的顺序;客户端 0x008b4e30,N-14 静态读码):种类 0 到 11 同号(缓慢、冰冻、中毒、眩晕、诅咒、失明、
+        /// 感电、石化、睡眠、灼烧、武器破坏、出血),混乱 → 14、束缚 → 15、防具破坏 → 16(下标 12、13 是穿刺、硬直两项,与状态种类无关);
+        /// 加速、祝福、元素与"没有"没有抗性项,返回 −1(调用方不折抗性)。
+        /// </summary>
+        public static int ResistanceIndex(ActiveStatusKind kind)
+        {
+            if (kind <= ActiveStatusKind.Bleeding)
+            {
+                return (int)kind;
+            }
+            switch (kind)
+            {
+                case ActiveStatusKind.Confuse:
+                    return 14;
+                case ActiveStatusKind.Hold:
+                    return 15;
+                case ActiveStatusKind.ArmorBreak:
+                    return 16;
+                default:
+                    return -1;
+            }
         }
 
         /// <summary>一族状态的三个类别词:种类,以及几率、等级、持续各自的类别词。</summary>

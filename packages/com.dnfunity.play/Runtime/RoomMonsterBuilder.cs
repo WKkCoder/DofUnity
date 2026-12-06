@@ -136,6 +136,12 @@ namespace Dnf.Play
             actor.MagicalAttack = stats.MagicalAttack;
             actor.Defense = DefenderPanel.FromMonster(stats, level);                    // 挨打时的防御面板(证据 E-110)
             actor.SetBaseStats(stats);                                                  // 属性改变附加物([APPENDAGE])从它重算各项(证据 E-161)
+            var statusResistance = new int[MonsterDifficultyTable.StatusCount];         // 17 种异常状态抗性(难度加成之后的值):受控状态的几率按它折(MS-1-F2 R2,N-14)
+            for (int i = 0; i < statusResistance.Length; i++)
+            {
+                statusResistance[i] = stats.StatusResistance(i);
+            }
+            actor.SetStatusResistance(statusResistance);
             actor.Panel = MonsterPanelInfo.From(def, kind, level, stats.HpMax, data);   // 目标血条窗口的资料(证据 E-106)
             actor.Sounds = new MonsterSounds(def.AppearSound, def.DamageSound, def.DieSound, def.AttackSound, def.AmbientSound);
             return actor;

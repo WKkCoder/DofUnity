@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Dnf.Game;
 
 namespace Dnf.Play
@@ -20,6 +21,36 @@ namespace Dnf.Play
     {
         // 惰性:第一次被挂上状态才建;null 表示没挂过
         private ActiveStatusSet _status;
+
+        // 对 17 种异常状态的抗性百分数(下标见 MonsterDef.StatusResistanceTags);null = 全 0(没装过)
+        private int[] _statusResistance;
+
+        /// <summary>
+        /// 装上这只怪物对 17 种异常状态的抗性百分数(<see cref="MonsterDef.StatusResistanceTags"/> 的顺序;100 免疫、大于 100 更强、小于 0 易感):
+        /// null 或空表是全 0;不足 17 项的缺的项按 0;多出来的项忽略。拷贝一份,之后改传入的表不影响怪物。出生时由 <see cref="RoomMonsterBuilder.Build"/> 从
+        /// 怪物数值(<see cref="MonsterStats.StatusResistance"/>)装进来,不装就是没有抗性。
+        /// </summary>
+        public void SetStatusResistance(IReadOnlyList<int> percents)
+        {
+            if (percents == null || percents.Count == 0)
+            {
+                _statusResistance = null;
+                return;
+            }
+            var copy = new int[MonsterDifficultyTable.StatusCount];
+            int n = Math.Min(percents.Count, copy.Length);
+            for (int i = 0; i < n; i++)
+            {
+                copy[i] = percents[i];
+            }
+            _statusResistance = copy;
+        }
+
+        /// <summary>第 <paramref name="index"/> 项异常状态抗性(百分数);没装过或下标越界是 0。</summary>
+        public int StatusResistance(int index)
+        {
+            return _statusResistance != null && index >= 0 && index < _statusResistance.Length ? _statusResistance[index] : 0;
+        }
 
         /// <summary>
         /// 怪物身上的异常状态集合;没被挂上过任何状态的怪物是 null(惰性创建)。状态的施加走 <see cref="ApplyStatus"/>,
@@ -72,7 +103,10 @@ namespace Dnf.Play
         /// 没写(0 或负)就按数值表,并按怪物的对象类型折半(<see cref="ActiveStatusFormulas.DurationMs"/> 的 <see cref="ActiveStatusFormulas.MonsterObjectType"/> 那一支);
         /// 算出来不是正数就 Ignored。已死或已消失的怪物、表为 null、槽为 null 一律 Ignored(不建集合)。
         /// 状态等级不大于 0 的槽对怪物不生效(MS-1-F2 R3,N-14:客户端受击入口 0x008184e0 对这样的槽先返回、到不了掷骰),同样 Ignored、不建集合;
-        /// 主角一侧的 <see cref="ActiveStatusSet.Apply"/> 不受这条影响。首领的特殊对待见 <see cref="MonsterStatusTuning.BossesResistControl"/>。
+        /// 主角一侧的 <see cref="ActiveStatusSet.Apply"/> 不受这条影响。
+        /// 抗性(MS-1-F2 R2,N-14):按种类取怪物自己的那一项(<see cref="MonsterStatusRules.ResistanceIndex"/>,没有抗性项的种类按 0),
+        /// 传给 <see cref="ActiveStatusSet.Apply"/> 在等级差修正之后、掷骰之前折进非必中的几率;必中(1000)不折。没有"首领是否抵抗"的开关——
+        /// 首领与普通怪物走同一条路,差别只在 .mob 里各自写的抗性数。
         /// </para>
         /// </summary>
         public ActiveStatusApply ApplyStatus(ActiveStatusEntry entry, ActiveStatusTable table, double roll)
@@ -84,10 +118,6 @@ namespace Dnf.Play
             if (entry.Level <= 0)
             {
                 // 状态等级不大于 0 的槽对怪物不生效(N-14:客户端受击入口 0x008184e0 先返回,不掷骰;英雄侧的 ActiveStatusSet.Apply 仍照常挂,不在这里管)
-                return ActiveStatusApply.Ignored;
-            }
-            if (IsBoss && MonsterStatusTuning.BossesResistControl)
-            {
                 return ActiveStatusApply.Ignored;
             }
             int duration = entry.Duration > 0
@@ -104,7 +134,9 @@ namespace Dnf.Play
             {
                 _status = new ActiveStatusSet(table);
             }
-            return _status.Apply(effective, Level, roll);
+            int resistanceIndex = MonsterStatusRules.ResistanceIndex(entry.Kind);
+            float resistance = resistanceIndex < 0 ? 0f : StatusResistance(resistanceIndex);
+            return _status.Apply(effective, Level, roll, resistance);
         }
 
         /// <summary>

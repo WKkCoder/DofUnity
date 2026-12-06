@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Dnf.Data;
 using Dnf.Game;
+using Dnf.Game.Act;
 using Dnf.Play;
 using Dnf.Render;
 
@@ -143,6 +144,12 @@ internal static partial class GunnerStatusCheck
         if (s.Monsters.Count != dx.Count)
         {
             throw new SampleFailed("会话里的怪物个数与摆放的不同");
+        }
+        // 怪物造出来时带着自己的状态抗性(MS-1-F2 R2,本机数据里有的怪物对冰冻、眩晕有抗性):取样要的是"几率就是几率",
+        // 所以先把会话里每只怪物的抗性清成 0;抗性取样(SampleResistance)自己按格子装抗性。
+        foreach (MonsterActor monster in s.Monsters)
+        {
+            monster.SetStatusResistance(null);
         }
         return new Probe(s);
     }
@@ -338,6 +345,151 @@ internal static partial class GunnerStatusCheck
         return trials;
     }
 
+    // ------------------------------------------------------------------ 采样:抗性与状态等级 0(MS-1-F2 R2、R3)
+
+    /// <summary>"另一种状态免疫"那几格里这一种自己的抗性(百分数):0 与 50。</summary>
+    internal static readonly int[] OtherImmuneOwnResistances = { 0, 50 };
+
+    /// <summary>
+    /// 抗性取样(MS-1-F2 R2):对一只新的真实怪物逐格施加——<see cref="ResistanceGrid"/> × <see cref="ResistanceBases"/> 的非必中槽、每个抗性下的必中槽、
+    /// "另一种状态免疫"的几格(<see cref="OtherImmuneOwnResistances"/>)。每一格先把抗性装成"这个种类自己那一项取格子里的值、另一种状态那一项取 0(或 100)、其余为 0",
+    /// 槽的状态等级与持续取固定值(<see cref="ProbeStatusLevel"/>、<see cref="ProbeDurationMs"/>),用中性状态表(等级差不改几率)、每次先清状态,
+    /// 按 <see cref="ResistRolls"/> 的掷骰值逐个施加,记下挂上与否。<paramref name="m"/> 的状态集必须还没建过(或建时用的就是中性表)。
+    /// </summary>
+    internal static void AddResistanceTrials(MonsterActor m, ActiveStatusKind kind, List<ResistTrial> trials)
+    {
+        void One(bool certain, double basePercent, int resist, bool otherImmune)
+        {
+            int[] percents = ResistanceArray(kind, resist, otherImmune);
+            float chance = certain ? ActiveStatusFormulas.CertainProbability : (float)basePercent;
+            foreach (double roll in ResistRolls(certain, basePercent, resist))
+            {
+                m.SetStatusResistance(percents);
+                m.ClearStatus();
+                ActiveStatusApply r = m.ApplyStatus(Entry(kind, chance, ProbeStatusLevel, ProbeDurationMs), NeutralTable, roll);
+                trials.Add(new ResistTrial(kind, certain, basePercent, resist, otherImmune, roll, r == ActiveStatusApply.Applied));
+                m.ClearStatus();
+            }
+        }
+
+        foreach (int resist in ResistanceGrid)
+        {
+            foreach (double basePercent in ResistanceBases)
+            {
+                One(false, basePercent, resist, false);
+            }
+            One(true, ActiveStatusFormulas.CertainProbability, resist, false);
+        }
+        foreach (int resist in OtherImmuneOwnResistances)
+        {
+            One(false, 50.0, resist, true);
+        }
+        m.SetStatusResistance(null);
+    }
+
+    /// <summary>
+    /// 抗性取样:一只普通取样怪、再加一只首领(种类候选里第一个首领;没有就在 <see cref="StatusWorld.Notes"/> 记一条,不算失败)各做一遍 <see cref="AddResistanceTrials"/>。
+    /// R2 去掉了"首领抗性"的占位——首领与普通怪物走同一条折算。
+    /// </summary>
+    internal static List<ResistTrial> SampleResistance(StatusWorld w, ActiveStatusKind kind)
+    {
+        var trials = new List<ResistTrial>();
+        AddResistanceTrials(Warmed(w, out _), kind, trials);
+        MonsterActor? boss = WarmedBoss(w);
+        if (boss != null)
+        {
+            AddResistanceTrials(boss, kind, trials);
+        }
+        else
+        {
+            w.Notes.Add("未取到首领样本:抗性折算只在普通怪物上核对");
+        }
+        return trials;
+    }
+
+    /// <summary>依次试各个怪物种类,返回第一只"是首领、活着、还在场"的怪物(新会话、已热身);没有返回 null。</summary>
+    private static MonsterActor? WarmedBoss(StatusWorld w)
+    {
+        for (int kind = 0; kind < w.FlowKinds; kind++)
+        {
+            Probe p = Open(w, new[] { w.Far }, kind: kind);
+            p.Run(WarmSteps);
+            MonsterActor m = p.M(0);
+            if (m.IsBoss && m.IsAlive && !m.IsGone)
+            {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>状态等级 0 取样把取样怪的生命上限加到这么多(点):大到第一击打不死,"挨了一击而怪物还活着"才会让"没掷骰"有意义。</summary>
+    internal const int HardenedHp = 100_000_000;
+
+    /// <summary>把取样怪的生命抬到打不死:经属性附加物加生命上限(来源取怪物自己),再回满。</summary>
+    internal static void Harden(MonsterActor m)
+    {
+        m.AddStatAppendage(new StatChange(StatChangeTypes.HpMax, false, HardenedHp), 0, m.ActSelf);
+        m.ActSelf.SetHp(m.HpMax);
+    }
+
+    /// <summary>把技能槽每一阶段命中信息带的怪物载荷换成 <paramref name="payload"/> 一个槽(阶段命中信息是可改的列表时;不是就抛采样失败)。</summary>
+    internal static void InjectPayload(HeroSkillSlot slot, ActiveStatusEntry payload)
+    {
+        if (slot.StageStrikes is not IList<HeroStrikeInfo> strikes || strikes.IsReadOnly)
+        {
+            throw new SampleFailed(StunLabel + " 的阶段命中信息换不了载荷(不是可改的列表)");
+        }
+        for (int i = 0; i < strikes.Count; i++)
+        {
+            strikes[i] = strikes[i].WithMonsterStatuses(new[] { payload });
+        }
+    }
+
+    /// <summary>
+    /// 状态等级 0 取样(MS-1-F2 R3):各用一只从没挂过状态的新怪物直接施加一个等级 0 与一个等级 1 的必中眩晕槽;
+    /// 再在真实会话里放 S33(技能槽每一击带的载荷换成一个必中眩晕槽,取样怪的生命抬到打不死):先换等级 1 的对照(必须"打中、怪物活着、掷了骰"才算有效样本),
+    /// 同种类同距离再换等级 0 的,数会话给怪物掷了几次骰。候选距离里没有有效的对照样本抛采样失败。
+    /// </summary>
+    internal static LevelZeroObs SampleLevelZero(StatusWorld w)
+    {
+        MonsterActor zero = Warmed(w, out _);
+        ActiveStatusApply r0 = zero.ApplyStatus(Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 0, ProbeDurationMs), SharedTable, 0.0);
+        bool created = zero.Status != null;
+        MonsterActor one = Warmed(w, out _);
+        ActiveStatusApply r1 = one.ApplyStatus(Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 1, ProbeDurationMs), SharedTable, 0.0);
+
+        Action<Probe, HeroSkillSlot> Carry(int statusLevel)
+        {
+            return (p, slot) =>
+            {
+                InjectPayload(slot, Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, statusLevel, ProbeDurationMs));
+                Harden(p.M(0));
+            };
+        }
+
+        var seen = new List<string>();
+        for (int kind = 0; kind < w.FlowKinds; kind++)
+        {
+            foreach (int gap in w.StunGaps)
+            {
+                PayloadObs control = SampleStun(w, gap, kind, Carry(1));
+                seen.Add(Seen(kind, gap, control));
+                if (control.Hits < 1 || !control.Alive || control.Rolls < 1)
+                {
+                    continue;
+                }
+                PayloadObs level0 = SampleStun(w, gap, kind, Carry(0));
+                if (level0.Hits < 1 || !level0.Alive)
+                {
+                    throw new SampleFailed("状态等级 0 的对照流程没有\"打中且怪物活着\"(" + Seen(kind, gap, level0) + ")");
+                }
+                return new LevelZeroObs(r0, created, level0.Rolls, r1);
+            }
+        }
+        throw new SampleFailed("候选距离里没有\"打中、怪物活着、掷了骰\"的对照样本(各距离:" + string.Join(" ", seen) + ")");
+    }
+
     /// <summary>持续取样:槽里写了正数、没写(0)、写了负数三种。必中、状态等级 1(合成表的默认时长取一级值)。</summary>
     internal static List<DurationTrial> SampleDurations(MonsterActor m, ActiveStatusKind kind)
     {
@@ -497,11 +649,15 @@ internal static partial class GunnerStatusCheck
 
     // ------------------------------------------------------------------ 采样:载荷流程与默认路径(走真实的会话链路)
 
-    /// <summary>S33:放一次,走到第一次命中为止(没有命中则走到技能结束),观察掷骰、挂上与怪物死活。</summary>
-    internal static PayloadObs SampleStun(StatusWorld w, int gap, int kind = 0)
+    /// <summary>
+    /// S33:放一次,走到第一次命中为止(没有命中则走到技能结束),观察掷骰、挂上与怪物死活。
+    /// <paramref name="prepare"/> 不为空时在会话造好、技能槽取到之后、热身之前调用(状态等级 0 取样用它换载荷、抬高取样怪的生命)。
+    /// </summary>
+    internal static PayloadObs SampleStun(StatusWorld w, int gap, int kind = 0, Action<Probe, HeroSkillSlot>? prepare = null)
     {
         Probe p = Open(w, new[] { gap }, kind: kind);
         HeroSkillSlot slot = SlotOf(p, w, StunLabel);
+        prepare?.Invoke(p, slot);
         p.Run(WarmSteps);
         int hitsBefore = p.S.Hits;
         int rollsBefore = p.S.MonsterStatusRolls;
@@ -634,6 +790,12 @@ internal static partial class GunnerStatusCheck
                     Apply(tally, CheckChanceDimension(dimension, who + " 几率量纲"));
                     w.Lines.Add(ChanceDimensionLine(w.Job, KindWord(kind), dimension));
                 });
+                Guard(tally, who + " 抗性", () =>
+                {
+                    List<ResistTrial> resistance = SampleResistance(w, kind);
+                    Apply(tally, CheckResistance(resistance, who + " 抗性"));
+                    w.Lines.Add(ResistanceLine(w.Job, KindWord(kind), resistance));
+                });
                 Guard(tally, who + " 受控孪生(远)", () =>
                 {
                     TwinRun run = RunTwin(w, kind, new[] { w.Far }, 0, ControlSteps + AfterSteps);
@@ -655,6 +817,12 @@ internal static partial class GunnerStatusCheck
                     Apply(tally, CheckBystander(run.Held[1], run.Free[1], who + " 旁观的怪物"));
                 });
             }
+            Guard(tally, name + " 状态等级 0", () =>
+            {
+                LevelZeroObs zero = SampleLevelZero(w);
+                Apply(tally, CheckLevelZero(zero, name + " 状态等级 0"));
+                w.Lines.Add(LevelZeroLine(w.Job, zero));
+            });
             Guard(tally, name + " 叠加(两种)", () =>
             {
                 MonsterActor m = Warmed(w, out _);
