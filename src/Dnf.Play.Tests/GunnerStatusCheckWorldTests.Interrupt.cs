@@ -179,6 +179,43 @@ public sealed partial class GunnerStatusCheckWorldTests
         }
     }
 
+    [Fact]
+    public void AMismatchOfTheSwingCountAloneIsEnoughToMakeTheSamplerFailLoudlyInBothDirections()
+    {
+        // 两边都在出招、出招次数不同:侦察会话与"没被放开的"那一边开局被眩晕 1740 毫秒(怪物出招 24 步、第 25 步收招、第 175 步再出招),
+        // 到选定的那一步(第 178 步)正在放第 1 招;放开的那一边没被眩晕,早已出过第 1 招,此刻正在放第 2 招。两个方向各来一次(出招次数大的是被挂的、或是对照的)
+        foreach (int freeCall in new[] { 1, 2 })                                      // 会话按"侦察、被挂状态的、对照的"三个顺序造;freeCall 是不被眩晕的那个
+        {
+            var made = new List<RoomCombatSession>();
+            int calls = 0;
+            StatusWorld world = World(JobCombatProfile.GunnerJob);
+            Func<StatusSessionRequest, RoomCombatSession> make = world.Make;
+            world.Make = request =>
+            {
+                RoomCombatSession s = make(request);
+                made.Add(s);
+                if (calls++ != freeCall)
+                {
+                    foreach (MonsterActor m in s.Monsters)
+                    {
+                        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(ActiveStatusEntry.Create(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 1, 1740), Table(), 0.0));
+                    }
+                }
+                return s;
+            };
+            SampleFailed e = Assert.Throws<SampleFailed>(() => SampleInterrupt(world, ActiveStatusKind.Stun, 60));
+            Assert.Contains("同种子的会话没有走到同一个出招时刻", e.Message);
+            Assert.Equal(3, made.Count);
+            MonsterActor held = made[1].Monsters[0];
+            MonsterActor missed = made[2].Monsters[0];
+            static bool Attacking(MonsterActor m) => m.IsAlive && !m.IsGone && m.Phase == MonsterPhase.Attack;
+            Assert.True(Attacking(held));                                             // 前提:两边都在出招,只有出招次数不同(差一招,放开的那一边大)
+            Assert.True(Attacking(missed));
+            Assert.Equal(1, Math.Abs(held.SwingNumber - missed.SwingNumber));
+            Assert.Equal(freeCall == 1, held.SwingNumber > missed.SwingNumber);
+        }
+    }
+
     // ------------------------------------------------------------------ 整套里的出招被打断那一组
 
     [Fact]
