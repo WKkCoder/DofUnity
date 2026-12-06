@@ -13,7 +13,8 @@ namespace Dnf.Play.Tests;
 /// (2)放出探测同样先补满魔法值;(3)站稳与冷却内再按之前的空走是真的在会话里走了步(拿预先塞进技能槽的冷却当秒表:会话每走一步冷却少一步);
 /// (5)取消探测同样先补满魔法值,"魔法不足"的模式压到耗蓝的一半(向下取整);(6)没有对象的技能,对象观察与保持公式的数都停在缺省值上;
 /// (7)冷却内再按的那一步第一次的技能动作还在放;(8)每个采样器向造会话函数提的要求(有没有生命魔法值、怪物摆在哪);(9)探测不给方向键,主角原地"站着";
-/// (10)探测的每一步先把怪物钉回出生位置(合成世界里的怪物既不走动也不被击退,经采样器看不出钉不钉,所以直接动手推开怪物再走一步)。
+/// (10)探测的每一步先把怪物钉回出生位置(合成世界里的怪物既不走动也不被击退,经采样器看不出钉不钉,所以直接动手推开怪物再走一步);
+/// (11)魔法值上限恰比耗蓝多 1 时,"恰等于耗蓝"的探测仍要压下那 1 点;(12)命中候选距离里的 0,被打到了也算"够得着",身后探测摆在 0 上。
 /// 全部是合成世界(<see cref="AttackRig"/>),没有真实数字。
 /// </summary>
 public sealed class GunnerAttackCheckProbeTests : IDisposable
@@ -33,8 +34,8 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
         }
     }
 
-    /// <summary>造会话时按"第几次调用(从 0 数)"在会话造好之后改一改。</summary>
-    private AttackWorld World(Action<int, AttackRig> afterMake = null)
+    /// <summary>造会话时按"第几次调用(从 0 数)"在会话造好之后改一改;<paramref name="monsterShift"/> 把每个怪物相对请求的距离再往前挪这么多像素。</summary>
+    private AttackWorld World(Action<int, AttackRig> afterMake = null, int monsterShift = 0)
     {
         int calls = 0;
         return new AttackWorld
@@ -46,7 +47,7 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
             Make = request =>
             {
                 _requests.Add(request);
-                int[] xs = request.MonsterDx.Select(dx => (int)AttackRig.StartX + dx).ToArray();
+                int[] xs = request.MonsterDx.Select(dx => (int)AttackRig.StartX + dx + monsterShift).ToArray();
                 AttackRig rig = AttackRig.Create(Job, 0, xs, vitals: request.Vitals, learnBuff: true, learnS30: true);
                 _rigs.Add(rig);
                 afterMake?.Invoke(calls++, rig);
@@ -89,6 +90,29 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
         Assert.Equal(SkillCastResult.NoMp, low.Result);
         Assert.Equal(cost - 1, low.MpBefore);                      // 少一点:少 1,不是少得更多,更不是 0
         Assert.Equal(cost - 1, low.MpAfter);                       // 被拒绝,魔法值没有动
+    }
+
+    [Fact]
+    public void TheManaEdgeProbeLandsOnTheCostEvenWhenTheWholePoolIsOnlyOneAboveIt()
+    {
+        // 魔法值上限恰比耗蓝多 1:补满之后只需要压 1 点就恰等于耗蓝,压的量是 1 也要压(压不够,"恰等于耗蓝"的那一侧就变成"多 1 点")
+        int cost = 0;
+        AttackWorld world = World((_, rig) =>
+        {
+            HeroVitals v = rig.S.Vitals;
+            cost = rig.Slot58.ConsumeMp;
+            v.ApplyStats(new HeroVitals(v.Level, v.HpMax, cost + 1, 0, 0, 0));
+            v.Restore();
+        });
+
+        (CastObs exact, RefusalObs low) = SampleMpEdges(world, "S58");
+
+        Assert.True(cost >= 2, "前提:耗蓝大于 1,少 1 点的一侧才分得开:" + cost);
+        Assert.Equal(cost + 1, _rigs[0].S.Vitals.MpMax);
+        Assert.Equal(cost, exact.MpBefore);
+        Assert.Equal(SkillCastResult.Cast, exact.Result);
+        Assert.Equal(cost - 1, low.MpBefore);
+        Assert.Equal(SkillCastResult.NoMp, low.Result);
     }
 
     [Theory]
@@ -243,6 +267,22 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
         AttackSessionRequest request = Assert.Single(_requests);
         Assert.False(request.Vitals);
         Assert.Equal(new[] { 80 }, request.MonsterDx.ToArray());
+    }
+
+    [Fact]
+    public void AFrontGapOfZeroThatWasHitIsStillAReachForTheBehindProbe()
+    {
+        // 候选距离里有 0(怪物与主角站在同一点):0 也是"够得着",身后探测摆在 0 上,而不是退回第一个候选距离
+        // 合成世界里的技能打不到正对着主角(距离 0)的怪,所以造会话时把每个怪都往前多摆 30 像素:请求里的"距离 0"实际站在够得着的地方
+        AttackWorld world = World(monsterShift: 30);
+        world.HitGaps = new[] { 300, 0 };
+
+        HitObs obs = SampleHits(world, "S33");
+
+        Assert.Equal(0, obs.Front[0]);                                       // 前提:远的一个够不着
+        Assert.True(obs.Front[1] >= 1, "前提:请求距离 0 的怪被打到:" + obs.Front[1]);
+        Assert.Equal(4, _requests.Count);                                    // 两个前方、一个身后、一个范围之外
+        Assert.Equal(new[] { 0 }, _requests[2].MonsterDx.ToArray());
     }
 
     // ------------------------------------------------------------------ (9) 探测不给方向键
