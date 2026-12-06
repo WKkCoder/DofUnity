@@ -510,6 +510,12 @@ internal static class GunnerSpecialCheck
                 IActEntity e = m.ActSelf;
                 _pins.Add((e, e.X, e.Y));
             }
+            // 房间里的可破坏物件先全部打碎:子弹的命中数(HeroShotHits)里物件与怪物是一起算的,物件挡在前后会把"前方的怪被打到"、"身后的怪没被打到"的核对污染
+            // (本机数据的副本房间里有物件:不打碎时子弹朝身后打也会打中背后的物件,命中数不为 0;合成世界的房间没有物件,这一步不起作用)
+            foreach (BreakableObject b in session.Breakables)
+            {
+                b.Object.Destroy();
+            }
         }
 
         public RoomCombatSession S { get; }
