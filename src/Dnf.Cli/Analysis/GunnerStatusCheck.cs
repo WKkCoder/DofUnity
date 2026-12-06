@@ -805,6 +805,8 @@ internal static partial class GunnerStatusCheck
     /// 受控的怪物逐步采样(<paramref name="s"/>[0] 是挂上状态的那一刻,[k] 是之后第 k 步结束时;受控毫秒数 = <paramref name="controlSteps"/> × <see cref="StepMs"/>):
     /// 前 controlSteps 步里每一步怪物的进度字段都与挂上那一刻相同;这些步结束时(k &lt; controlSteps)仍受控、到期那一步(k = controlSteps)结束时不再受控;
     /// 到期之后的第一步怪物自己的时钟又走了(受控不会多持续一步)。
+    /// 只对挂上那一刻怪物<b>不在出招</b>的采样成立(MS-1-F2 R4):出招途中被控住的怪物在受控的第一步里被打断、阶段从出招换成站立,进度字段当然变了——那一类采样由
+    /// <see cref="CheckAttackInterrupt"/> 判;采样器(<see cref="RunTwin"/> 的 notAttacking)保证喂进来的采样挂状态时不在出招,所以这里的判据一条没松。
     /// </summary>
     internal static List<(bool Ok, string What)> CheckControlled(IReadOnlyList<MonsterSample> s, int controlSteps, string name)
     {
@@ -842,6 +844,7 @@ internal static partial class GunnerStatusCheck
     /// <summary>
     /// 受控孪生与自由孪生的时移比对(远处的怪,主角始终不动,两边只差怪物受控):受控孪生在受控结束之后的第 k 步(下标 controlSteps + k)与自由孪生挂上状态之后的第 k 步(下标 k)
     /// 的进度字段逐步相同(k 从 0 到 afterSteps)——到期恢复在到期那一步、进度一点不丢;自由孪生从不受控,并且这段时间里确实走了(否则比对没有意义)。
+    /// 同 <see cref="CheckControlled"/>:只对挂上那一刻怪物不在出招的采样成立(远处的怪主角够不着、不会出招;出招途中被控的由 <see cref="CheckAttackInterrupt"/> 判)。
     /// </summary>
     internal static List<(bool Ok, string What)> CheckTimeShift(IReadOnlyList<MonsterSample> controlled, IReadOnlyList<MonsterSample> free, int controlSteps, int afterSteps, string name)
     {
@@ -889,6 +892,79 @@ internal static partial class GunnerStatusCheck
         checks.Add((differ == 0, name + ":旁观的怪物有 " + differ.ToString(CultureInfo.InvariantCulture) + " 步与自由孪生不同(别的怪物受控不该影响它)"));
         checks.Add((bystander.All(b => !b.Locked), name + ":旁观的怪物不该受控"));
         checks.Add((!SameProgress(reference[0], reference[reference.Count - 1]), name + ":旁观的怪物在这段时间里没有走,比对没有意义"));
+        return checks;
+    }
+
+    /// <summary>
+    /// 出招途中被挂上受控状态的观察(MS-1-F2 R4):<paramref name="Held"/> 是被挂上状态的那只怪([0] 是挂上那一刻,怪物在出招;[k] 是之后第 k 步结束时),
+    /// <paramref name="HeldSwings"/> 是与它逐项同步的出招次数(<see cref="MonsterActor.SwingNumber"/>:每进一次出招阶段加 1);
+    /// 对照:另一个同种子会话里同一时刻挂一个"没挂上"的槽(几率 0,施加结果 <paramref name="MissResult"/>),<paramref name="Missed"/> 与 <paramref name="MissedSwings"/> 是它的逐步采样。
+    /// </summary>
+    internal sealed record InterruptObs(IReadOnlyList<MonsterSample> Held, IReadOnlyList<long> HeldSwings, IReadOnlyList<MonsterSample> Missed, IReadOnlyList<long> MissedSwings,
+        ActiveStatusApply MissResult);
+
+    /// <summary>
+    /// 出招途中被控住的怪物这一招被打断(MS-1-F2 R4,N-14 静态读码:被控的攻击者被打断):
+    /// 受控的第一步结束时阶段已回到站立(出招不接着放),出招次数不变(打断不是出完一招、也不是新的一招);之后到期之前每一步怪物的进度字段与出招次数一个也不变;
+    /// 到期那一步结束时不再受控、之后第一步怪物自己的时钟又走了;到期之后怪物不接着播被打断的那一招(出招阶段而出招次数没变),新的一招(出招次数加 1)从阶段计时 0 起;
+    /// 对照:同一时刻挂一个没挂上的槽,怪物接着出招(阶段仍是出招、出招次数不变、阶段计时往前走)——打断来自"真的挂上了受控",不来自采样本身。
+    /// 每一项的两侧都有失败样例(接着出招 / 变成别的阶段、出招次数加 1 / 减 1、定住期间动了、到期后接着播同一招、新一招不从头起、对照槽挂上了 / 对照里怪物被打断了)。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckAttackInterrupt(InterruptObs o, int controlSteps, string name)
+    {
+        var checks = new List<(bool, string)>();
+        bool enough = controlSteps >= 1 && o.Held.Count >= controlSteps + 2 && o.HeldSwings.Count == o.Held.Count && o.Missed.Count >= 2 && o.MissedSwings.Count == o.Missed.Count;
+        checks.Add((enough, name + ":采样不足,或出招次数与逐步采样的个数对不上"));
+        if (!enough)
+        {
+            return checks;
+        }
+        IReadOnlyList<MonsterSample> s = o.Held;
+        IReadOnlyList<long> swings = o.HeldSwings;
+        checks.Add((s[0].Phase == MonsterPhase.Attack, name + ":取样前提不成立(挂上状态的那一刻怪物应在出招)"));
+        checks.Add((s[1].Phase == MonsterPhase.Wait, name + ":受控的第一步结束时怪物应已被打断、回到站立(出招不该接着放)"));
+        checks.Add((swings[1] == swings[0], name + ":打断不是出完一招也不是新的一招,出招次数不该变"));
+        int moved = 0;
+        for (int k = 2; k <= controlSteps; k++)
+        {
+            if (!SameProgress(s[k], s[1]) || swings[k] != swings[1])
+            {
+                moved++;
+            }
+        }
+        checks.Add((moved == 0, name + ":被打断之后受控的 " + (controlSteps - 1).ToString(CultureInfo.InvariantCulture) + " 步里有 " + moved.ToString(CultureInfo.InvariantCulture)
+            + " 步怪物的进度或出招次数变了(受控期间一个也不该变)"));
+        int unlocked = 0;
+        for (int k = 0; k < controlSteps; k++)
+        {
+            if (!s[k].Locked)
+            {
+                unlocked++;
+            }
+        }
+        checks.Add((unlocked == 0, name + ":到期之前有 " + unlocked.ToString(CultureInfo.InvariantCulture) + " 步结束时怪物不处于受控"));
+        checks.Add((!s[controlSteps].Locked, name + ":到期那一步结束时怪物仍处于受控"));
+        checks.Add((!SameProgress(s[controlSteps + 1], s[controlSteps]), name + ":到期之后的第一步怪物自己的时钟没有走(受控多持续了一步)"));
+        int resumed = 0;
+        int lateStart = 0;
+        for (int k = controlSteps + 1; k < s.Count; k++)
+        {
+            if (s[k].Phase == MonsterPhase.Attack && swings[k] == swings[0])
+            {
+                resumed++;
+            }
+            if (swings[k] > swings[k - 1] && s[k].PhaseMs > StepMs)
+            {
+                lateStart++;
+            }
+        }
+        checks.Add((resumed == 0, name + ":到期之后有 " + resumed.ToString(CultureInfo.InvariantCulture) + " 步怪物仍在放被打断的那一招(应在站立里重新决定,不接着播)"));
+        checks.Add((lateStart == 0, name + ":到期之后新的一招没有从阶段计时 0 起(有 " + lateStart.ToString(CultureInfo.InvariantCulture) + " 次)"));
+        checks.Add((o.MissResult == ActiveStatusApply.Missed, name + ":对照的槽(几率 0)应没有挂上"));
+        checks.Add((o.Missed[0].Phase == MonsterPhase.Attack, name + ":对照的取样前提不成立(挂对照槽的那一刻怪物应在出招)"));
+        checks.Add((o.Missed[1].Phase == MonsterPhase.Attack && o.MissedSwings[1] == o.MissedSwings[0], name + ":没挂上的槽不该打断出招(阶段应仍是出招、出招次数不变)"));
+        checks.Add((o.Missed[1].PhaseMs > o.Missed[0].PhaseMs, name + ":没挂上的槽之后怪物应接着出招(阶段计时往前走)"));
+        checks.Add((!o.Missed[1].Locked, name + ":没挂上的槽之后怪物不该处于受控"));
         return checks;
     }
 

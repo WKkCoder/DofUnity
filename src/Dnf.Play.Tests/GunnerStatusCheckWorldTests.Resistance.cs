@@ -106,7 +106,7 @@ public sealed partial class GunnerStatusCheckWorldTests
         Assert.True(tally.Failures == 0, output);
         Assert.Equal(new[] { BossNote }, world.Notes.Distinct().ToArray());          // 冰冻与眩晕各记一次,打印时去重成一条
         Assert.Equal(2, world.Notes.Count(n => n == BossNote));
-        Assert.Equal(187, tally.Checks);
+        Assert.Equal(247, tally.Checks);
     }
 
     [Theory]
@@ -123,7 +123,7 @@ public sealed partial class GunnerStatusCheckWorldTests
         (GunnerShoot.Tally tally, string output) = Run(world);
         Assert.True(tally.Failures == 0, output);
         Assert.DoesNotContain(BossNote, world.Notes);
-        Assert.Equal(187, tally.Checks);                                              // 首领样本进的是同一组判据,不另加项
+        Assert.Equal(247, tally.Checks);                                              // 首领样本进的是同一组判据,不另加项(247 = 默认合成世界的总项数)
         string who = job.ToString();
         Assert.Contains("怪物载荷抗性折算:职业 " + who + " S05:取样 84 次,0 处不符", world.Lines);                 // 普通怪物与首领各 42 次
         Assert.Contains("怪物载荷抗性折算:职业 " + who + " S33:取样 84 次,0 处不符", world.Lines);

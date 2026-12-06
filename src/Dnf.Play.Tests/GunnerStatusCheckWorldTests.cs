@@ -51,7 +51,7 @@ public sealed partial class GunnerStatusCheckWorldTests : IDisposable
             Name = "合成 " + job,
             Ids = withS33 ? new Dictionary<string, int> { ["S33"] = AttackSkillData.S33Id } : new Dictionary<string, int>(),
             Far = 200,
-            Near = new[] { 80, 140 },
+            Near = new[] { 60, 66 },                          // 合成世界里怪物走不动(行走区只有脚下一块):近处取在占位出招距离(70 像素)之内,第一步就出招——出招被打断那一组才有样本
             StunGaps = new[] { 500, 60, 100 },                 // 第一个够不着:采样器要往后试
             FreezeGaps = new[] { 500, 100, 160 },
             PlainGap = 100,
@@ -97,8 +97,9 @@ public sealed partial class GunnerStatusCheckWorldTests : IDisposable
         Assert.True(tally.Failures == 0, output);
         // 合成世界里整套判据的总项数钉死(少了一组采样或判据就会变)。MS-1 末为 151;MS-1-F2 R3 在等级差判据里多了一条"状态等级为 0 的样本挂上了"(冰冻、眩晕各一次):153;
         // R1 多了"几率量纲"一组(冰冻、眩晕各 4 条:有样本、列值为正、阈值之下、阈值之上):161;
-        // R2 多了"抗性折算"(冰冻、眩晕各 11 条:有样本 + 十条判据)与"状态等级 0"(4 条,每个职业一次):161 + 22 + 4 = 187
-        Assert.Equal(187, tally.Checks);
+        // R2 多了"抗性折算"(冰冻、眩晕各 11 条:有样本 + 十条判据)与"状态等级 0"(4 条,每个职业一次):161 + 22 + 4 = 187;
+        // R4 多了"出招被打断"(冰冻、眩晕 × 两个近处距离各 15 条,合成世界里每个都取得到出招样本):187 + 4 × 15 = 247
+        Assert.Equal(247, tally.Checks);
     }
 
     /// <summary>候选距离里第一个"打中且怪物还活着"的样本(与载荷流程取样挑好样本的口径一致)。</summary>

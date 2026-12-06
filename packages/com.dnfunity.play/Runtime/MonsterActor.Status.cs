@@ -16,6 +16,12 @@ namespace Dnf.Play
     /// 冰冻被带火属性的一击打碎、眩晕不被普通命中解除(<see cref="NotifyStatusHit"/>);死亡、消失(<see cref="MonsterPhase.Gone"/>)与换房间时清空。
     /// 怪物不"摇脱"(没有方向键可按,<see cref="ActiveStatusSet.Shake"/> 不调用),也没有受击抖动。
     /// </para>
+    /// <para>
+    /// 出招途中被控住的怪物这一招被打断(MS-1-F2 R4,N-14 的静态读码):受控的第一步里 <see cref="MonsterActor.Update"/> 把阶段从出招换成站立(与受击打断出招走同一条路径,自定义动作同样被打断),
+    /// 不算出完招(不进冷却、不跑脚本的收尾、不加出招次数);受控期间停在站立的起点,到期之后的第一步在站立里重新决定,新的一招从阶段计时 0 起、出招次数加 1。
+    /// 受控时已在受击硬直里的怪物不变(硬直的秒表按墙钟);受控时不在出招的怪物(站着、走路)仍然只是被定住,到期接着走。
+    /// 只有真的挂上了受控状态才打断:掷骰没中(<see cref="ActiveStatusApply.Missed"/>)、被抗性挡下或等级为 0 的槽什么也不改变,怪物接着出招。
+    /// </para>
     /// </summary>
     public sealed partial class MonsterActor
     {

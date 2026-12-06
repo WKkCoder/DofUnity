@@ -84,6 +84,7 @@ public sealed class GunnerStatusCheckTests
         Assert.Equal(new[] { 40, 80, 120, 170, 230, 300, 380 }, DefaultStunGaps);
         Assert.Equal(new[] { 220, 300, 380 }, DefaultFreezeGaps);
         Assert.Equal((150, 800, 400, 300, 5000), (DefaultPlainGap, CastCap, ShotCap, PlainSteps, LongStatusMs));
+        Assert.Equal((600, 3), (AttackCatchCap, AttackLead));         // MS-1-F2 R4:等出招最多看 600 步;挂状态最多晚于出招起点 3 步(见 GunnerStatusCheckWorldTests.Interrupt)
     }
 
     [Fact]

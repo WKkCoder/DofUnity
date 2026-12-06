@@ -10,12 +10,14 @@ namespace Dnf.Play.Tests;
 /// (2) 到期那一步剩下的时间照常推进,进度一点不丢也不多:受控的怪物是自由的那个"错开了受控步数"的孪生——到期之后每一步的指纹与自由的那个对应步完全相同;
 /// (3) 状态的时钟是墙钟:受控期间 <see cref="MonsterActor.ControlRemainingMs"/> 每步减 10 毫秒,不受命中停顿(<see cref="MonsterActor.PauseMs"/>)影响;
 /// (4) 受控与命中停顿是同一种"定住":同时在就都停、各自按自己的到期时刻恢复(重叠的那一段只定住一次,取并集);
-/// (5) 召唤物的存活倒计时按墙钟照走;(6) 受控的怪物照样挨得到打、打得死;(7) 冰冻被带火的一击打碎、眩晕不被任何命中解除;(8) 怪物彼此独立、首领与普通怪物同样受控。
+/// (5) 召唤物的存活倒计时按墙钟照走;(6) 受控的怪物照样挨得到打、打得死;(7) 冰冻被带火的一击打碎、眩晕不被任何命中解除;(8) 怪物彼此独立、首领与普通怪物同样受控;
+/// (9) 出招途中被控住的怪物这一招被打断回站立、到期后重新决定(MS-1-F2 R4,见 MonsterActorControlledTests.AttackInterrupt.cs)——所以本文件"整段定住、到期接着走"的用例只含受控时不在出招的怪物
+/// (发呆、走路、刚起步);原来三行"出招途中"的断言(出招程序与阶段计时整段定住、到期接着出完这一招)已按 R4 改写成那个文件里的新用例。
 /// 房间:主角站在 (300, 100) 不动。怪物摆在 x = 900 时离得太远发现不了主角,站着发呆(只有动画帧与 AI 时钟在走);摆在 x = 600 一类的近处会追过来(每步走 2.225 像素)、
 /// 到离主角约 69 像素处出招、出完招再发呆。每个用例都造"对照房间"(自由的一个)与"受控房间"(同种子同摆位),先一起走若干步让怪物进入想测的那一段(发呆、走路、出招),
 /// 再给其中一个挂状态。
 /// </summary>
-public class MonsterActorControlledTests
+public partial class MonsterActorControlledTests
 {
     private const int Far = 900;
 
@@ -95,9 +97,7 @@ public class MonsterActorControlledTests
     [InlineData(ActiveStatusKind.Stun, 10, 1, 600, 30)]
     [InlineData(ActiveStatusKind.Stun, 300, 30, 400, 10)]           // 刚起步
     [InlineData(ActiveStatusKind.Freeze, 20, 2, 400, 10)]
-    [InlineData(ActiveStatusKind.Stun, 300, 30, 400, 25)]           // 出招途中(出招程序与阶段计时不能丢进度)
-    [InlineData(ActiveStatusKind.Freeze, 300, 30, 400, 25)]
-    [InlineData(ActiveStatusKind.Stun, 100, 10, 400, 15)]
+    // (出招途中的三行已按 MS-1-F2 R4 改写:被控的出招被打断,见 MonsterActorControlledTests.AttackInterrupt.cs)
     public void AControlledMonsterStandsStillForExactlyTheDurationThenRunsAsATimeShiftedTwinOfTheFreeOne(ActiveStatusKind kind, int durationMs, int frozenSteps, int x,
         int warmSteps)
     {

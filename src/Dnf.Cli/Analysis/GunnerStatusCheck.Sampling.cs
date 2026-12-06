@@ -27,6 +27,12 @@ internal static partial class GunnerStatusCheck
     /// <summary>按住攻击键等第一次命中最多看多少步。</summary>
     internal const int ShotCap = 400;
 
+    /// <summary>等近处的怪物进入出招阶段(<see cref="SampleInterrupt"/>),或等被挂状态的怪物走出出招阶段(<see cref="RunTwin"/> 的 notAttacking)最多看多少步。</summary>
+    internal const int AttackCatchCap = 600;
+
+    /// <summary>出招取样挂状态的时刻,最多晚于出招阶段开始多少步(让打断发生在一招的中途,不只是刚起手);这一招放得不够久就少晚几步。</summary>
+    internal const int AttackLead = 3;
+
     /// <summary>默认路径取样的整段步数。</summary>
     internal const int PlainSteps = 300;
 
@@ -564,13 +570,24 @@ internal static partial class GunnerStatusCheck
     /// <summary>
     /// 同种子同摆法造两个会话,各走 <see cref="WarmSteps"/> 步,然后在其中一个里给第 <paramref name="held"/> 只怪挂上 <see cref="ControlSteps"/> × <see cref="StepMs"/> 毫秒的状态,
     /// 再一起走 <paramref name="steps"/> 步(主角始终不动),逐步记下每只怪物。
+    /// <paramref name="notAttacking"/> 为真时,预热之后两个会话一起再走,直到被挂状态的那只怪此刻不在出招(最多 <see cref="AttackCatchCap"/> 步,走不出来就是采样失败):
+    /// 出招途中被控住的怪物这一招会被打断(MS-1-F2 R4),那类时刻由 <see cref="SampleInterrupt"/> 与 <see cref="CheckAttackInterrupt"/> 管,
+    /// 这里喂给 <see cref="CheckControlled"/> 的采样必须是"挂状态时不在出招"的,判据才不用放松。
     /// </summary>
-    internal static TwinRun RunTwin(StatusWorld w, ActiveStatusKind kind, IReadOnlyList<int> dx, int held, int steps)
+    internal static TwinRun RunTwin(StatusWorld w, ActiveStatusKind kind, IReadOnlyList<int> dx, int held, int steps, bool notAttacking = false)
     {
         Probe free = Open(w, dx);
         Probe hold = Open(w, dx);
         free.Run(WarmSteps);
         hold.Run(WarmSteps);
+        if (notAttacking)
+        {
+            StepsUntilNotAttacking(() => IsAttacking(hold.M(held)), () =>
+            {
+                free.Tick();
+                hold.Tick();
+            }, AttackCatchCap);
+        }
         ActiveStatusApply r = hold.M(held).ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 1, ControlSteps * StepMs), SharedTable, 0.0);
         if (r != ActiveStatusApply.Applied)
         {
@@ -593,6 +610,127 @@ internal static partial class GunnerStatusCheck
             }
         }
         return run;
+    }
+
+    private static bool IsAttacking(MonsterActor m)
+    {
+        return m.IsAlive && !m.IsGone && m.Phase == MonsterPhase.Attack;
+    }
+
+    /// <summary>
+    /// 一边走一边等 <paramref name="attacking"/> 变假:它还为真就先数一步(数到超过 <paramref name="cap"/> 步抛 <see cref="SampleFailed"/>)、再调一次 <paramref name="tick"/>;
+    /// 返回走了几步(一开始就不在出招是 0;恰好走 <paramref name="cap"/> 步之后不在出招仍算成功)。
+    /// </summary>
+    internal static int StepsUntilNotAttacking(Func<bool> attacking, Action tick, int cap)
+    {
+        int steps = 0;
+        while (attacking())
+        {
+            if (++steps > cap)
+            {
+                throw new SampleFailed("怪物一直在出招,取不到挂状态时不在出招的时刻");
+            }
+            tick();
+        }
+        return steps;
+    }
+
+    /// <summary>
+    /// 从侦察会话逐步的"此刻在出招吗"序列(<paramref name="attacking"/>[j] 是走了 j + 1 步之后)里选挂状态的那一步(要再走的步数,从 1 数);还没有合适的返回 −1。
+    /// 选法:找第一段连着在出招的步子;只有一步的不取(下一步未必还在出招,"没挂上就接着出招"的对照取不到);这一段要么已经连续 <see cref="AttackLead"/> + 2 步(够长),
+    /// 要么已经结束(后面跟着一步不在出招、段长不小于 2),否则还在长、先不选(−1,等再走几步);选定的步 = 这段的第一步 + min(<see cref="AttackLead"/>, 段长 − 2):
+    /// 挂的时候在出招、挂完的下一步仍在出招,并且尽量晚几步(让打断落在一招的中途)。
+    /// </summary>
+    internal static int InterruptAttachStep(IReadOnlyList<bool> attacking)
+    {
+        int i = 0;
+        while (i < attacking.Count)
+        {
+            if (!attacking[i])
+            {
+                i++;
+                continue;
+            }
+            int onset = i;
+            int run = 0;
+            while (i < attacking.Count && attacking[i] && run < AttackLead + 2)
+            {
+                run++;
+                i++;
+            }
+            if (run >= AttackLead + 2)
+            {
+                return onset + 1 + AttackLead;
+            }
+            if (i >= attacking.Count)
+            {
+                return -1;
+            }
+            if (run >= 2)
+            {
+                return onset + 1 + (run - 2);
+            }
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// 出招取样(MS-1-F2 R4):摆一只近处的怪物(离主角 <paramref name="near"/> 像素,怪物种类 <paramref name="monsterKind"/>),先在一个侦察会话里一步步走,
+    /// 按 <see cref="InterruptAttachStep"/> 选出挂状态的那一步;然后同种子造两个会话各走到那一步:一个挂 <see cref="ControlSteps"/> × <see cref="StepMs"/> 毫秒的受控状态(必中),
+    /// 一个挂几率 0 的对照槽(挂不上),再一起走 <see cref="ControlSteps"/> + <see cref="AfterSteps"/> 步(对照只记前两步),逐步记下怪物与出招次数。
+    /// 最多侦察 <see cref="AttackCatchCap"/> 步还选不出来的返回 null("未取到出招样本",不是失败:近处的怪物不一定会出招)。
+    /// </summary>
+    internal static InterruptObs? SampleInterrupt(StatusWorld w, ActiveStatusKind kind, int near, int monsterKind = 0)
+    {
+        int[] dx = { near };
+        Probe scout = Open(w, dx, kind: monsterKind);
+        var attacking = new List<bool>();
+        int attach = -1;
+        for (int step = 1; step <= AttackCatchCap && attach < 0; step++)
+        {
+            scout.Tick();
+            attacking.Add(IsAttacking(scout.M(0)));
+            attach = InterruptAttachStep(attacking);
+        }
+        if (attach < 0)
+        {
+            return null;
+        }
+
+        Probe hold = Open(w, dx, kind: monsterKind);
+        hold.Run(attach);
+        Probe miss = Open(w, dx, kind: monsterKind);
+        miss.Run(attach);
+        MonsterActor held = hold.M(0);
+        MonsterActor missed = miss.M(0);
+        if (!IsAttacking(held) || !IsAttacking(missed) || held.SwingNumber != missed.SwingNumber)
+        {
+            throw new SampleFailed("同种子的会话没有走到同一个出招时刻");
+        }
+        ActiveStatusApply landed = held.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 1, ControlSteps * StepMs), SharedTable, 0.0);
+        if (landed != ActiveStatusApply.Applied)
+        {
+            throw new SampleFailed("状态没有挂上(结果 " + landed + ")");
+        }
+        ActiveStatusApply miss0 = missed.ApplyStatus(Entry(kind, 0f, 1, ControlSteps * StepMs), SharedTable, 0.0);
+
+        var heldTrace = new List<MonsterSample> { Sample(held) };
+        var heldSwings = new List<long> { held.SwingNumber };
+        var missTrace = new List<MonsterSample> { Sample(missed) };
+        var missSwings = new List<long> { missed.SwingNumber };
+        for (int step = 0; step < ControlSteps + AfterSteps; step++)
+        {
+            hold.Tick();
+            heldTrace.Add(Sample(held));
+            heldSwings.Add(held.SwingNumber);
+            if (step < 2)
+            {
+                miss.Tick();
+                missTrace.Add(Sample(missed));
+                missSwings.Add(missed.SwingNumber);
+            }
+        }
+        return new InterruptObs(heldTrace, heldSwings, missTrace, missSwings, miss0);
     }
 
     /// <summary>受控期间的受击取样:先挨一次非致命击,再挨一次致命击。</summary>
@@ -769,6 +907,7 @@ internal static partial class GunnerStatusCheck
     {
         int failuresBefore = tally.Failures;
         string name = w.Name;
+        int noAttack = 0;
         if (full)
         {
             foreach (ActiveStatusKind kind in new[] { ActiveStatusKind.Freeze, ActiveStatusKind.Stun })
@@ -806,8 +945,22 @@ internal static partial class GunnerStatusCheck
                 {
                     Guard(tally, who + " 受控孪生(近)", () =>
                     {
-                        TwinRun run = RunTwin(w, kind, new[] { near }, 0, ControlSteps + 2);
+                        TwinRun run = RunTwin(w, kind, new[] { near }, 0, ControlSteps + 2, notAttacking: true);
                         Apply(tally, CheckControlled(run.Held[0], ControlSteps, who + " 近处受控"));
+                    });
+                    Guard(tally, who + " 出招被打断", () =>
+                    {
+                        InterruptObs? caught = null;
+                        for (int monster = 0; monster < Math.Max(1, w.FlowKinds) && caught == null; monster++)
+                        {
+                            caught = SampleInterrupt(w, kind, near, monster);
+                        }
+                        if (caught == null)
+                        {
+                            noAttack++;
+                            return;
+                        }
+                        Apply(tally, CheckAttackInterrupt(caught, ControlSteps, who + " 出招被打断"));
                     });
                 }
                 Guard(tally, who + " 受击", () => Apply(tally, CheckHittable(SampleHittable(w, kind), who + " 受控期间挨打")));
@@ -816,6 +969,10 @@ internal static partial class GunnerStatusCheck
                     TwinRun run = RunTwin(w, kind, new[] { w.Far, w.Far + BystanderGap }, 0, ControlSteps + AfterSteps);
                     Apply(tally, CheckBystander(run.Held[1], run.Free[1], who + " 旁观的怪物"));
                 });
+            }
+            if (noAttack > 0)
+            {
+                w.Notes.Add("未取到出招样本 " + noAttack.ToString(CultureInfo.InvariantCulture) + " 个:出招被打断只核对取到样本的");
             }
             Guard(tally, name + " 状态等级 0", () =>
             {
