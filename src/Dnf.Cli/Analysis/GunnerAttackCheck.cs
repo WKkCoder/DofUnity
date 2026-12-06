@@ -1007,7 +1007,7 @@ internal static class GunnerAttackCheck
     /// 联网主角进度穿上 <paramref name="rig"/> 的武器、经服务端技能树把 <paramref name="picks"/> 全部学到并依次放进快捷格 0、1、2……,
     /// 怪物摆在出生点朝向一侧(与 <see cref="GunnerWireCheck.Rig.FarPlan"/> 同一个摆法),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
     /// </summary>
-    private static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, AttackSessionRequest request)
+    internal static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, AttackSessionRequest request)
     {
         var entries = new List<OnlineItemSlotEntry> { new OnlineItemSlotEntry((ushort)rig.Weapon.Part, (uint)rig.Weapon.Code) };
         var hero = new OnlineHeroProfile(0, 9201, 9202, rig.Job, 0, 0, 0, rig.Level, "atk", "atk", entries.Count, null, default, null, true, entries);
