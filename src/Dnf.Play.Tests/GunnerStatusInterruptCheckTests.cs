@@ -318,6 +318,27 @@ public sealed class GunnerStatusInterruptCheckTests
     }
 
     [Fact]
+    public void TheInterruptedSwingIsTheOneRunningWhenTheStatusLandedNotTheCountSeenOnTheFirstControlledStep()
+    {
+        // 被打断的那一招以挂上那一刻在放的为准(样本 [0]),不以受控第 1 步看到的次数为准
+        Trace jumped = Good();                                                      // 第 1 步的出招次数错涨成 8(那一条自己红);到期后新的一招次数也是 8
+        jumped.HeldSwings[1] = 8;
+        RedWith(jumped.Check(), "出招次数不该变");
+        Assert.DoesNotContain(Reds(jumped.Check()), r => r.Contains("仍在放被打断的那一招"));   // 8 不是被打断的那一招(7):到期后次数 8 的出招不算"接着播"
+
+        Trace resumed = Good();                                                     // 同样第 1 步错涨成 8,但到期后又在放最初那一招(次数 7)
+        resumed.HeldSwings[1] = 8;
+        resumed.Held[C + 1] = Attack(0, 510);
+        resumed.HeldSwings[C + 1] = 7;
+        for (int k = C + 2; k < resumed.Held.Count; k++)
+        {
+            resumed.HeldSwings[k] = 9;                                              // 其余样本的次数避开 8
+        }
+
+        RedWith(resumed.Check(), "仍在放被打断的那一招");
+    }
+
+    [Fact]
     public void AMonsterThatHasNotReDecidedYetOrAlreadyStartedANewSwingIsNotTheInterruptedSwingAndStaysGreen()
     {
         Trace waiting = Good();
@@ -332,6 +353,11 @@ public sealed class GunnerStatusInterruptCheckTests
             other.HeldSwings[C + 1] = 7;
             Assert.DoesNotContain(Reds(other.Check()), r => r.Contains("仍在放被打断的那一招"));
         }
+
+        Trace fewerSwings = Good();                                                 // 在出招,但出招次数比被打断的那一招还小:不是"接着播被打断的那一招"(只认次数恰好相等)
+        fewerSwings.Held[C + 1] = Attack(0, 510);
+        fewerSwings.HeldSwings[C + 1] = 6;
+        Assert.DoesNotContain(Reds(fewerSwings.Check()), r => r.Contains("仍在放被打断的那一招"));
 
         Trace another = Good();
         another.HeldSwings[C + 2] = 9;                                              // 之后又是一招:出招次数继续往上也不碍事(阶段计时见下一条)
@@ -392,6 +418,9 @@ public sealed class GunnerStatusInterruptCheckTests
     [Theory]
     [InlineData(MonsterPhase.Wait)]
     [InlineData(MonsterPhase.Walk)]
+    [InlineData(MonsterPhase.Hurt)]
+    [InlineData(MonsterPhase.Dying)]
+    [InlineData(MonsterPhase.Gone)]
     public void IfTheContrastMonsterIsNotAttackingWhenTheEmptySlotIsAttachedTheContrastSampleIsRedAsAPrecondition(MonsterPhase phase)
     {
         Trace t = Good();
