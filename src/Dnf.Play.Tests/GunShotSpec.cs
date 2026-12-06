@@ -9,8 +9,10 @@ internal sealed class GunShotSpec
 {
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
         bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false,
-        bool formulaBullets = false, bool seedSensitive = false, bool attackSkills = false, int attackRecoveryMs = AttackSkillData.S58RecoveryMs, int attackUnwiredFactor = 1)
+        bool formulaBullets = false, bool seedSensitive = false, bool attackSkills = false, int attackRecoveryMs = AttackSkillData.S58RecoveryMs, int attackUnwiredFactor = 1,
+        bool specialShots = false)
     {
+        SpecialShots = specialShots;
         AttackUnwiredFactor = attackUnwiredFactor;
         AttackRecoveryMs = attackRecoveryMs;
         AttackSkills = attackSkills;
@@ -207,6 +209,35 @@ internal sealed class GunShotSpec
     {
         return new GunShotSpec(true, groundChain: true, attackSkills: true, attackUnwiredFactor: factor);
     }
+
+    /// <summary>
+    /// M5c-1:枪手主动技能第一批的世界(<see cref="WithAttackSkills"/>)再加单发特殊射击(S46、S49,以及之后落地的 S48、S47)的技能目录:两个职业的技能列表多登记这些技能、各一份 .skl
+    /// (编号取自默认登记表,耗蓝、冷却、[static data]、[level info] 全是编的数,见 <see cref="SpecialShotData"/>)。战斗用的 PVF 不需要新数据:特殊链用的是地面链已有的挥击与射击动作。
+    /// 别的规格不放这些,夹具的数据与追加之前逐字节相同。
+    /// </summary>
+    public static GunShotSpec WithSpecialShots { get; } = new GunShotSpec(true, groundChain: true, attackSkills: true, specialShots: true);
+
+    /// <summary>M5c-1:同 <see cref="WithSpecialShots"/>,另有角色脚本的 <c>[attack speed]</c> 底数 <paramref name="baseValue"/> 与带 <c>[attack speed]</c> 的快枪(同 <see cref="WithAttackSpeed"/>):验"挥击因子不乘攻击动画倍率"。</summary>
+    public static GunShotSpec WithSpecialShotsAndAttackSpeed(int baseValue)
+    {
+        if (baseValue <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(baseValue), baseValue, "底数要是正数(不写这个标签用别的规格)");
+        }
+        return new GunShotSpec(true, attackSpeedBase: baseValue, quickGun: true, groundChain: true, attackSkills: true, specialShots: true);
+    }
+
+    /// <summary>
+    /// M5c-1:同 <see cref="WithSpecialShots"/>,但"登记了没有消费者"的数据位(单发特殊射击各技能 [level info] 与 [static data] 里没人读的列与项)全乘以 <paramref name="factor"/>:
+    /// 用来证明这些位只落表、改它们不影响任何行为(0、1、大于 1 各一份世界逐项比对)。
+    /// </summary>
+    public static GunShotSpec WithSpecialShotsUnwired(int factor)
+    {
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, attackUnwiredFactor: factor, specialShots: true);
+    }
+
+    /// <summary>M5c-1:是否放单发特殊射击的技能目录(见 <see cref="WithSpecialShots"/>)。</summary>
+    public bool SpecialShots { get; }
 
     /// <summary>M5a:是否放枪手主动技能第一批的合成数据(见 <see cref="WithAttackSkills"/>)。</summary>
     public bool AttackSkills { get; }

@@ -274,6 +274,12 @@ internal sealed partial class GunnerShapedFixture
             Int(AttackSkillData.S58Id), Str("gs/s_a.skl"), Int(AttackSkillData.S33Id), Str("gs/s_b.skl"), Int(AttackSkillData.S21Id), Str("gs/s_c.skl"),
             Int(AttackSkillData.S30Id), Str("gs/s_d.skl"),
         };
+        if (Shots.SpecialShots)
+        {
+            // M5c-1:单发特殊射击追加在技能列表末尾(别的规格不放,列表与追加之前逐字节相同)
+            list = list.Concat(SpecialShotCatalogEntries().SelectMany(x => new[] { Int(x.SkillId), Str(x.Path) })).ToArray();
+            AddSpecialShotSkillFiles(intern, put, unwired);
+        }
         put("skill/gs_gunner.lst", list);
         put("skill/gs_fgunner.lst", list);
 

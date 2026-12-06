@@ -50,8 +50,9 @@ internal sealed class AttackRig : IDisposable
     /// <param name="vitals">主角有没有生命魔法(MP 要有才测得出耗蓝);为假时没有。</param>
     /// <param name="spec">合成世界的规格,缺省 <see cref="GunShotSpec.WithAttackSkills"/>。</param>
     /// <param name="quickGun">为真时穿带攻速的快枪(要用 <see cref="GunShotSpec.WithAttackSkillsAndAttackSpeed"/> 的世界)。</param>
+    /// <param name="sync">M5c-1:自己给的服务端技能树(<see cref="SpecialShotData.Sync"/>);给了就不用上面的 learn 系列参数摆技能(<paramref name="learn"/> 为假时仍然不学)。</param>
     public static AttackRig Create(int job, int gun = 0, int[] monsterXs = null, int level58 = 2, int level33 = 2, bool learn = true, bool vitals = true,
-        GunShotSpec spec = null, bool quickGun = false, bool learnBuff = false, bool learnS30 = false, int level30 = 2)
+        GunShotSpec spec = null, bool quickGun = false, bool learnBuff = false, bool learnS30 = false, int level30 = 2, OnlineSkillSyncData sync = null)
     {
         var world = new GunnerLookWorld(spec ?? GunShotSpec.WithAttackSkills, job);
         try
@@ -60,7 +61,7 @@ internal sealed class AttackRig : IDisposable
             HeroProgress progress = weapon == null ? world.NewHero() : world.NewHeroWearing(weapon);
             if (learn)
             {
-                OnlineSkillSyncReport report = progress.ApplyOnlineSkills(AttackSkillData.Sync(level58, level33, learnBuff, learnS30, level30));
+                OnlineSkillSyncReport report = progress.ApplyOnlineSkills(sync ?? AttackSkillData.Sync(level58, level33, learnBuff, learnS30, level30));
                 Assert.True(report.Applied, "合成的技能同步数据没有落下");
             }
             RoomCombatSession session = world.CreateSession(progress, vitals, monsterXs ?? Array.Empty<int>());
