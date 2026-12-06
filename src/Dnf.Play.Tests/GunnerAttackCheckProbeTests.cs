@@ -10,7 +10,9 @@ namespace Dnf.Play.Tests;
 /// <see cref="GunnerAttackCheckWiringTests"/> 钉"采样出错时哪一组变红",这里钉的是采样器怎么把会话摆到探测要的状态上,直接断言观察值:
 /// (1)魔法值边界的两个探测先把魔法值补满、再压到"恰等于耗蓝"与"比耗蓝少一点(少 1)",主角出生时魔法值不满也一样落在边界上(判据只看"放不放得出",摆偏了判据仍绿,所以要看观察值);
 /// (2)放出探测同样先补满魔法值;(3)站稳与冷却内再按之前的空走是真的在会话里走了步(拿预先塞进技能槽的冷却当秒表:会话每走一步冷却少一步);
-/// (4)怪物每步被钉回出生位置(给怪物一个速度,不钉就会漂出技能够得着的范围)。
+/// (5)取消探测同样先补满魔法值,"魔法不足"的模式压到耗蓝的一半(向下取整);(6)没有对象的技能,对象观察与保持公式的数都停在缺省值上;
+/// (7)冷却内再按的那一步第一次的技能动作还在放;(8)每个采样器向造会话函数提的要求(有没有生命魔法值、怪物摆在哪);(9)探测不给方向键,主角原地"站着"。
+/// 没有钉的一件事:怪物每步被钉回出生位置——合成世界里的怪物既不走动也不被击退,钉不钉看不出区别。
 /// 全部是合成世界(<see cref="AttackRig"/>),没有真实数字。
 /// </summary>
 public sealed class GunnerAttackCheckProbeTests : IDisposable
@@ -18,6 +20,9 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
     private const int Job = JobCombatProfile.GunnerJob;
 
     private readonly List<AttackRig> _rigs = new();
+
+    /// <summary>采样器每次向造会话函数提的要求。</summary>
+    private readonly List<AttackSessionRequest> _requests = new();
 
     public void Dispose()
     {
@@ -39,8 +44,9 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
             FarDx = 260,
             Make = request =>
             {
+                _requests.Add(request);
                 int[] xs = request.MonsterDx.Select(dx => (int)AttackRig.StartX + dx).ToArray();
-                AttackRig rig = AttackRig.Create(Job, 0, xs, vitals: request.Vitals);
+                AttackRig rig = AttackRig.Create(Job, 0, xs, vitals: request.Vitals, learnBuff: true, learnS30: true);
                 _rigs.Add(rig);
                 afterMake?.Invoke(calls++, rig);
                 return rig.S;
@@ -134,5 +140,123 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
         Assert.Equal(PlantedCooldownMs - 4 * 10, exact.CooldownAfterCast, 6);
         Assert.Equal(PlantedCooldownMs - 3 * 10, low.CooldownBefore, 6);
         Assert.Equal(PlantedCooldownMs - 4 * 10, low.CooldownAfter, 6);
+    }
+
+    // ------------------------------------------------------------------ (5) 取消探测的魔法值
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheCancelProbeStartsFromAFullManaPoolWhateverTheHeroBeginsWith(bool heroStartsDrained)
+    {
+        AttackWorld world = World((_, rig) =>
+        {
+            if (heroStartsDrained)
+            {
+                DrainAllMana(rig);
+            }
+        });
+
+        (CancelObs obs, int cost) = SampleCancel(world, "S58", GroundShotStep.Swing1, CancelMode.Member);
+
+        Assert.Equal(_rigs[0].Slot58.ConsumeMp, cost);
+        Assert.Equal(SkillCastResult.Cast, obs.Press.Result);
+        Assert.Equal(_rigs[0].S.Vitals.MpMax, obs.Press.MpBefore);
+    }
+
+    [Fact]
+    public void TheLowManaCancelProbeDrainsTheManaToExactlyHalfTheCostRoundedDown()
+    {
+        AttackWorld world = World();
+
+        (CancelObs obs, int cost) = SampleCancel(world, "S58", GroundShotStep.Swing1, CancelMode.NoMp);
+
+        Assert.True(cost >= 3, "耗蓝至少是 3,除以 2 与除以 3 才分得开:" + cost);
+        Assert.Equal(SkillCastResult.NoMp, obs.Press.Result);
+        Assert.Equal(cost / 2, obs.Press.MpBefore);
+    }
+
+    // ------------------------------------------------------------------ (6) 观察值的缺省:没有对象的技能
+
+    [Theory]
+    [InlineData("S33")]
+    [InlineData("S30")]
+    public void ASkillWithoutAnObjectLeavesTheObjectObservationAndTheHoldFiguresAtTheirNeutralDefaults(string label)
+    {
+        CastRun run = SampleRun(World(), label, false);
+
+        Assert.Equal(new ObjectObs(0, false, 0, 0, 0, 0, 0, false), run.Obj);       // 没放出对象:个数 0、读不到、创建时刻与两处位置都是 0、朝向不是朝左
+        Assert.Equal(-1.0, run.FrameStartMs);                                      // 没有保持规则:对象帧开头与保持期望都是 -1
+        Assert.Equal(-1L, run.HoldExpectedMs);
+        Assert.True(run.EndMs > 0);
+    }
+
+    // ------------------------------------------------------------------ (7) 冷却内再按的那一步,第一次的技能动作还在放
+
+    [Fact]
+    public void TheSecondPressOfTheCastProbeIsMadeWhileTheFirstSkillMotionIsStillGoing()
+    {
+        (CastObs cast, RefusalObs again) = SampleCast(World(), "S58");
+
+        Assert.Equal(SkillCastResult.Cast, cast.Result);
+        Assert.True(cast.InSkill);
+        Assert.Equal(SkillCastResult.Cooldown, again.Result);
+        Assert.True(again.InSkill, "再按之后主角仍在第一次的技能动作里");
+        Assert.Equal(StepMs, again.ElapsedMs);
+    }
+
+    // ------------------------------------------------------------------ (8) 向造会话函数提的要求
+
+    [Fact]
+    public void TheCastTheManaEdgeAndTheCancelProbesAskForAHeroWithVitalsAndOneMonsterFarAway()
+    {
+        AttackWorld world = World();
+
+        SampleCast(world, "S58");
+        SampleMpEdges(world, "S58");
+        SampleCancel(world, "S58", GroundShotStep.Swing1, CancelMode.Member);
+
+        Assert.Equal(4, _requests.Count);                           // 放出 1、魔法值边界 2、取消 1
+        Assert.All(_requests, r =>
+        {
+            Assert.True(r.Vitals);
+            Assert.Equal(new[] { world.FarDx }, r.MonsterDx.ToArray());
+        });
+    }
+
+    [Fact]
+    public void TheObjectProbeAsksForAnEmptyRoomAndAHeroWithoutVitals()
+    {
+        SampleRun(World(), "S58", false);
+
+        AttackSessionRequest request = Assert.Single(_requests);
+        Assert.False(request.Vitals);
+        Assert.Empty(request.MonsterDx);
+    }
+
+    [Fact]
+    public void TheHitProbeAsksForOneMonsterAtTheGivenDistanceAndAHeroWithoutVitals()
+    {
+        SampleHitCount(World(), "S33", 80, false);
+
+        AttackSessionRequest request = Assert.Single(_requests);
+        Assert.False(request.Vitals);
+        Assert.Equal(new[] { 80 }, request.MonsterDx.ToArray());
+    }
+
+    // ------------------------------------------------------------------ (9) 探测不给方向键
+
+    [Fact]
+    public void TheProbesGiveTheHeroNoDirectionInputSoItStaysAtRestWhereItStoodFacingTheSameWay()
+    {
+        AttackWorld world = World();
+
+        SampleMpEdges(world, "S58");                                // 第二个会话:被拒绝、没有放技能,主角只站着
+
+        TownHero hero = _rigs[1].Hero;
+        Assert.Equal(HeroMotion.Rest, hero.Motion);                 // 有方向输入时是"走"
+        Assert.Equal(AttackRig.StartX, hero.X);
+        Assert.Equal(AttackRig.StartY, hero.Y);
+        Assert.False(hero.FacingLeft);
     }
 }

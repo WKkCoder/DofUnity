@@ -13,7 +13,8 @@ namespace Dnf.Play.Tests;
 /// (<see cref="GunnerAttackCheck.MakeSession"/>),在合成世界上整条跑一遍:合成技能目录、合成枪资料表与合成武器,没有真实数字。
 /// 钉三件事:(1)枪资料表里每一种有可画武器的枪各做一整套核对(每把枪一个"枪 N:"小节、小节里是成员各一行加取消一行),而不是只开了头;
 /// (2)每把枪自己的核对出的失败(这里用"造不出会话"这种整把枪的失败)传到总计数里,命令因此退出码为 1;
-/// (3)核对用的会话把圆形散布随机源换成恒返回 0 的(<see cref="GunnerShoot.NoScatter"/>),弹道与命中探测因此不依赖随机。
+/// (3)核对用的会话把圆形散布随机源换成恒返回 0 的(<see cref="GunnerShoot.NoScatter"/>),弹道与命中探测因此不依赖随机;
+/// (4)职业层面打的两行("武器:能穿 … 覆盖枪的种类 …"与"未接线数据项 …")里的数,以及返回的未接线个数;(5)核对会话里怪物的摆法(地上、前方、同一深度)。
 /// 合成世界里没有第二个非成员(弹药制增益 S04)的技能,所以每次整个职业的核对里固定有一条"S04 找不到"的失败,下面按这个事实断言(它也是"登记表或技能目录里找不到"那一支的覆盖)。
 /// </summary>
 [Collection(GlobalStateCollection.Name)]
@@ -131,7 +132,38 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
         Assert.DoesNotContain(lines, l => l.StartsWith("    S58:", StringComparison.Ordinal));      // 会话都造不出,没有哪一组跑得起来
     }
 
-    // ------------------------------------------------------------------ MakeSession:散布政策
+    // ------------------------------------------------------------------ AttackJob:武器行与未接线行
+
+    [Fact]
+    public void TheWeaponLineSaysHowManyWeaponsFitHowManyAreFullyDrawnAndHowManyGunKindsTheyCover()
+    {
+        JobCombatProfile profile = JobCombatProfile.For(Job);
+        AvatarOutfit baseOutfit = profile.CreateBaseOutfit(_world.Assets);
+        Dictionary<int, ItemInfo> weapons = GunnerShoot.DrawableWeapons(_world.Assets, _gear, profile, baseOutfit, out int usable, out int drawable);
+
+        (int _, GunnerShoot.Tally _, List<string> lines) = RunJob(TableOf(), GunnerShapedFixture.RoomMapPath);
+
+        // 前提:三个数两两不同,三个位置换一下就看得出
+        Assert.True(usable != drawable && drawable != weapons.Count && usable != weapons.Count, usable + "/" + drawable + "/" + weapons.Count);
+        string line = Assert.Single(lines, l => l.StartsWith("  武器:", StringComparison.Ordinal));
+        Assert.Equal("  武器:能穿 " + usable + " 把,副本里每个动作都画得全 " + drawable + " 把,覆盖枪的种类 " + weapons.Count + " 种", line);
+    }
+
+    [Fact]
+    public void TheUnwiredCountOfAJobIsBothPrintedOnItsOwnLineAndReturned()
+    {
+        // 两个枪手职业登记的是同一份配方,所以这个数与是哪一个枪手职业无关(统计时按职业过滤与否在这套登记上看不出区别,这里不钉)
+        SkillCatalog skills = SkillCatalog.Load(_world.Data, Job);
+        int own = SkillRecipes.Default.AllJobRecipes.Where(e => e.Job == Job).Sum(e => GunnerAttackRules.PlaceholderCount(e.Recipe, skills.Find(e.Recipe.SkillId)));
+        Assert.True(own > 0, "前提:这个职业登记的技能里有未接线的数据项");
+
+        (int placeholders, GunnerShoot.Tally _, List<string> lines) = RunJob(TableOf(), GunnerShapedFixture.RoomMapPath);
+
+        Assert.Equal(own, placeholders);
+        Assert.Single(lines, "  未接线数据项 " + own + " 个");
+    }
+
+    // ------------------------------------------------------------------ MakeSession:散布政策与怪物的摆法
 
     private GunnerWireCheck.Rig RigOfGun(int kind)
     {
@@ -179,5 +211,24 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
         Assert.Equal(0, session.ScatterRandom(360));
         Assert.Equal(0, session.ScatterRandom(1));
         Assert.Equal(0, session.ScatterRandom(100000));
+    }
+
+    [Fact]
+    public void TheMonstersOfACheckSessionStandOnTheGroundAtTheRequestedDistancesAheadOfTheHeroAtTheSameDepth()
+    {
+        GunnerWireCheck.Rig rig = RigOfGun(KindA);
+        int[] distances = { 120, 260 };
+
+        RoomCombatSession session = MakeSession(rig, Picks(), new AttackSessionRequest(false, distances));
+
+        Assert.NotNull(session);
+        Assert.Equal(distances.Length, session.Monsters.Count);
+        double sign = rig.StartFacingLeft ? -1 : 1;
+        for (int i = 0; i < distances.Length; i++)
+        {
+            Assert.Equal(Math.Round(rig.StartX + sign * distances[i]), session.Monsters[i].X);
+            Assert.Equal(Math.Round(rig.StartY), session.Monsters[i].Y);
+            Assert.Equal(0, session.Monsters[i].Z);                       // 站在地上,不是摆在半空
+        }
     }
 }
