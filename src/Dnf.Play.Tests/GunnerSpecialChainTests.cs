@@ -153,6 +153,30 @@ public class GunnerSpecialChainTests : IDisposable
         Assert.Equal(GroundShotStep.Finisher, rig.Log[finisherStep].Gs);
     }
 
+    [Theory]
+    [InlineData(0.82)]
+    [InlineData(1.25)]
+    [InlineData(0.5)]
+    public void TheHeroOwnAttackAnimationRateDoesNotTouchTheSpecialChainOrTheOrdinaryOne(double heroRate)
+    {
+        // 方案的挥击千分已含攻速,所以链的挥击速度 = 方案挥击速度 × 技能因子,不再乘主角的攻击动画倍率(算两遍,N-8【推】):同一条链在任何倍率下逐步一致
+        SpecialChainRig baseline = Run(Special(1.5), 80);
+        var rig = new SpecialChainRig(_w, Plan());
+        rig.Hero.AttackAnimationRate = heroRate;
+        Assert.True(rig.Hero.BeginSpecialShot(Special(1.5), 0, 0));
+        rig.Run(80);
+        Assert.Equal(baseline.Log, rig.Log);
+
+        var normalBaseline = new SpecialChainRig(_w, Plan());
+        normalBaseline.StartNormalChain();
+        normalBaseline.Run(160, held: true);
+        var normal = new SpecialChainRig(_w, Plan());
+        normal.Hero.AttackAnimationRate = heroRate;
+        normal.StartNormalChain();
+        normal.Run(160, held: true);
+        Assert.Equal(normalBaseline.Log, normal.Log);
+    }
+
     [Fact]
     public void ANonPositiveOrNonFiniteFactorInThePlanIsOneAndTheChainRunsAtTheGunSpeed()
     {
