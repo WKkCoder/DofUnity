@@ -92,6 +92,7 @@ internal static class GunnerCheck
         if (sub == "buffs") { return GunnerBuffsCheck.Run(loc, opts); }   // M4:增益九条的本机数据核对,在 GunnerBuffsCheck.cs
         if (sub == "wire") { return GunnerWireCheck.Run(loc, opts); }   // M4W:增益接进射击链的本机数据核对(耗弹、命中放大、限时增益条件),在 GunnerWireCheck.cs
         if (sub == "attack") { return GunnerAttackCheck.Run(loc, opts); }   // M5a:枪手主动技能第一批(放出、对象、命中、时长、开枪链里的取消)的本机数据核对,在 GunnerAttackCheck.cs
+        if (sub == "special") { return GunnerSpecialCheck.Run(loc, opts); }   // M5c-1:枪手主动技能第二批(单发特殊射击:登记、放出、链形状、时长、子弹与伤害、取消、回归)的本机数据核对,在 GunnerSpecialCheck.cs
         if (sub == "shoot")
         {
             return GunnerShoot.Run(loc, opts);      // G-2:联网枪手的跳跃射击(最小子弹)的本机数据核对,在 GunnerShoot.cs
@@ -110,7 +111,7 @@ internal static class GunnerCheck
         }
         if (sub != "profile" && sub != "combat" && sub != "look")
         {
-            throw new UserError("gunner-check 需要一个子命令: profile|combat|look|shoot|ground|feel|aim|buffs|wire|attack");
+            throw new UserError("gunner-check 需要一个子命令: profile|combat|look|shoot|ground|feel|aim|buffs|wire|attack|special");
         }
         if (opts.JobFilter >= 0 && !JobCombatProfile.IsGunner(opts.JobFilter))
         {

@@ -1,0 +1,1536 @@
+using System.Diagnostics;
+using System.Globalization;
+using Dnf.Data;
+using Dnf.Game;
+using Dnf.Game.Act;
+using Dnf.Play;
+using Dnf.Render;
+using Dnf.Script;
+
+namespace Dnf.Cli.Analysis;
+
+/// <summary>
+/// gunner-check special:神枪手线 M5c-1(枪手主动技能第二批:机制类 ② B1"单发特殊射击"——S46、S49,以及在它们之后落地的 S48)的本机数据核对,只读本机数据、不联网、不写文件。
+/// 对两个枪手职业(2、5)× 枪资料表里的每种枪,走<b>真实的链路</b>(联网主角进度 → 职业档案会话 → 按键放技能 → 主角的地面开枪链从挥击 2 的第 2 帧起手 → 一发终结弹 → 命中结算),
+/// 对本批登记的每条技能做七类核对,每个比较位置两侧都有失败样例(M4W-F1 的教训:只拦一侧的判据会放过另一侧的同类错误):
+/// <list type="number">
+/// <item>登记:本批登记集合恰等于预期集合(多一条与少一条都红)、每条带匿名号与取消类别(S46 与 S49 是无条件取消,类别互换会红)、职业作用域里没有越界项,
+/// 也没有一条同时登记在另一张作用域表里。</item>
+/// <item>放出:放得出;耗蓝恰好一次(少扣、多扣各红;魔法值恰等于耗蓝能放、少一点放不出);冷却启动且起点等于登记值;冷却内再按返回冷却且不再耗蓝;
+/// 腾空、受伤、倒地、已在放别的技能时放不出(忙,不扣蓝、不进冷却、链不起)。</item>
+/// <item>链形状:步序 S46 = 挥击 2 → 终结弹 → 换弹 → 站立,S49 = 挥击 2 → 终结弹 → 站立(S49 出现换弹、S46 缺换弹各红);第一步必须是挥击 2(出现挥击 1 或连发红);
+/// 放行恰好一次(0 次与 2 次都红)、放在终结弹步的 tA 处(早、晚各红);首帧落在起点帧或其后一帧(从更早的帧起红);链里不挪位、不转身;
+/// 挥击 2 的时长与"同方案、因子 1.0"的参照链之比等于 1 ÷ 因子(偏快、偏慢各红;S49 的因子恒为 1)。</item>
+/// <item>时长:终结弹步的时长等于公式(S46 用普通尾量,S49 用技能自己的底数;偏短、偏长各红,差在一步之内)。</item>
+/// <item>子弹与伤害:一次特殊射击恰好一颗子弹;它带技能伤害覆盖,率与固定值等于槽上折好的数,槽上折好的数又等于技能数据列(各比一次大与小);
+/// 同一会话里的普通链子弹不带覆盖、不是技能伤害(特殊射击之前与之后各一遍);前方的怪被这颗子弹打到且只一次、身后的怪不被打到。</item>
+/// <item>取消:普通链五步每一步按成员(S46、S49)放得出、特殊链起来(第一步是挥击 2)、耗蓝一次、进冷却、特殊链结束后攻击键仍按着则从第 1 步重新起手;
+/// 按非成员(S21、S04)被挡住、蓝不变、链继续;成员被冷却或蓝量挡住时链继续;特殊链的每一步(挥击 2、终结弹、换弹)按任何别的技能键都被挡住
+/// (蓝不变、冷却不动、特殊链继续),按它自己的键是冷却(冷却检查在忙之前)。</item>
+/// <item>回归:同一个会话里,特殊射击之前与之后各走一轮完整的普通链,步序、每步时长、子弹数逐位一致,子弹都不带覆盖,特殊标记全程为假。</item>
+/// </list>
+/// 任何一项不满足退出码为 1。只输出个数、匿名号(S46 等)与"通过 / 失败"这类布尔词;不输出技能号、任何数值(伤害、帧时长、位置、冷却、蓝耗)、枪表整数或怪物编号。
+/// 末尾打一行"未接线项 N 个(…)":已落表、还没有消费者的项的个数(<see cref="GunnerSpecialRules.PlaceholderCount"/>),让占位可见。
+/// 判据全是不依赖游戏数据的纯函数(<see cref="CheckRegistration"/>、<see cref="CheckShape"/>、<see cref="CheckRelease"/>、<see cref="CheckFirstFrame"/>、<see cref="CheckSwingRatio"/>、
+/// <see cref="CheckFinisherDuration"/>、<see cref="CheckBullet"/>、<see cref="CheckNormalBullets"/>、<see cref="CheckHits"/>、<see cref="CheckCancelAllowed"/>、
+/// <see cref="CheckCancelDenied"/>、<see cref="CheckCancelInSpecial"/>、<see cref="CheckBusyHero"/>、<see cref="CheckRegression"/>),测试用合成采样记录直接驱动;
+/// 采样器只依赖"造会话"的委托(<see cref="SpecialWorld"/>),所以同一套采样加判据也能在测试的合成世界里整条跑通(<see cref="CheckWorld"/>)。
+/// 期望值的来源:链的步序与收尾方式、起点帧、取消类别取自引擎常量与本检查自己的表(按匿名号独立推出,不回头读登记表自证),列号取自 <see cref="GunnerSpecialRules"/>,
+/// 耗蓝与冷却取自技能槽(技能数据),放行时刻与尾量公式在这里独立算一遍(不调生产代码的同一个函数)。
+/// </summary>
+internal static class GunnerSpecialCheck
+{
+    /// <summary>探测时每步推进多少毫秒(与会话内部的切片同大)。</summary>
+    internal const int StepMs = GunnerAttackCheck.StepMs;
+
+    /// <summary>每次探测开始前先站稳的步数。</summary>
+    internal const int SettleSteps = GunnerAttackCheck.SettleSteps;
+
+    /// <summary>摆了怪物的命中探测先站稳多少步。</summary>
+    internal const int HitSettleSteps = GunnerAttackCheck.HitSettleSteps;
+
+    /// <summary>开枪链走到指定步或走完最多看多少步。</summary>
+    internal const int ChainCap = GunnerAttackCheck.ChainCap;
+
+    /// <summary>怪物离主角多远(像素)才算"范围之外":放技能期间它不动、也不挨打。</summary>
+    internal const int FarDistance = GunnerAttackCheck.FarDistance;
+
+    /// <summary>冷却内再按的那一步,距第一次放出隔几步(特殊链还在走)。</summary>
+    internal const int AgainDelaySteps = GunnerAttackCheck.AgainDelaySteps;
+
+    /// <summary>特殊链走完之后再看多少步,让那一颗子弹飞到怪物身上(命中探测用)。</summary>
+    internal const int FlightSteps = 100;
+
+    /// <summary>位置比较的容差(像素):主角在链里一步也不该挪,浮点往返最多差到这个量级。</summary>
+    internal const double PositionTolerancePx = 0.5;
+
+    /// <summary>浮点比较的容差:只吸收乘除法的舍入。</summary>
+    internal const double Epsilon = 1e-9;
+
+    /// <summary>本批登记的单发特殊射击(预期集合,按匿名号);每个枪手职业登记同一份。</summary>
+    internal static readonly string[] Labels = { "S46", "S49" };
+
+    /// <summary>"别的技能键"的代表:第一批主动技能(成员)与 M4 的限时增益、弹药制增益(非成员)。特殊链里按它们都该被挡住。</summary>
+    internal static IEnumerable<string> OtherKeyLabels => GunnerAttackCheck.MemberLabels.Concat(GunnerAttackCheck.OutsiderLabels);
+
+    /// <summary>开枪链的五步(<see cref="GroundShotStep"/> 去掉 None)。</summary>
+    internal static readonly GroundShotStep[] ChainSteps = GunnerAttackCheck.ChainSteps;
+
+    /// <summary>命中探测里怪物摆在主角前方的候选距离(像素,从近到远)。</summary>
+    internal static readonly int[] DefaultHitGaps = GunnerAttackCheck.DefaultHitGaps;
+
+    // ------------------------------------------------------------------ 期望表(按匿名号独立写,不读登记表)
+
+    /// <summary>这条技能在射击链里的取消类别期望:S46 与 S49 都是"无条件"(站着、冲刺、普通链里都能放)。</summary>
+    internal static GunnerShotCancelClass ExpectedCancel(string label) => GunnerShotCancelClass.Unconditional;
+
+    /// <summary>终结弹步结束后直接回站立(不换弹):S49;S46 进换弹一步再回站立。</summary>
+    internal static bool ExpectedEndsStanding(string label) => label == "S49";
+
+    /// <summary>这条技能有没有挥击因子(S46 有;S49 的因子恒为 1.0)。</summary>
+    internal static bool HasSwingFactor(string label) => label != "S49";
+
+    /// <summary>终结弹步的尾量底数取技能自己的 [static data]:S49;S46 用普通链的尾量。</summary>
+    internal static bool HasOwnFinisherBase(string label) => label == "S49";
+
+    /// <summary>特殊链的步序里应不应该有换弹步。</summary>
+    internal static bool ExpectsReload(string label) => !ExpectedEndsStanding(label);
+
+    /// <summary>
+    /// 挥击因子的期望:1.0 + 列值 × 0.01,不为正按 1.0(在这里独立写一遍,不调生产代码的 <see cref="GunnerSpecialShotRules.SwingFactor"/>)。
+    /// </summary>
+    internal static double ExpectedSwingFactor(int columnValue)
+    {
+        double factor = 1.0 + columnValue * 0.01;
+        return factor > 0.0 ? factor : 1.0;
+    }
+
+    /// <summary>
+    /// 终结弹步时长的期望(毫秒):tA + tB 之差 + 尾量,尾量 = 底数 × 1000 ÷ 换弹速度千分(整数除法);没给底数用普通链的尾量分子(<see cref="GroundShotPlan.FinisherTailBaseMs"/>)。
+    /// 底数为负按 0。在这里独立写一遍,不调生产代码的 <see cref="GroundShotPlan.FinisherEndMsFor"/> 与 <see cref="GroundShotPlan.FinisherEndMs"/>。
+    /// </summary>
+    internal static long ExpectedFinisherMs(int delayMs, int gapMs, int reloadPermille, int? baseValue)
+    {
+        long tail = baseValue.HasValue ? Math.Max(0, baseValue.Value) * 1000L : GroundShotPlan.FinisherTailBaseMs;
+        return (long)delayMs + gapMs + tail / reloadPermille;
+    }
+
+    // ------------------------------------------------------------------ 采样记录(纯数据,测试直接构造)
+
+    /// <summary>登记表里的一条:职业、匿名号与登记的取消类别。</summary>
+    internal readonly record struct RegisteredShot(int Job, string Label, GunnerShotCancelClass Cancel);
+
+    /// <summary>
+    /// 作用域探测:本批每条规格被"不属于枪手系的职业"或"不带职业的查询"查到的次数、被它自己的职业查不到(或查到别的对象)的次数、
+    /// 同一个(职业,技能号)同时登记在另一张作用域表(增益、防御姿态、投掷、普通配方)里的次数。
+    /// </summary>
+    internal readonly record struct ShotScopeProbe(int LeakedToOtherJobs, int LookupMisses, int ClassOverlaps);
+
+    /// <summary>
+    /// 一次特殊链的逐步时间线(下标 0 是按键那一步,每步一项):每步结束时链所在的步(链没在走是 None)、特殊标记、放行落在哪些步、子弹落在哪些步;
+    /// 按键那一步结束时主角动画的帧号;链里主角的位置与朝向有没有保持;链结束后主角是否站立(回到静止)。
+    /// </summary>
+    internal readonly record struct ChainTimeline(IReadOnlyList<GroundShotStep> Steps, IReadOnlyList<bool> SpecialFlags, IReadOnlyList<int> ReleaseTicks, IReadOnlyList<int> BulletTicks,
+        int FirstFrame, bool PositionKept, bool FacingKept, bool EndedStanding);
+
+    /// <summary>
+    /// 由时间线推出的事实(<see cref="Derive"/>):第一步与各步见没见过、步序是否只进不退且中途没有断、特殊标记是否全程为真、链是否在上限内结束、放行与子弹的个数、首帧;
+    /// 挥击 2 与终结弹步的时长(毫秒 = 步数 × <see cref="StepMs"/>),放行相对终结弹步第一步的偏移(毫秒;没有放行或没见到终结弹步时无意义,判据不看)。
+    /// </summary>
+    internal readonly record struct ChainFacts(GroundShotStep FirstStep, bool SawSwing1, bool SawBurst, bool SawSwing2, bool SawFinisher, bool SawReload, bool OrderOk,
+        bool SpecialThroughout, bool Finished, int Releases, int Bullets, int FirstFrame, int SwingMs, int FinisherMs, int ReleaseOffsetMs, bool PositionKept, bool FacingKept,
+        bool EndedStanding);
+
+    /// <summary>
+    /// 特殊射击放出的那一颗子弹的快照:带不带覆盖、有效的攻击信息是不是技能伤害、率与固定值、除伤害数以外是否与模板一致。
+    /// </summary>
+    internal readonly record struct BulletSnap(bool HasOverride, bool SkillDamage, int Rate, int Fixed, bool OtherFieldsKept);
+
+    /// <summary>子弹核对用的数:这次放出的子弹个数、槽上折好的率与固定值、技能数据列里读到的率与固定值(没有的列记 0)。</summary>
+    internal readonly record struct BulletObs(int Count, BulletSnap Bullet, int SlotRate, int SlotFixed, int DataRate, int DataFixed);
+
+    /// <summary>普通链子弹的计数:放出的个数、带覆盖的个数、攻击信息是技能伤害的个数。</summary>
+    internal readonly record struct NormalBulletObs(int Count, int Overridden, int SkillDamage);
+
+    /// <summary>
+    /// 开枪链(或特殊链)里按键的观察:按键那一步的"被挡住 / 放出"记录(<see cref="GunnerAttackCheck.RefusalObs.InSkill"/> 在这里是"别的技能的动作起来了"),
+    /// 按键前后链所在的步,按键后链还在不在、是不是特殊链,特殊链结束后攻击键仍按着、再过一步链所在的步(没有走到那一步的样本填 None)。
+    /// </summary>
+    internal readonly record struct SpecialCancelObs(GunnerAttackCheck.RefusalObs Press, GroundShotStep Step, GroundShotStep StepAfter, bool ChainActive, bool SpecialActive,
+        GroundShotStep RestartStep);
+
+    /// <summary>普通链一整轮(挥击 1 起到换弹结束)的观察:每一步连续占了多少个步(按出现顺序),放出的子弹数、带覆盖的个数、技能伤害的个数,特殊标记有没有出现过。</summary>
+    internal readonly record struct NormalFacts(IReadOnlyList<(GroundShotStep Step, int Ticks)> Steps, int Bullets, int Overridden, int SkillDamage, bool AnySpecial);
+
+    /// <summary>忙的几种情形(腾空、受伤、倒地、已在放别的技能)。</summary>
+    internal enum BusyScenario
+    {
+        Airborne = 0,
+        Hurt = 1,
+        Down = 2,
+        OtherSkill = 3,
+    }
+
+    // ------------------------------------------------------------------ 纯判据(不依赖游戏数据)
+
+    /// <summary>
+    /// 登记核对:每个枪手职业里本批的每个匿名号恰有一条(少一条、重复各红),没有本批以外的项(多一条红);每条的取消类别等于预期;没有登记在枪手系之外的职业下的项;
+    /// 每条都带匿名号;作用域探测里三个计数都为 0。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckRegistration(IReadOnlyList<RegisteredShot> entries, IReadOnlyList<int> jobs, IReadOnlyList<string> expected, ShotScopeProbe probe)
+    {
+        var checks = new List<(bool Ok, string What)>();
+        foreach (int job in jobs)
+        {
+            List<RegisteredShot> mine = entries.Where(e => e.Job == job).ToList();
+            foreach (string label in expected)
+            {
+                List<RegisteredShot> these = mine.Where(e => e.Label == label).ToList();
+                checks.Add((these.Count >= 1, "职业 " + job + " 的登记里少了 " + label));
+                checks.Add((these.Count <= 1, "职业 " + job + " 的登记里 " + label + " 重复了"));
+                GunnerShotCancelClass want = ExpectedCancel(label);
+                checks.Add((these.All(e => e.Cancel == want), "职业 " + job + " 的 " + label + " 的取消类别不是预期的 " + want));
+            }
+            int extra = mine.Count(e => !expected.Contains(e.Label));
+            checks.Add((extra == 0, "职业 " + job + " 的登记里多了 " + extra.ToString(CultureInfo.InvariantCulture) + " 条本批预期之外的项"));
+        }
+        int outside = entries.Count(e => !jobs.Contains(e.Job));
+        checks.Add((outside == 0, "登记在枪手系之外的职业下的项有 " + outside.ToString(CultureInfo.InvariantCulture) + " 条"));
+        int unlabeled = entries.Count(e => string.IsNullOrEmpty(e.Label));
+        checks.Add((unlabeled == 0, "有 " + unlabeled.ToString(CultureInfo.InvariantCulture) + " 条登记没有匿名号"));
+        checks.Add((probe.LeakedToOtherJobs == 0, "单发特殊射击的规格被别的职业或不带职业的查询查到了 " + probe.LeakedToOtherJobs.ToString(CultureInfo.InvariantCulture) + " 次"));
+        checks.Add((probe.LookupMisses == 0, "单发特殊射击的规格被自己的职业查不到 " + probe.LookupMisses.ToString(CultureInfo.InvariantCulture) + " 次"));
+        checks.Add((probe.ClassOverlaps == 0, "单发特殊射击的技能同时登记在另一张作用域表里 " + probe.ClassOverlaps.ToString(CultureInfo.InvariantCulture) + " 次"));
+        return checks;
+    }
+
+    /// <summary>由时间线推出事实;纯函数。</summary>
+    internal static ChainFacts Derive(ChainTimeline t)
+    {
+        IReadOnlyList<GroundShotStep> s = t.Steps;
+        GroundShotStep first = s.Count > 0 ? s[0] : GroundShotStep.None;
+        var sequence = new List<GroundShotStep>();
+        bool seenNone = false;
+        bool brokenInside = false;
+        bool special = true;
+        int swingTicks = 0;
+        int finisherTicks = 0;
+        int firstFinisher = -1;
+        for (int i = 0; i < s.Count; i++)
+        {
+            GroundShotStep x = s[i];
+            if (x == GroundShotStep.None)
+            {
+                seenNone = true;
+                continue;
+            }
+            if (seenNone)
+            {
+                brokenInside = true;
+            }
+            if (sequence.Count == 0 || sequence[sequence.Count - 1] != x)
+            {
+                sequence.Add(x);
+            }
+            if (i >= t.SpecialFlags.Count || !t.SpecialFlags[i])
+            {
+                special = false;
+            }
+            if (x == GroundShotStep.Swing2)
+            {
+                swingTicks++;
+            }
+            if (x == GroundShotStep.Finisher)
+            {
+                finisherTicks++;
+                if (firstFinisher < 0)
+                {
+                    firstFinisher = i;
+                }
+            }
+        }
+        bool order = !brokenInside;
+        for (int i = 1; i < sequence.Count; i++)
+        {
+            order &= sequence[i] > sequence[i - 1];
+        }
+        int releaseOffset = t.ReleaseTicks.Count > 0 && firstFinisher >= 0 ? (t.ReleaseTicks[0] - firstFinisher) * StepMs : 0;
+        return new ChainFacts(first, sequence.Contains(GroundShotStep.Swing1), sequence.Contains(GroundShotStep.Burst), sequence.Contains(GroundShotStep.Swing2),
+            sequence.Contains(GroundShotStep.Finisher), sequence.Contains(GroundShotStep.Reload), order, special, s.Count > 0 && s[s.Count - 1] == GroundShotStep.None,
+            t.ReleaseTicks.Count, t.BulletTicks.Count, t.FirstFrame, swingTicks * StepMs, finisherTicks * StepMs, releaseOffset, t.PositionKept, t.FacingKept, t.EndedStanding);
+    }
+
+    /// <summary>
+    /// 链形状核对:第一步是挥击 2、没有挥击 1 与连发;进了终结弹步;步序只进不退且中途不断;换弹步有无与期望一致(该有没有、不该有却有各红);
+    /// 特殊标记全程为真;链在上限内结束、结束后站立;链里主角没挪位、没转身。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckShape(ChainFacts f, bool expectReload, string name)
+    {
+        return new List<(bool Ok, string What)>
+        {
+            (f.FirstStep == GroundShotStep.Swing2, name + " 特殊链的第一步不是挥击 2(是 " + f.FirstStep + ")"),
+            (!f.SawSwing1, name + " 特殊链里出现了挥击 1"),
+            (!f.SawBurst, name + " 特殊链里出现了连发步"),
+            (f.SawFinisher, name + " 特殊链没有走到终结弹步"),
+            (f.OrderOk, name + " 特殊链的步序不是只进不退(或中途断过)"),
+            (f.SawReload || !expectReload, name + " 特殊链缺换弹步"),
+            (!f.SawReload || expectReload, name + " 特殊链里不该有换弹步却有"),
+            (f.SpecialThroughout, name + " 特殊标记在链走的过程中丢了"),
+            (f.Finished, name + " 特殊链在上限内没有结束"),
+            (f.EndedStanding, name + " 特殊链结束后主角不在站立"),
+            (f.PositionKept, name + " 特殊链里主角挪了位"),
+            (f.FacingKept, name + " 特殊链里主角转了身"),
+        };
+    }
+
+    /// <summary>
+    /// 放行核对:恰好放行一次(0 次与 2 次以上各红);放行时刻相对终结弹步第一步的偏移等于 tA(<paramref name="delayMs"/>),差在一步之内(放早、放晚各红)。
+    /// 没有恰好一次或没见到终结弹步时不比偏移(前面已经红了)。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckRelease(ChainFacts f, int delayMs, string name)
+    {
+        var checks = new List<(bool Ok, string What)>
+        {
+            (f.Releases >= 1, name + " 特殊链没有放行"),
+            (f.Releases <= 1, name + " 特殊链放行了不止一次"),
+        };
+        if (f.Releases == 1 && f.SawFinisher)
+        {
+            checks.Add((f.ReleaseOffsetMs >= delayMs - StepMs, name + " 放行早于终结弹步的 tA"));
+            checks.Add((f.ReleaseOffsetMs <= delayMs + StepMs, name + " 放行晚于终结弹步的 tA"));
+        }
+        return checks;
+    }
+
+    /// <summary>首帧核对:按键那一步结束时主角的动画帧不早于起点帧(从更早的帧起红),也不晚于起点帧之后一帧(一步的动画推进最多越过一帧)。</summary>
+    internal static List<(bool Ok, string What)> CheckFirstFrame(int firstFrame, int startFrame, string name)
+    {
+        return new List<(bool Ok, string What)>
+        {
+            (firstFrame >= startFrame, name + " 特殊链起手的帧早于起点帧"),
+            (firstFrame <= startFrame + 1, name + " 特殊链起手的帧晚于起点帧一帧以上"),
+        };
+    }
+
+    /// <summary>
+    /// 挥击因子核对:特殊链里挥击 2 的时长(<paramref name="specialMs"/>)乘因子,等于"同方案、因子 1.0"的参照链里挥击 2 的时长(<paramref name="referenceMs"/>),差在
+    /// (1 + 因子)步之内(两个时长各自按步取整,取整的方向相反);偏慢(因子没乘上或乘小了)、偏快各红;两个时长都要量得到(为正)。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckSwingRatio(int specialMs, int referenceMs, double factor, string name)
+    {
+        double scaled = specialMs * factor;
+        double tolerance = StepMs * (1.0 + factor) + Epsilon;
+        return new List<(bool Ok, string What)>
+        {
+            (specialMs > 0 && referenceMs > 0, name + " 挥击 2 的时长量不到"),
+            (scaled - referenceMs <= tolerance, name + " 挥击 2 比因子预期的慢"),
+            (referenceMs - scaled <= tolerance, name + " 挥击 2 比因子预期的快"),
+        };
+    }
+
+    /// <summary>终结弹步时长核对:量到的时长(步数 × 一步毫秒)与公式值之差在一步之内(过短、过长各红;步之间的余量带进下一步,所以上下各差到一步)。</summary>
+    internal static List<(bool Ok, string What)> CheckFinisherDuration(int measuredMs, long expectedMs, string name)
+    {
+        return new List<(bool Ok, string What)>
+        {
+            (measuredMs >= expectedMs - StepMs, name + " 终结弹步比公式短"),
+            (measuredMs <= expectedMs + StepMs, name + " 终结弹步比公式长"),
+        };
+    }
+
+    /// <summary>
+    /// 子弹与伤害核对:一次特殊射击恰好一颗子弹(0 颗、2 颗以上各红);它带覆盖、是技能伤害;率与固定值等于槽上折好的值(各比低与高);
+    /// 槽上折好的值等于技能数据列里的值(各比低与高);除伤害数以外与模板一致。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckBullet(BulletObs o, string name)
+    {
+        var checks = new List<(bool Ok, string What)>
+        {
+            (o.Count >= 1, name + " 一次特殊射击没有放出子弹"),
+            (o.Count <= 1, name + " 一次特殊射击放出了不止一颗子弹"),
+        };
+        if (o.Count == 1)
+        {
+            checks.Add((o.Bullet.HasOverride, name + " 子弹没有带技能伤害覆盖"));
+            checks.Add((o.Bullet.SkillDamage, name + " 子弹的攻击信息不是技能伤害"));
+            checks.Add((o.Bullet.Rate >= o.SlotRate, name + " 子弹的伤害百分比比槽上折好的低"));
+            checks.Add((o.Bullet.Rate <= o.SlotRate, name + " 子弹的伤害百分比比槽上折好的高"));
+            checks.Add((o.Bullet.Fixed >= o.SlotFixed, name + " 子弹的固定伤害比槽上折好的低"));
+            checks.Add((o.Bullet.Fixed <= o.SlotFixed, name + " 子弹的固定伤害比槽上折好的高"));
+            checks.Add((o.Bullet.OtherFieldsKept, name + " 子弹的攻击信息除伤害数以外与模板不一致"));
+        }
+        checks.Add((o.SlotRate >= o.DataRate, name + " 槽上折好的伤害百分比比技能数据列低"));
+        checks.Add((o.SlotRate <= o.DataRate, name + " 槽上折好的伤害百分比比技能数据列高"));
+        checks.Add((o.SlotFixed >= o.DataFixed, name + " 槽上折好的固定伤害比技能数据列低"));
+        checks.Add((o.SlotFixed <= o.DataFixed, name + " 槽上折好的固定伤害比技能数据列高"));
+        return checks;
+    }
+
+    /// <summary>普通链子弹核对:有样本;没有带覆盖的、没有攻击信息是技能伤害的(特殊射击的覆盖不得漏到普通链的子弹上)。</summary>
+    internal static List<(bool Ok, string What)> CheckNormalBullets(NormalBulletObs o, string name)
+    {
+        return new List<(bool Ok, string What)>
+        {
+            (o.Count >= 1, name + " 没有取到普通链的子弹样本"),
+            (o.Overridden == 0, name + " 普通链有 " + o.Overridden.ToString(CultureInfo.InvariantCulture) + " 颗子弹带了覆盖"),
+            (o.SkillDamage == 0, name + " 普通链有 " + o.SkillDamage.ToString(CultureInfo.InvariantCulture) + " 颗子弹的攻击信息是技能伤害"),
+        };
+    }
+
+    /// <summary>
+    /// 命中核对(只算子弹的命中):前方有样本、身后有样本;前方够得着的怪被打到(次数 &gt; 0)且没有哪个被同一次施放的那颗子弹打两次以上;身后的怪一次都没被打到。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckHits(IReadOnlyList<int> front, IReadOnlyList<int> behind, string name)
+    {
+        bool found = front.Any(n => n >= 1);
+        int most = front.Count == 0 ? 0 : front.Max();
+        return new List<(bool Ok, string What)>
+        {
+            (front.Count > 0 && behind.Count > 0, name + " 的前方或身后的样本没有摆出来"),
+            (found, name + " 前方范围内的怪一次都没被子弹打到"),
+            (most <= 1, name + " 前方的怪被同一次施放的子弹打了两次以上"),
+            (behind.Sum() == 0, name + " 身后的怪被子弹打到了"),
+        };
+    }
+
+    /// <summary>
+    /// 取消核对(成员,允许一侧):在普通链的某一步按成员技能键 → 放出来、特殊链起来、第一步是挥击 2、耗蓝恰好一次(扣少、扣多各红)、冷却启动;
+    /// 特殊链结束后攻击键仍按着,链从第 1 步重新起手。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckCancelAllowed(SpecialCancelObs o, int cost, string name)
+    {
+        int spent = o.Press.MpBefore - o.Press.MpAfter;
+        return new List<(bool Ok, string What)>
+        {
+            (o.Press.Result == SkillCastResult.Cast, name + " 链里按成员技能键没有放出来(结果是 " + o.Press.Result + ")"),
+            (o.SpecialActive, name + " 放出之后特殊链没有起来"),
+            (o.StepAfter == GroundShotStep.Swing2, name + " 放出之后特殊链的第一步不是挥击 2(是 " + o.StepAfter + ")"),
+            (spent >= cost, name + " 耗蓝扣少了"),
+            (spent <= cost, name + " 耗蓝扣多了"),
+            (o.Press.CooldownAfter > o.Press.CooldownBefore, name + " 冷却没有启动"),
+            (o.RestartStep == GroundShotStep.Swing1, name + " 特殊链结束后攻击键没有从第 1 步重新起手"),
+        };
+    }
+
+    /// <summary>
+    /// 取消核对(被挡住,拒绝一侧:非成员,或成员被冷却 / 蓝量挡住):结果是期望的那一种、别的技能的动作没起来、蓝不减、冷却没被动过;
+    /// 普通开枪链继续(没断、没倒退、没变成特殊链)。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckCancelDenied(SpecialCancelObs o, SkillCastResult expected, string name)
+    {
+        List<(bool Ok, string What)> checks = GunnerAttackCheck.CheckRefusal(o.Press, expected, true, name);
+        checks.Add((o.ChainActive, name + " 被挡住了开枪链却断了"));
+        checks.Add((o.StepAfter >= o.Step, name + " 被挡住了开枪链却倒退了"));
+        checks.Add((!o.SpecialActive, name + " 被挡住了开枪链却变成了特殊链"));
+        return checks;
+    }
+
+    /// <summary>
+    /// 取消核对(特殊链里按键):结果是期望的那一种(别的键是忙,自己的键是冷却)、别的技能的动作没起来、蓝不减、冷却没被动过;特殊链继续(没断、没倒退、仍是特殊链)。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckCancelInSpecial(SpecialCancelObs o, SkillCastResult expected, string name)
+    {
+        List<(bool Ok, string What)> checks = GunnerAttackCheck.CheckRefusal(o.Press, expected, true, name);
+        checks.Add((o.ChainActive, name + " 被挡住了特殊链却断了"));
+        checks.Add((o.StepAfter >= o.Step, name + " 被挡住了特殊链却倒退了"));
+        checks.Add((o.SpecialActive, name + " 被挡住了特殊链却不再是特殊链"));
+        return checks;
+    }
+
+    /// <summary>忙的核对(腾空、受伤、倒地、已在放别的技能):按键得到忙、蓝不减、冷却没被动过、特殊链没有起来。</summary>
+    internal static List<(bool Ok, string What)> CheckBusyHero(SpecialCancelObs o, string name)
+    {
+        List<(bool Ok, string What)> checks = GunnerAttackCheck.CheckRefusal(o.Press, SkillCastResult.Busy, true, name);
+        checks.Add((!o.ChainActive && !o.SpecialActive, name + " 主角忙的时候特殊链起来了"));
+        return checks;
+    }
+
+    /// <summary>
+    /// 回归核对:特殊射击之前与之后各走一轮完整的普通链(都从挥击 1 起、五步齐全),步序与每步占的步数逐项一致、子弹数一致;
+    /// 两轮的子弹都有、都不带覆盖、都不是技能伤害;特殊标记全程为假。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckRegression(NormalFacts before, NormalFacts after, string name)
+    {
+        GroundShotStep[] full = ChainSteps;
+        return new List<(bool Ok, string What)>
+        {
+            (before.Steps.Select(x => x.Step).SequenceEqual(full), name + " 特殊射击之前的普通链没有走满五步"),
+            (after.Steps.Select(x => x.Step).SequenceEqual(full), name + " 特殊射击之后的普通链没有走满五步"),
+            (before.Steps.SequenceEqual(after.Steps), name + " 特殊射击之后普通链的步序或某一步的时长变了"),
+            (before.Bullets >= 1 && after.Bullets >= 1, name + " 普通链的一轮里没有取到子弹"),
+            (before.Bullets == after.Bullets, name + " 特殊射击之后普通链放出的子弹数变了"),
+            (before.Overridden == 0 && after.Overridden == 0, name + " 普通链的子弹带了覆盖"),
+            (before.SkillDamage == 0 && after.SkillDamage == 0, name + " 普通链的子弹的攻击信息是技能伤害"),
+            (!before.AnySpecial && !after.AnySpecial, name + " 普通链里特殊标记亮了"),
+        };
+    }
+
+    // ------------------------------------------------------------------ 采样:会话来源与操作
+
+    /// <summary>造会话的请求:主角有没有生命魔法;学哪几条技能(按顺序各占一个快捷格);怪物摆在主角出生点朝向一侧的哪些距离上(像素,同一深度)。</summary>
+    internal readonly record struct SpecialRequest(bool Vitals, IReadOnlyList<string> Learn, IReadOnlyList<int> MonsterDx);
+
+    /// <summary>
+    /// 一个(职业 × 枪)格子的会话来源:<see cref="Make"/> 造会话(联网主角穿这把枪、学会请求里的技能,各占一个快捷格),<see cref="Ids"/> 给出匿名号对应的技能号(只在内存里用,不打印)。
+    /// 命令行用本机数据造,测试用合成世界造。
+    /// </summary>
+    internal sealed class SpecialWorld
+    {
+        public int Job;
+        public string Name = "";
+        public Func<SpecialRequest, RoomCombatSession?> Make = _ => null;
+        public IReadOnlyDictionary<string, int> Ids = new Dictionary<string, int>();
+
+        /// <summary>"范围之外"的怪离主角多远(像素);合成世界的房间窄,取得比 <see cref="FarDistance"/> 近。</summary>
+        public int FarDx = FarDistance;
+
+        /// <summary>命中探测里前方的候选距离。</summary>
+        public IReadOnlyList<int> HitGaps = DefaultHitGaps;
+    }
+
+    /// <summary>探测没能摆出来(会话造不出、技能没学到、链走不到那一步……):由调用方记成一条失败,不是判据的失败。</summary>
+    private sealed class SampleFailed : Exception
+    {
+        public SampleFailed(string why)
+            : base(why)
+        {
+        }
+    }
+
+    /// <summary>一次会话的操作封装:每步先把怪物钉在出生位置(不让它们走开),再推进一步。</summary>
+    private sealed class Probe
+    {
+        private readonly List<(IActEntity Entity, float X, float Y)> _pins = new();
+
+        public Probe(RoomCombatSession session)
+        {
+            S = session;
+            foreach (MonsterActor m in session.Monsters)
+            {
+                IActEntity e = m.ActSelf;
+                _pins.Add((e, e.X, e.Y));
+            }
+        }
+
+        public RoomCombatSession S { get; }
+
+        public TownHero Hero => S.Hero;
+
+        public void Tick(SkillKeys cast = SkillKeys.None, bool press = false, bool held = false, bool jump = false)
+        {
+            foreach ((IActEntity entity, float x, float y) in _pins)
+            {
+                entity.ForcePosition(x, y, 0f);
+            }
+            S.SkillsHeld = held ? SkillKeys.Attack : SkillKeys.None;
+            S.Update(StepMs, 0, 0, press, jump, cast);
+        }
+
+        public void Idle(int steps, bool held = false)
+        {
+            for (int i = 0; i < steps; i++)
+            {
+                Tick(held: held);
+            }
+        }
+    }
+
+    private static Probe Open(SpecialWorld w, bool vitals, IReadOnlyList<string> learn, params int[] monsterDx)
+    {
+        RoomCombatSession? s = w.Make(new SpecialRequest(vitals, learn, monsterDx));
+        if (s == null)
+        {
+            throw new SampleFailed("带怪物的会话造不出");
+        }
+        return new Probe(s);
+    }
+
+    private static HeroSkillSlot SlotOf(Probe p, SpecialWorld w, string label)
+    {
+        if (!w.Ids.TryGetValue(label, out int id))
+        {
+            throw new SampleFailed(label + " 没有技能号");
+        }
+        HeroSkillSlot? slot = p.S.Skills.SlotOfSkill(id);
+        if (slot == null)
+        {
+            throw new SampleFailed(label + " 没有进快捷格(没学到或没绑键)");
+        }
+        return slot;
+    }
+
+    private static HeroVitals VitalsOf(Probe p)
+    {
+        return p.S.Vitals ?? throw new SampleFailed("主角没有生命魔法值");
+    }
+
+    /// <summary>走到开枪链结束为止(最多 <see cref="ChainCap"/> 步);<paramref name="held"/> 为真时攻击键一直按着。返回走了几步。</summary>
+    private static int RunOutChain(Probe p, bool held = false)
+    {
+        int n = 0;
+        while (p.Hero.GroundShotActive)
+        {
+            if (++n > ChainCap)
+            {
+                throw new SampleFailed("开枪链一直没有结束");
+            }
+            p.Tick(held: held);
+        }
+        return n;
+    }
+
+    /// <summary>把魔法值压到恰为 <paramref name="target"/>(只会往下压)。</summary>
+    private static void DrainMpTo(Probe p, int target)
+    {
+        HeroVitals v = VitalsOf(p);
+        int drain = v.Mp - target;
+        if (drain > 0 && !v.TrySpendMp(drain))
+        {
+            throw new SampleFailed("魔法值压不下去");
+        }
+    }
+
+    private static IReadOnlyList<string> One(string label) => new[] { label };
+
+    // ------------------------------------------------------------------ 采样:登记(不读本机数据)
+
+    /// <summary>登记核对的采样:默认表里本批(单发特殊射击)的全部项,与作用域探测。</summary>
+    internal static (List<RegisteredShot> Entries, ShotScopeProbe Probe) SampleRegistration(SkillRecipes recipes)
+    {
+        var entries = new List<RegisteredShot>();
+        int leaked = 0;
+        int misses = 0;
+        int overlaps = 0;
+        IEnumerable<int> others = Enumerable.Range(0, 11).Where(j => !JobCombatProfile.IsGunner(j));
+        foreach (JobShotEntry e in recipes.AllJobShots)
+        {
+            int id = e.Spec.SkillId;
+            entries.Add(new RegisteredShot(e.Job, e.Label, recipes.ShotCancelOf(e.Job, id)));
+            foreach (int other in others)
+            {
+                if (recipes.FindShot(other, id) != null)
+                {
+                    leaked++;
+                }
+            }
+            if (recipes.FindShot(-1, id) != null)
+            {
+                leaked++;
+            }
+            if (!ReferenceEquals(recipes.FindShot(e.Job, id), e.Spec))
+            {
+                misses++;
+            }
+            overlaps += recipes.AllJobBuffs.Count(x => x.Job == e.Job && x.Recipe.SkillId == id);
+            overlaps += recipes.AllJobGuards.Count(x => x.Job == e.Job && x.Recipe.SkillId == id);
+            overlaps += recipes.AllJobThrows.Count(x => x.Job == e.Job && x.Recipe.SkillId == id);
+            overlaps += recipes.AllJobRecipes.Count(x => x.Job == e.Job && x.Recipe.SkillId == id);
+        }
+        return (entries, new ShotScopeProbe(leaked, misses, overlaps));
+    }
+
+    // ------------------------------------------------------------------ 采样:放出
+
+    /// <summary>满蓝放一次、在冷却内再按一次、等特殊链结束:放出观察与冷却内再按的观察。进"技能动作"在这里指特殊链起来了。</summary>
+    internal static (GunnerAttackCheck.CastObs Cast, GunnerAttackCheck.RefusalObs Again) SampleCast(SpecialWorld w, string label)
+    {
+        Probe p = Open(w, true, One(label), w.FarDx);
+        HeroSkillSlot slot = SlotOf(p, w, label);
+        HeroVitals v = VitalsOf(p);
+        p.Idle(SettleSteps);
+        v.Restore();
+        int mpBefore = v.Mp;
+        p.Tick(cast: slot.Key);
+        SkillCastResult result = p.S.Skills.LastCastResult;
+        bool inSkill = p.Hero.GroundShotSpecialActive;
+        int mpAfter = v.Mp;
+        double cooldownAfter = slot.CooldownLeftMs;
+        p.Idle(AgainDelaySteps);
+        int mpBeforeAgain = v.Mp;
+        double cooldownBeforeAgain = slot.CooldownLeftMs;
+        p.Tick(cast: slot.Key);
+        var again = new GunnerAttackCheck.RefusalObs(p.S.Skills.LastCastResult, p.Hero.Motion == HeroMotion.Skill, mpBeforeAgain, v.Mp, cooldownBeforeAgain, slot.CooldownLeftMs, StepMs);
+        RunOutChain(p);
+        var cast = new GunnerAttackCheck.CastObs(result, inSkill, mpBefore, mpAfter, v.Mp, slot.EffectiveConsumeMp, cooldownAfter, slot.CooldownMs);
+        return (cast, again);
+    }
+
+    /// <summary>魔法值的两个边界:恰等于耗蓝(放得出,放完恰好扣光)与比耗蓝少一点(放不出,不动冷却)。</summary>
+    internal static (GunnerAttackCheck.CastObs Exact, GunnerAttackCheck.RefusalObs Short) SampleMpEdges(SpecialWorld w, string label)
+    {
+        Probe exact = Open(w, true, One(label), w.FarDx);
+        HeroSkillSlot slot = SlotOf(exact, w, label);
+        HeroVitals v = VitalsOf(exact);
+        int cost = slot.EffectiveConsumeMp;
+        if (cost < 1)
+        {
+            throw new SampleFailed("登记的耗蓝不是正数,魔法值边界摆不出");
+        }
+        exact.Idle(SettleSteps);
+        v.Restore();
+        DrainMpTo(exact, cost);
+        int before = v.Mp;
+        exact.Tick(cast: slot.Key);
+        var edge = new GunnerAttackCheck.CastObs(exact.S.Skills.LastCastResult, exact.Hero.GroundShotSpecialActive, before, v.Mp, v.Mp, cost, slot.CooldownLeftMs, slot.CooldownMs);
+
+        Probe low = Open(w, true, One(label), w.FarDx);
+        HeroSkillSlot lowSlot = SlotOf(low, w, label);
+        HeroVitals lowVitals = VitalsOf(low);
+        low.Idle(SettleSteps);
+        lowVitals.Restore();
+        DrainMpTo(low, cost - 1);
+        int lowBefore = lowVitals.Mp;
+        double cooldownBefore = lowSlot.CooldownLeftMs;
+        low.Tick(cast: lowSlot.Key);
+        var refused = new GunnerAttackCheck.RefusalObs(low.S.Skills.LastCastResult, low.Hero.GroundShotSpecialActive, lowBefore, lowVitals.Mp, cooldownBefore, lowSlot.CooldownLeftMs, 0);
+        return (edge, refused);
+    }
+
+    /// <summary>
+    /// 主角忙的时候按键:腾空(跳一下再按)、受伤、倒地、已在放别的技能(先放一条第一批的身体命中技能再按);记按键那一步的结果与状态。
+    /// </summary>
+    internal static SpecialCancelObs SampleBusy(SpecialWorld w, string label, BusyScenario scenario)
+    {
+        var learn = new List<string> { label };
+        if (scenario == BusyScenario.OtherSkill)
+        {
+            learn.Add(GunnerAttackCheck.MemberLabels[1]);
+        }
+        Probe p = Open(w, true, learn, w.FarDx);
+        HeroSkillSlot slot = SlotOf(p, w, label);
+        HeroVitals v = VitalsOf(p);
+        p.Idle(SettleSteps);
+        v.Restore();
+        switch (scenario)
+        {
+            case BusyScenario.Airborne:
+                p.Tick(jump: true);
+                p.Idle(1);
+                if (!p.Hero.IsAirborne)
+                {
+                    throw new SampleFailed("主角跳不起来");
+                }
+                break;
+            case BusyScenario.Hurt:
+                p.Hero.BeginHurt(100, 0, 100, false);
+                if (!p.Hero.IsHurt)
+                {
+                    throw new SampleFailed("主角进不了受伤");
+                }
+                break;
+            case BusyScenario.Down:
+                p.Hero.BeginDown();
+                if (!p.Hero.IsDown)
+                {
+                    throw new SampleFailed("主角进不了倒地");
+                }
+                break;
+            default:
+                HeroSkillSlot other = SlotOf(p, w, GunnerAttackCheck.MemberLabels[1]);
+                p.Tick(cast: other.Key);
+                if (p.S.Skills.LastCastResult != SkillCastResult.Cast || p.Hero.Motion != HeroMotion.Skill)
+                {
+                    throw new SampleFailed("别的技能放不出来");
+                }
+                break;
+        }
+        v.Restore();
+        int mpBefore = v.Mp;
+        double cooldownBefore = slot.CooldownLeftMs;
+        p.Tick(cast: slot.Key);
+        var press = new GunnerAttackCheck.RefusalObs(p.S.Skills.LastCastResult, p.Hero.GroundShotSpecialActive, mpBefore, v.Mp, cooldownBefore, slot.CooldownLeftMs, StepMs);
+        return new SpecialCancelObs(press, GroundShotStep.None, p.Hero.GroundShotStep, p.Hero.GroundShotActive, p.Hero.GroundShotSpecialActive, GroundShotStep.None);
+    }
+
+    // ------------------------------------------------------------------ 采样:链
+
+    /// <summary>一次特殊链的整段观察:逐步时间线、放出的子弹快照、算出的开枪方案、技能槽。</summary>
+    internal sealed class ChainRun
+    {
+        public ChainTimeline Timeline;
+        public List<BulletSnap> Bullets = new();
+        public GroundShotPlan Plan = null!;
+        public int Cost;
+        public int SlotRate;
+        public int SlotFixed;
+        public int DataRate;
+        public int DataFixed;
+        public int FactorColumn;
+        public int FinisherBase = -1;
+    }
+
+    private static BulletSnap Snapshot(HeroProjectile b)
+    {
+        HeroStrikeInfo s = b.Strike;
+        HeroStrikeInfo t = b.Template.Strike;
+        return new BulletSnap(b.StrikeOverride.HasValue, s.IsSkillDamage, s.SkillRatePercent, s.SkillFixed, s.WithSkillDamage(0, 0).Equals(t.WithSkillDamage(0, 0)));
+    }
+
+    /// <summary>某条技能的数据列在技能数据里的取值(按匿名号用引擎常量的列号读);没有这一项的列记 0。</summary>
+    private static (int Rate, int Fixed, int FactorColumn, int FinisherBase) DataColumns(HeroSkillSlot slot, string label)
+    {
+        SkillDef? def = slot.Def;
+        if (def == null)
+        {
+            return (0, 0, 0, -1);
+        }
+        if (label == "S49")
+        {
+            return (def.GetLevel(slot.Level, GunnerSpecialRules.S49RateColumn, false), def.GetLevel(slot.Level, GunnerSpecialRules.S49FixedColumn, false), 0,
+                def.GetStatic(GunnerSpecialRules.S49FinisherBaseStaticIndex, false));
+        }
+        return (def.GetLevel(slot.Level, GunnerSpecialRules.S46RateColumn, false), 0, def.GetLevel(slot.Level, GunnerSpecialRules.S46SwingFactorColumn, false), -1);
+    }
+
+    /// <summary>
+    /// 空房间(远处有一个钉住的怪物,主角有生命魔法值)里站着放一次这条技能,逐步记下链的时间线:每步链所在的步、特殊标记、放行与子弹落在哪一步、按键那一步的动画帧;
+    /// 走到链结束(最多 <see cref="ChainCap"/> 步)。放出来的子弹快照放进 <see cref="ChainRun.Bullets"/>。
+    /// </summary>
+    internal static ChainRun SampleChain(SpecialWorld w, string label)
+    {
+        Probe p = Open(w, true, One(label), w.FarDx);
+        HeroSkillSlot slot = SlotOf(p, w, label);
+        HeroVitals v = VitalsOf(p);
+        p.Idle(SettleSteps);
+        v.Restore();
+        GroundShotPlan? plan = p.S.Skills.ShotPlanProbe?.Invoke(p.Hero);
+        if (plan == null)
+        {
+            throw new SampleFailed("开枪方案算不出来");
+        }
+        var run = new ChainRun { Plan = plan, Cost = slot.EffectiveConsumeMp, SlotRate = slot.ShotRatePercent, SlotFixed = slot.ShotFixed };
+        (run.DataRate, run.DataFixed, run.FactorColumn, run.FinisherBase) = DataColumns(slot, label);
+        double x0 = p.Hero.X;
+        double y0 = p.Hero.Y;
+        bool left0 = p.Hero.FacingLeft;
+        long releases = p.Hero.GroundShotReleases;
+        int fired = p.S.HeroShotsFired;
+        var steps = new List<GroundShotStep>();
+        var specials = new List<bool>();
+        var releaseTicks = new List<int>();
+        var bulletTicks = new List<int>();
+        int firstFrame = -1;
+        for (int i = 0; i < ChainCap; i++)
+        {
+            p.Tick(cast: i == 0 ? slot.Key : SkillKeys.None);
+            if (i == 0)
+            {
+                if (p.S.Skills.LastCastResult != SkillCastResult.Cast)
+                {
+                    throw new SampleFailed(label + " 放不出来(结果是 " + p.S.Skills.LastCastResult + ")");
+                }
+                firstFrame = p.Hero.CurrentFrame;
+            }
+            steps.Add(p.Hero.GroundShotStep);
+            specials.Add(p.Hero.GroundShotSpecialActive);
+            if (p.Hero.GroundShotReleases > releases)
+            {
+                releaseTicks.Add(i);
+                releases = p.Hero.GroundShotReleases;
+            }
+            int newShots = p.S.HeroShotsFired - fired;
+            fired = p.S.HeroShotsFired;
+            for (int k = 0; k < newShots; k++)
+            {
+                bulletTicks.Add(i);
+                int index = p.S.HeroShots.Count - newShots + k;
+                if (index >= 0 && index < p.S.HeroShots.Count)
+                {
+                    run.Bullets.Add(Snapshot(p.S.HeroShots[index]));
+                }
+            }
+            if (p.Hero.GroundShotStep == GroundShotStep.None)
+            {
+                break;
+            }
+        }
+        bool kept = Math.Abs(p.Hero.X - x0) <= PositionTolerancePx && Math.Abs(p.Hero.Y - y0) <= PositionTolerancePx;
+        run.Timeline = new ChainTimeline(steps, specials, releaseTicks, bulletTicks, firstFrame, kept, p.Hero.FacingLeft == left0, !p.Hero.GroundShotActive && p.Hero.Motion == HeroMotion.Rest);
+        return run;
+    }
+
+    /// <summary>
+    /// "同方案、因子 1.0"的参照链:不经技能、直接请主角起一条因子为 1.0 的特殊链(与技能放出的链同一个起点帧、同一份开枪方案),量挥击 2 占的毫秒(步数 × 一步)。
+    /// </summary>
+    internal static int SampleReferenceSwing(SpecialWorld w, string label)
+    {
+        Probe p = Open(w, false, One(label), w.FarDx);
+        p.Idle(SettleSteps);
+        if (!w.Ids.TryGetValue(label, out int id))
+        {
+            throw new SampleFailed(label + " 没有技能号");
+        }
+        if (!p.Hero.BeginSpecialShot(new SpecialShotPlan(id, 1.0, null, false), 0, 0))
+        {
+            throw new SampleFailed("因子 1.0 的参照链起不来");
+        }
+        int n = 0;
+        for (int i = 0; i < ChainCap; i++)
+        {
+            p.Tick();
+            if (p.Hero.GroundShotStep != GroundShotStep.Swing2)
+            {
+                break;
+            }
+            n++;
+        }
+        return n * StepMs;
+    }
+
+    // ------------------------------------------------------------------ 采样:普通链(回归)
+
+    /// <summary>
+    /// 从静止起按下并一直按着攻击键,走完一整轮普通链(从挥击 1 起,直到走过换弹步),逐步记每一步连续占了几个步、放出的子弹快照、特殊标记有没有亮过;
+    /// 走完之后松开攻击键、等链结束。最多看 <see cref="ChainCap"/> 步。
+    /// </summary>
+    private static NormalFacts RunNormalCycle(Probe p)
+    {
+        var steps = new List<(GroundShotStep Step, int Ticks)>();
+        int bullets = 0;
+        int overridden = 0;
+        int skillDamage = 0;
+        bool anySpecial = false;
+        int fired = p.S.HeroShotsFired;
+        bool sawReload = false;
+        for (int i = 0; i < ChainCap; i++)
+        {
+            if (i == 0)
+            {
+                p.Tick(press: true, held: true);
+            }
+            else
+            {
+                p.Tick(held: true);
+            }
+            GroundShotStep step = p.Hero.GroundShotStep;
+            anySpecial |= p.Hero.GroundShotSpecialActive;
+            int newShots = p.S.HeroShotsFired - fired;
+            fired = p.S.HeroShotsFired;
+            for (int k = 0; k < newShots; k++)
+            {
+                bullets++;
+                int index = p.S.HeroShots.Count - newShots + k;
+                if (index >= 0 && index < p.S.HeroShots.Count)
+                {
+                    BulletSnap b = Snapshot(p.S.HeroShots[index]);
+                    overridden += b.HasOverride ? 1 : 0;
+                    skillDamage += b.SkillDamage ? 1 : 0;
+                }
+            }
+            if (step == GroundShotStep.Reload)
+            {
+                sawReload = true;
+            }
+            else if (sawReload)
+            {
+                break;
+            }
+            if (step == GroundShotStep.None)
+            {
+                break;
+            }
+            if (steps.Count > 0 && steps[steps.Count - 1].Step == step)
+            {
+                steps[steps.Count - 1] = (step, steps[steps.Count - 1].Ticks + 1);
+            }
+            else
+            {
+                steps.Add((step, 1));
+            }
+        }
+        RunOutChain(p);
+        return new NormalFacts(steps, bullets, overridden, skillDamage, anySpecial);
+    }
+
+    /// <summary>回归采样:同一个会话里,先走一轮普通链,再放一次特殊射击(站着放、走完),再走一轮普通链;返回前后两轮的观察与中间那颗特殊子弹的快照个数。</summary>
+    internal static (NormalFacts Before, NormalFacts After, int SpecialBullets) SampleRegression(SpecialWorld w, string label)
+    {
+        Probe p = Open(w, true, One(label), w.FarDx);
+        HeroSkillSlot slot = SlotOf(p, w, label);
+        HeroVitals v = VitalsOf(p);
+        p.Idle(SettleSteps);
+        v.Restore();
+        NormalFacts before = RunNormalCycle(p);
+        p.Idle(SettleSteps);
+        v.Restore();
+        int fired = p.S.HeroShotsFired;
+        p.Tick(cast: slot.Key);
+        if (p.S.Skills.LastCastResult != SkillCastResult.Cast)
+        {
+            throw new SampleFailed(label + " 放不出来(结果是 " + p.S.Skills.LastCastResult + ")");
+        }
+        RunOutChain(p);
+        int special = p.S.HeroShotsFired - fired;
+        p.Idle(SettleSteps);
+        NormalFacts after = RunNormalCycle(p);
+        return (before, after, special);
+    }
+
+    /// <summary>普通链子弹的计数:从回归采样的两轮观察里合起来。</summary>
+    internal static NormalBulletObs NormalBulletsOf(NormalFacts before, NormalFacts after)
+    {
+        return new NormalBulletObs(before.Bullets + after.Bullets, before.Overridden + after.Overridden, before.SkillDamage + after.SkillDamage);
+    }
+
+    // ------------------------------------------------------------------ 采样:命中
+
+    /// <summary>
+    /// 一个怪物摆在主角前方 <paramref name="gap"/> 像素(<paramref name="behind"/> 为真时主角先转身背对它)、主角没有生命魔法值,先站稳,站着放一次技能,走完特殊链再看
+    /// <see cref="FlightSteps"/> 步;返回这一次施放里子弹的命中次数(<see cref="RoomCombatSession.HeroShotHits"/> 的增量,不含近战挥击的命中)。
+    /// </summary>
+    internal static int SampleHitCount(SpecialWorld w, string label, int gap, bool behind)
+    {
+        Probe p = Open(w, false, One(label), gap);
+        HeroSkillSlot slot = SlotOf(p, w, label);
+        p.Idle(HitSettleSteps);
+        if (behind)
+        {
+            p.Hero.TurnTo(!p.Hero.FacingLeft);
+        }
+        int before = p.S.HeroShotHits;
+        p.Tick(cast: slot.Key);
+        if (p.S.Skills.LastCastResult != SkillCastResult.Cast)
+        {
+            throw new SampleFailed(label + " 放不出来(结果是 " + p.S.Skills.LastCastResult + ")");
+        }
+        RunOutChain(p);
+        p.Idle(FlightSteps);
+        return p.S.HeroShotHits - before;
+    }
+
+    /// <summary>命中观察:前方每个候选距离各摆一个怪;身后摆在够得着的最远距离(都够不着时取第一个候选距离)上、主角背对它。</summary>
+    internal static (List<int> Front, List<int> Behind) SampleHits(SpecialWorld w, string label)
+    {
+        var front = new List<int>();
+        int reach = -1;
+        foreach (int gap in w.HitGaps)
+        {
+            int hits = SampleHitCount(w, label, gap, false);
+            front.Add(hits);
+            if (hits >= 1)
+            {
+                reach = gap;
+            }
+        }
+        int behindGap = reach >= 0 ? reach : w.HitGaps[0];
+        return (front, new List<int> { SampleHitCount(w, label, behindGap, true) });
+    }
+
+    // ------------------------------------------------------------------ 采样:取消
+
+    /// <summary>怎么按键:成员(允许)、非成员(拒绝)、成员在冷却内(拒绝)、成员魔法不足(拒绝)。</summary>
+    internal enum CancelMode
+    {
+        Member = 0,
+        Outsider = 1,
+        Cooling = 2,
+        NoMp = 3,
+    }
+
+    /// <summary>
+    /// 普通开枪链里按键的一次探测:远处一个怪物、主角有生命魔法值;(冷却内的模式先放一次这个技能并等特殊链结束)起一轮普通链(第 0 步按下并一直按着攻击键),走到链进入
+    /// <paramref name="step"/>;(魔法不足的模式把魔法值压到耗蓝的一半)下一步按下 <paramref name="label"/> 的键;记按键那一步的结果与前后状态。
+    /// 成员放出来了就走到特殊链结束再多走一步,看链有没有从第 1 步重新起手。
+    /// </summary>
+    internal static (SpecialCancelObs Obs, int Cost) SampleCancel(SpecialWorld w, string label, GroundShotStep step, CancelMode mode)
+    {
+        Probe p = Open(w, true, One(label), w.FarDx);
+        HeroSkillSlot slot = SlotOf(p, w, label);
+        HeroVitals v = VitalsOf(p);
+        p.Idle(SettleSteps);
+        v.Restore();
+        if (mode == CancelMode.Cooling)
+        {
+            p.Tick(cast: slot.Key);
+            if (p.S.Skills.LastCastResult != SkillCastResult.Cast)
+            {
+                throw new SampleFailed(label + " 的冷却内样本放不出第一次(结果是 " + p.S.Skills.LastCastResult + ")");
+            }
+            RunOutChain(p);
+        }
+        p.Tick(press: true, held: true);
+        int guard = 0;
+        while (p.Hero.GroundShotStep != step)
+        {
+            if (++guard > ChainCap)
+            {
+                throw new SampleFailed("开枪链走不到第 " + ((int)step + 1).ToString(CultureInfo.InvariantCulture) + " 步");
+            }
+            p.Tick(held: true);
+        }
+        if (mode == CancelMode.NoMp)
+        {
+            DrainMpTo(p, slot.EffectiveConsumeMp / 2);
+        }
+        int mpBefore = v.Mp;
+        double cooldownBefore = slot.CooldownLeftMs;
+        p.Tick(cast: slot.Key, held: true);
+        SkillCastResult result = p.S.Skills.LastCastResult;
+        var press = new GunnerAttackCheck.RefusalObs(result, p.Hero.Motion == HeroMotion.Skill, mpBefore, v.Mp, cooldownBefore, slot.CooldownLeftMs, StepMs);
+        bool active = p.Hero.GroundShotActive;
+        bool special = p.Hero.GroundShotSpecialActive;
+        GroundShotStep after = p.Hero.GroundShotStep;
+        GroundShotStep restart = GroundShotStep.None;
+        if (result == SkillCastResult.Cast && special)
+        {
+            int n = 0;
+            while (p.Hero.GroundShotSpecialActive)
+            {
+                if (++n > ChainCap)
+                {
+                    throw new SampleFailed("特殊链一直没有结束");
+                }
+                p.Tick(held: true);
+            }
+            p.Tick(held: true);
+            restart = p.Hero.GroundShotStep;
+        }
+        return (new SpecialCancelObs(press, step, after, active, special, restart), slot.EffectiveConsumeMp);
+    }
+
+    /// <summary>
+    /// 特殊链里按键的一次探测:站着放 <paramref name="owner"/>,走到特殊链进入 <paramref name="step"/>;魔法值补满,下一步按下 <paramref name="other"/> 的键
+    /// (<paramref name="other"/> 与 <paramref name="owner"/> 相同就是按它自己的键);记按键那一步的结果与前后状态。
+    /// </summary>
+    internal static SpecialCancelObs SampleCancelInSpecial(SpecialWorld w, string owner, GroundShotStep step, string other)
+    {
+        var learn = new List<string> { owner };
+        if (other != owner)
+        {
+            learn.Add(other);
+        }
+        Probe p = Open(w, true, learn, w.FarDx);
+        HeroSkillSlot ownerSlot = SlotOf(p, w, owner);
+        HeroSkillSlot otherSlot = SlotOf(p, w, other);
+        HeroVitals v = VitalsOf(p);
+        p.Idle(SettleSteps);
+        v.Restore();
+        p.Tick(cast: ownerSlot.Key);
+        if (p.S.Skills.LastCastResult != SkillCastResult.Cast)
+        {
+            throw new SampleFailed(owner + " 放不出来(结果是 " + p.S.Skills.LastCastResult + ")");
+        }
+        int guard = 0;
+        while (p.Hero.GroundShotStep != step)
+        {
+            if (++guard > ChainCap || !p.Hero.GroundShotActive)
+            {
+                throw new SampleFailed("特殊链走不到 " + step + " 步");
+            }
+            p.Tick();
+        }
+        v.Restore();
+        int mpBefore = v.Mp;
+        double cooldownBefore = otherSlot.CooldownLeftMs;
+        p.Tick(cast: otherSlot.Key);
+        var press = new GunnerAttackCheck.RefusalObs(p.S.Skills.LastCastResult, p.Hero.Motion == HeroMotion.Skill, mpBefore, v.Mp, cooldownBefore, otherSlot.CooldownLeftMs, StepMs);
+        return new SpecialCancelObs(press, step, p.Hero.GroundShotStep, p.Hero.GroundShotActive, p.Hero.GroundShotSpecialActive, GroundShotStep.None);
+    }
+
+    // ------------------------------------------------------------------ 一个格子的整套核对
+
+    private static string Word(bool ok) => ok ? "通过" : "失败";
+
+    /// <summary>跑一组"采样 + 判据":采样没摆出来记一条失败、抛别的异常也记一条;返回这一组有没有新增失败。</summary>
+    private static bool Group(GunnerShoot.Tally tally, string name, Func<List<(bool Ok, string What)>> body)
+    {
+        int before = tally.Failures;
+        try
+        {
+            foreach ((bool ok, string what) in body())
+            {
+                tally.Check(ok, what);
+            }
+        }
+        catch (SampleFailed e)
+        {
+            tally.Check(false, name + " 的探测没跑成:" + e.Message);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            tally.Check(false, name + " 核对中抛了 " + e.GetType().Name);
+        }
+        return tally.Failures == before;
+    }
+
+    private static string StepName(GroundShotStep step) => "第 " + ((int)step + 1).ToString(CultureInfo.InvariantCulture) + " 步";
+
+    /// <summary>特殊链里按键探测要覆盖的步:挥击 2、终结弹;S46 型再加换弹。</summary>
+    internal static IEnumerable<GroundShotStep> SpecialSteps(string label)
+    {
+        yield return GroundShotStep.Swing2;
+        yield return GroundShotStep.Finisher;
+        if (ExpectsReload(label))
+        {
+            yield return GroundShotStep.Reload;
+        }
+    }
+
+    /// <summary>
+    /// 一个(职业 × 枪)格子的整套核对(放出、链形状、时长、子弹、命中、取消、回归),每条技能的结果写一行。<paramref name="log"/> 为空写到控制台。
+    /// 命令行与测试共用:命令行的 <see cref="SpecialWorld"/> 用本机数据造会话,测试用合成世界造。
+    /// </summary>
+    internal static void CheckWorld(SpecialWorld w, GunnerShoot.Tally tally, Action<string>? log = null)
+    {
+        log ??= Console.WriteLine;
+        var present = Labels.Where(l => w.Ids.ContainsKey(l)).ToList();
+        var outsiders = GunnerAttackCheck.OutsiderLabels.Where(l => w.Ids.ContainsKey(l)).ToList();
+        var others = OtherKeyLabels.Where(l => w.Ids.ContainsKey(l)).ToList();
+        bool allowed = true;
+        bool denied = true;
+        bool blocked = true;
+        bool closed = true;
+        foreach (string label in present)
+        {
+            string who = w.Name + " " + label;
+            var words = new List<string>();
+
+            bool cast = Group(tally, who + " 放出", () =>
+            {
+                var checks = new List<(bool Ok, string What)>();
+                (GunnerAttackCheck.CastObs c, GunnerAttackCheck.RefusalObs again) = SampleCast(w, label);
+                checks.AddRange(GunnerAttackCheck.CheckCast(c, who + " 满蓝放出"));
+                checks.AddRange(GunnerAttackCheck.CheckRefusal(again, SkillCastResult.Cooldown, false, who + " 冷却内再按"));
+                (GunnerAttackCheck.CastObs exact, GunnerAttackCheck.RefusalObs low) = SampleMpEdges(w, label);
+                checks.AddRange(GunnerAttackCheck.CheckCast(exact, who + " 魔法值恰等于耗蓝时放出"));
+                checks.AddRange(GunnerAttackCheck.CheckRefusal(low, SkillCastResult.NoMp, true, who + " 魔法值比耗蓝少一点时"));
+                foreach (BusyScenario scenario in new[] { BusyScenario.Airborne, BusyScenario.Hurt, BusyScenario.Down, BusyScenario.OtherSkill })
+                {
+                    checks.AddRange(CheckBusyHero(SampleBusy(w, label, scenario), who + " 主角忙(" + scenario + ")时"));
+                }
+                return checks;
+            });
+            words.Add("放出 " + Word(cast));
+
+            ChainRun? run = null;
+            bool shape = Group(tally, who + " 链形状", () =>
+            {
+                run = SampleChain(w, label);
+                ChainFacts f = Derive(run.Timeline);
+                var checks = new List<(bool Ok, string What)>();
+                checks.AddRange(CheckShape(f, ExpectsReload(label), who));
+                checks.AddRange(CheckRelease(f, run.Plan.DelayMs, who));
+                checks.AddRange(CheckFirstFrame(f.FirstFrame, SpecialShotPlan.StartFrame, who));
+                double factor = HasSwingFactor(label) ? ExpectedSwingFactor(run.FactorColumn) : 1.0;
+                checks.AddRange(CheckSwingRatio(f.SwingMs, SampleReferenceSwing(w, label), factor, who));
+                return checks;
+            });
+            words.Add("链形状 " + Word(shape));
+
+            bool duration = Group(tally, who + " 时长", () =>
+            {
+                run ??= SampleChain(w, label);
+                ChainFacts f = Derive(run.Timeline);
+                int? baseValue = HasOwnFinisherBase(label) ? run.FinisherBase : null;
+                long expected = ExpectedFinisherMs(run.Plan.DelayMs, run.Plan.GapMs, run.Plan.ReloadPermille, baseValue);
+                return CheckFinisherDuration(f.FinisherMs, expected, who + " 终结弹步");
+            });
+            words.Add("时长 " + Word(duration));
+
+            bool bullets = Group(tally, who + " 子弹", () =>
+            {
+                run ??= SampleChain(w, label);
+                var checks = new List<(bool Ok, string What)>();
+                BulletSnap snap = run.Bullets.Count > 0 ? run.Bullets[0] : default;
+                checks.AddRange(CheckBullet(new BulletObs(run.Bullets.Count, snap, run.SlotRate, run.SlotFixed, run.DataRate, run.DataFixed), who));
+                (List<int> front, List<int> behind) = SampleHits(w, label);
+                checks.AddRange(CheckHits(front, behind, who + " 命中"));
+                return checks;
+            });
+            words.Add("子弹 " + Word(bullets));
+
+            bool cancelAllowed = Group(tally, who + " 取消(允许)", () =>
+            {
+                var checks = new List<(bool Ok, string What)>();
+                foreach (GroundShotStep step in ChainSteps)
+                {
+                    (SpecialCancelObs o, int cost) = SampleCancel(w, label, step, CancelMode.Member);
+                    checks.AddRange(CheckCancelAllowed(o, cost, who + " 取消 链" + StepName(step)));
+                }
+                return checks;
+            });
+            bool cancelBlocked = Group(tally, who + " 取消(冷却或魔法不足)", () =>
+            {
+                var checks = new List<(bool Ok, string What)>();
+                foreach (GroundShotStep step in ChainSteps)
+                {
+                    string at = " 链" + StepName(step);
+                    checks.AddRange(CheckCancelDenied(SampleCancel(w, label, step, CancelMode.Cooling).Obs, SkillCastResult.Cooldown, who + " 冷却内取消" + at));
+                    checks.AddRange(CheckCancelDenied(SampleCancel(w, label, step, CancelMode.NoMp).Obs, SkillCastResult.NoMp, who + " 魔法不足取消" + at));
+                }
+                return checks;
+            });
+            bool cancelClosed = Group(tally, who + " 取消(特殊链里)", () =>
+            {
+                var checks = new List<(bool Ok, string What)>();
+                foreach (GroundShotStep step in SpecialSteps(label))
+                {
+                    foreach (string other in others.Concat(present))
+                    {
+                        string at = " 特殊链" + StepName(step) + "按 " + other;
+                        SkillCastResult expected = other == label ? SkillCastResult.Cooldown : SkillCastResult.Busy;
+                        checks.AddRange(CheckCancelInSpecial(SampleCancelInSpecial(w, label, step, other), expected, who + at));
+                    }
+                }
+                return checks;
+            });
+            words.Add("取消 " + Word(cancelAllowed && cancelBlocked && cancelClosed));
+            allowed &= cancelAllowed;
+            blocked &= cancelBlocked;
+            closed &= cancelClosed;
+
+            bool regression = Group(tally, who + " 回归", () =>
+            {
+                (NormalFacts before, NormalFacts after, int special) = SampleRegression(w, label);
+                var checks = new List<(bool Ok, string What)>();
+                checks.AddRange(CheckRegression(before, after, who));
+                checks.AddRange(CheckNormalBullets(NormalBulletsOf(before, after), who));
+                checks.Add((special == 1, who + " 回归采样里特殊射击放出的子弹数不是 1"));
+                return checks;
+            });
+            words.Add("回归 " + Word(regression));
+
+            log("    " + label + ":" + string.Join("、", words));
+        }
+
+        foreach (string outsider in outsiders)
+        {
+            foreach (GroundShotStep step in ChainSteps)
+            {
+                string who = w.Name + " " + outsider + " 被挡 链" + StepName(step);
+                denied &= Group(tally, who, () => CheckCancelDenied(SampleCancel(w, outsider, step, CancelMode.Outsider).Obs, SkillCastResult.Busy, who));
+            }
+        }
+        log("    取消:普通链五步按成员 " + string.Join(" ", present) + " 放得出、特殊链起来 " + Word(allowed) + ";按非成员 " + string.Join(" ", outsiders) + " 被挡 " + Word(denied)
+            + ";成员被冷却或蓝量挡住时链继续 " + Word(blocked) + ";特殊链每一步按别的键被挡 " + Word(closed));
+    }
+
+    // ------------------------------------------------------------------ 命令
+
+    private static readonly int[] GunnerJobs = { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob };
+
+    /// <summary>要核对的职业:命令行给了 <c>--only-job</c> 就只有那一个;没给(负数)就是两个枪手职业。</summary>
+    internal static IReadOnlyList<int> SelectedJobs(int filter) => GunnerJobs.Where(job => filter < 0 || filter == job).ToList();
+
+    public static int Run(DnfLocation loc, Options opts)
+    {
+        if (opts.JobFilter >= 0 && !JobCombatProfile.IsGunner(opts.JobFilter))
+        {
+            throw new UserError("gunner-check 的 --only-job 只能是 2(枪手)或 5(女枪手)");
+        }
+        var watch = Stopwatch.StartNew();
+        var tally = new GunnerShoot.Tally();
+
+        // 1. 登记(两个职业都核对,不受 --only-job 影响)
+        (List<RegisteredShot> entries, ShotScopeProbe probe) = SampleRegistration(SkillRecipes.Default);
+        int before = tally.Failures;
+        foreach ((bool ok, string what) in CheckRegistration(entries, GunnerJobs, Labels, probe))
+        {
+            tally.Check(ok, what);
+        }
+        Console.WriteLine("登记:本批 " + entries.Count + " 条(" + GunnerJobs.Length + " 个职业 × " + Labels.Length + " 个技能),越界 "
+            + entries.Count(e => !GunnerJobs.Contains(e.Job)) + " 条,作用域探测:" + Word(tally.Failures == before));
+
+        // 2. 本机数据:每个职业 × 每种枪
+        int placeholders = 0;
+        using DnfAssets assets = DnfAssets.Open(loc.DnfDir);
+        var data = new GameData(new PvfScriptSource(assets.Pvf));
+        string? mapPath = null;
+        int monsters = 0;
+        try
+        {
+            mapPath = GunnerShoot.PickRoom(assets, opts.Dungeon, out monsters);
+            tally.Check(mapPath != null, "副本的房间池里挑不出带怪的普通房间");
+        }
+        catch (DnfFormatException e)
+        {
+            tally.Check(false, "副本的房间池读不出(" + e.GetType().Name + ")");
+        }
+        GunInfoTable? table = null;
+        try
+        {
+            table = data.GunInfo;
+            tally.Check(table.Count > 0, "枪资料表读不到或没有行");
+        }
+        catch (DnfFormatException e)
+        {
+            tally.Check(false, "枪资料表读不出(" + e.GetType().Name + ")");
+        }
+        if (mapPath != null && table != null && table.Count > 0)
+        {
+            RoomMonsterSpawn? sample = GunnerShoot.FirstMonster(assets, mapPath);
+            tally.Check(sample != null, "房间的地图读不出可用的怪物");
+            if (sample != null)
+            {
+                var catalog = new ItemCatalog(data);
+                var gear = new List<ItemInfo>();
+                foreach (int code in catalog.EquipmentCodes())
+                {
+                    ItemInfo? item = catalog.Get(code);
+                    if (item != null && item.IsEquipment)
+                    {
+                        gear.Add(item);
+                    }
+                }
+                Console.WriteLine("枪的种类 " + table.Count + " 种;装备总数 " + gear.Count + ";房间:怪物 " + monsters + " 只;种子 "
+                    + opts.Seed.ToString(CultureInfo.InvariantCulture) + ";主角固定取等级上限(魔法值才放得起各技能)");
+                foreach (int job in SelectedJobs(opts.JobFilter))
+                {
+                    placeholders += SpecialJob(assets, data, table, gear, mapPath, sample.Value, job, opts, tally);
+                }
+            }
+        }
+        Console.WriteLine("未接线项 " + placeholders + " 个(屏闪、画面特效对象、起手声、变体声、槽标记……):已落表、还没有消费者的项,只计数不取数;"
+            + "变体旗与衔接旗恒为假(与原版在这一批里等价),不算占位");
+        Console.WriteLine("核对 " + tally.Checks + " 项,失败 " + tally.Failures + " 项(用时 " + watch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " 秒)");
+        Console.WriteLine(tally.Failures == 0 ? "全部通过" : "有 " + tally.Failures + " 项失败");
+        return tally.Failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>一个职业:读技能目录、每种枪造一个格子的会话来源并整套核对;返回这个职业登记的、仍算占位的未接线项个数。</summary>
+    private static int SpecialJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, RoomMonsterSpawn sample, int job, Options opts,
+        GunnerShoot.Tally tally)
+    {
+        string name = "职业 " + job;
+        Console.WriteLine(name + ":");
+        JobCombatProfile? profile = JobCombatProfile.For(job);
+        AvatarOutfit? baseOutfit = profile?.CreateBaseOutfit(assets);
+        tally.Check(profile != null && baseOutfit != null, name + " 没有档案或基础外观读不出");
+        if (profile == null || baseOutfit == null)
+        {
+            return 0;
+        }
+        SkillCatalog skills = SkillCatalog.Load(data, job);
+        int placeholders = 0;
+        foreach (JobShotEntry e in SkillRecipes.Default.AllJobShots)
+        {
+            if (e.Job == job)
+            {
+                placeholders += GunnerSpecialRules.PlaceholderCount(e.Spec);
+            }
+        }
+        Console.WriteLine("  未接线项 " + placeholders + " 个");
+
+        var picks = new Dictionary<string, GunnerWireCheck.Pick>();
+        foreach (string label in Labels)
+        {
+            JobShotEntry? entry = SkillRecipes.Default.AllJobShots.FirstOrDefault(e => e.Job == job && e.Label == label);
+            SkillDef? def = entry == null ? null : skills.Find(entry.Spec.SkillId);
+            tally.Check(entry != null && def != null, name + " " + label + " 在登记表或技能目录里找不到");
+            if (entry != null && def != null)
+            {
+                picks[label] = new GunnerWireCheck.Pick { Label = label, SkillId = entry.Spec.SkillId, Level = GunnerBuffsCheck.LearnableLevels(def), Ammo = false };
+            }
+        }
+        foreach (string label in GunnerAttackCheck.MemberLabels)
+        {
+            JobRecipeEntry? entry = SkillRecipes.Default.AllJobRecipes.FirstOrDefault(e => e.Job == job && e.Label == label);
+            SkillDef? def = entry == null ? null : skills.Find(entry.Recipe.SkillId);
+            tally.Check(entry != null && def != null, name + " " + label + " 在登记表或技能目录里找不到");
+            if (entry != null && def != null)
+            {
+                picks[label] = new GunnerWireCheck.Pick { Label = label, SkillId = entry.Recipe.SkillId, Level = GunnerBuffsCheck.LearnableLevels(def), Ammo = false };
+            }
+        }
+        foreach (string label in GunnerAttackCheck.OutsiderLabels)
+        {
+            GunnerWireCheck.Pick? pick = GunnerWireCheck.FindPick(job, skills, label);
+            tally.Check(pick != null, name + " " + label + " 在登记表或技能目录里找不到");
+            if (pick != null)
+            {
+                picks[label] = pick;
+            }
+        }
+
+        Dictionary<int, ItemInfo> weapons = GunnerShoot.DrawableWeapons(assets, gear, profile, baseOutfit, out int usable, out int drawable);
+        Console.WriteLine("  武器:能穿 " + usable + " 把,副本里每个动作都画得全 " + drawable + " 把,覆盖枪的种类 " + weapons.Count + " 种");
+        foreach (GunInfoRow row in table.Rows)
+        {
+            if (!weapons.TryGetValue(row.SubType, out ItemInfo? weapon))
+            {
+                tally.Check(false, name + " 枪 " + row.SubType + " 没有这个职业能穿、副本里每个动作都画得全的这种枪");
+                continue;
+            }
+            var rig = new GunnerWireCheck.Rig { Assets = assets, Data = data, MapPath = mapPath, Sample = sample, Job = job, Row = row, Weapon = weapon, Opts = opts };
+            SpecialGun(rig, picks, tally);
+        }
+        return placeholders;
+    }
+
+    private static void SpecialGun(GunnerWireCheck.Rig rig, Dictionary<string, GunnerWireCheck.Pick> picks, GunnerShoot.Tally tally)
+    {
+        string name = "职业 " + rig.Job + " 枪 " + rig.GunKind;
+        try
+        {
+            bool ready = rig.Prepare();
+            tally.Check(ready, name + " 的联网主角会话造不出");
+            if (!ready)
+            {
+                return;
+            }
+            Console.WriteLine("  枪 " + rig.GunKind + ":");
+            var ids = new Dictionary<string, int>();
+            foreach (KeyValuePair<string, GunnerWireCheck.Pick> pair in picks)
+            {
+                ids[pair.Key] = pair.Value.SkillId;
+            }
+            var world = new SpecialWorld
+            {
+                Job = rig.Job,
+                Name = name,
+                Ids = ids,
+                FarDx = FarDistance,
+                Make = request => MakeSession(rig, picks, request),
+            };
+            CheckWorld(world, tally);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            tally.Check(false, name + " 核对中抛了 " + e.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// 联网主角进度穿上 <paramref name="rig"/> 的武器、经服务端技能树把请求里的技能全部学到并依次放进快捷格 0、1、2……,
+    /// 怪物摆在出生点朝向一侧(与 <see cref="GunnerWireCheck.Rig.FarPlan"/> 同一个摆法),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
+    /// </summary>
+    private static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, Dictionary<string, GunnerWireCheck.Pick> picks, SpecialRequest request)
+    {
+        var entries = new List<OnlineItemSlotEntry> { new OnlineItemSlotEntry((ushort)rig.Weapon.Part, (uint)rig.Weapon.Code) };
+        var hero = new OnlineHeroProfile(0, 9201, 9202, rig.Job, 0, 0, 0, rig.Level, "spc", "spc", entries.Count, null, default, null, true, entries);
+        HeroProgress? progress = HeroProgress.CreateOnline(rig.Data, null, hero);
+        if (progress == null)
+        {
+            return null;
+        }
+        var rows = new List<OnlineSkillRow>();
+        var quick = new List<int>();
+        for (int i = 0; i < request.Learn.Count; i++)
+        {
+            if (!picks.TryGetValue(request.Learn[i], out GunnerWireCheck.Pick? pick))
+            {
+                return null;
+            }
+            rows.Add(new OnlineSkillRow(pick.SkillId, pick.Level, i));
+            quick.Add(pick.SkillId);
+        }
+        progress.ApplyOnlineSkills(new OnlineSkillSyncData(0, 0, rows, quick, null));
+        RoomMonsterSpawn s = rig.Sample;
+        Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan = _ =>
+        {
+            var placed = new List<RoomMonsterSpawn>();
+            foreach (int dx in request.MonsterDx)
+            {
+                double x = rig.StartX + (rig.StartFacingLeft ? -dx : dx);
+                placed.Add(new RoomMonsterSpawn(s.Code, s.FlagA, s.FlagB, (int)Math.Round(x), (int)Math.Round(rig.StartY), 0, s.Grade, s.FlagC, s.Placement, s.Class));
+            }
+            return placed;
+        };
+        RoomCombatSession? session = DemoCombat.CreateJobSession(rig.Assets, rig.MapPath, rig.Job, rig.Opts.Seed, request.Vitals, progress, plan);
+        if (session != null)
+        {
+            GunnerShoot.ApplyScatterPolicy(session, false);
+        }
+        return session;
+    }
+}
