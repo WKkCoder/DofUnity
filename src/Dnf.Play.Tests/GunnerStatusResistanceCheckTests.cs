@@ -411,6 +411,38 @@ public sealed class GunnerStatusResistanceCheckTests
     }
 
     [Fact]
+    public void TheNoResistanceThresholdIsTheBaseChanceOverExactlyOneHundred()
+    {
+        // 基准 50%、抗性 50%(抗性之后阈值 0.25):没有抗性时的阈值是 0.5。掷骰 0.497 在阈值之下一点(无抗性挂上、有抗性挂不上,有信息量);
+        // 掷骰 0.503 在阈值之上一点(两边都挂不上,没有信息量)。除数差 1(÷101、÷99)会把这两个样本的类别判反
+        List<ResistTrial> noPartial = GoodTrials().Where(t => t.Certain || t.OtherKindImmune || !(t.ResistPercent > 0 && t.ResistPercent < 100)).ToList();
+        Green(CheckResistance(noPartial.Concat(new[] { T(false, 50, 50, false, 0.497) }).ToList(), "x"));
+        OnlyRed(CheckResistance(noPartial.Concat(new[] { T(false, 50, 50, false, 0.503) }).ToList(), "x"), "没有\"部分抗性\"的有信息量样本");
+    }
+
+    [Fact]
+    public void AResistanceAboveOneHundredIsTheImmuneClassAndNeverThePartialOne()
+    {
+        // 没有任何部分抗性样本,只有一个抗性 150 的有信息量样本:免疫类的覆盖有了,部分抗性的覆盖仍缺(上界是"小于 100",不是"不等于 100")
+        List<ResistTrial> list = GoodTrials()
+            .Where(t => t.Certain || t.OtherKindImmune || t.ResistPercent <= 0)
+            .Concat(new[] { T(false, 50, 150, false, 0.1) }).ToList();
+        OnlyRed(CheckResistance(list, "x"), "没有\"部分抗性\"的有信息量样本");
+    }
+
+    [Fact]
+    public void ThePartialClassRunsFromOneToNinetyNineAndTheNegativeClassStartsAtMinusOne()
+    {
+        List<ResistTrial> noPartial = GoodTrials().Where(t => t.Certain || t.OtherKindImmune || !(t.ResistPercent > 0 && t.ResistPercent < 100)).ToList();
+        // 抗性 1(阈值 0.495):掷骰 0.497 无抗性挂上、有抗性挂不上;抗性 99(阈值 0.005):掷骰 0.1 同理——都是部分抗性的有信息量样本
+        Green(CheckResistance(noPartial.Concat(new[] { T(false, 50, 1, false, 0.497) }).ToList(), "x"));
+        Green(CheckResistance(noPartial.Concat(new[] { T(false, 50, 99, false, 0.1) }).ToList(), "x"));
+        // 抗性 −1(阈值 0.505):掷骰 0.502 无抗性挂不上、有抗性挂得上——负抗性的有信息量样本
+        List<ResistTrial> noNegative = GoodTrials().Where(t => t.Certain || t.OtherKindImmune || t.ResistPercent >= 0).ToList();
+        Green(CheckResistance(noNegative.Concat(new[] { T(false, 50, -1, false, 0.502) }).ToList(), "x"));
+    }
+
+    [Fact]
     public void TheResistanceLineSaysHowManySamplesAndHowManyDisagree()
     {
         Assert.Equal("怪物载荷抗性折算:职业 2 S33:取样 26 次,0 处不符", ResistanceLine(2, "S33", GoodTrials()));
