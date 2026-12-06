@@ -899,29 +899,8 @@ internal static partial class GunnerAttackCheck
         var watch = Stopwatch.StartNew();
         var tally = new GunnerShoot.Tally();
 
-        // 1. 登记(两个职业都核对,不受 --only-job 影响)
-        (List<RegisteredEntry> entries, ScopeProbe probe) = SampleRegistration(SkillRecipes.Default);
-        int before = tally.Failures;
-        foreach ((bool ok, string what) in CheckRegistration(entries, GunnerJobs, RegisteredLabels, probe))
-        {
-            tally.Check(ok, what);
-        }
-        Console.WriteLine("登记:本批 " + entries.Count + " 条(" + GunnerJobs.Length + " 个职业 × " + RegisteredLabels.Length + " 个技能),越界 "
-            + entries.Count(e => !GunnerJobs.Contains(e.Job)) + " 条,作用域探测:" + Word(tally.Failures == before));
-
-        // 1b. 登记补充(M5b-1):每条登记的取消类别都是无条件取消(S31 与 S30 互换类别会红);"部分实现集合"恰等于字面预期
-        int beforeClasses = tally.Failures;
-        foreach ((bool ok, string what) in CheckClasses(SampleClasses(SkillRecipes.Default), GunnerJobs, RegisteredLabels, GunnerShotCancelClass.Unconditional))
-        {
-            tally.Check(ok, what);
-        }
-        bool classesOk = tally.Failures == beforeClasses;
-        int beforePartial = tally.Failures;
-        foreach ((bool ok, string what) in CheckPartialLabels(GunnerAttackRules.PartialSkillLabels, ExpectedPartialLabels, RegisteredLabels))
-        {
-            tally.Check(ok, what);
-        }
-        Console.WriteLine("登记补充:每条登记的取消类别都是无条件取消 " + Word(classesOk) + ";部分实现的集合恰为预期 " + Word(tally.Failures == beforePartial));
+        // 1. 登记与登记补充(两个职业都核对,不受 --only-job 影响)
+        CheckRegistrationPhase(SkillRecipes.Default, GunnerAttackRules.PartialSkillLabels, tally, Console.WriteLine);
 
         // 2. 本机数据:每个职业 × 每种枪
         int placeholders = 0;
@@ -969,11 +948,50 @@ internal static partial class GunnerAttackCheck
                 placeholders = SumPlaceholders(SelectedJobs(opts.JobFilter), job => AttackJob(assets, data, table, gear, mapPath, sample.Value, job, opts, tally));
             }
         }
-        Console.WriteLine(UnwiredLine(placeholders));
-        Console.WriteLine(PlaceholderBehaviorLine());
-        Console.WriteLine(PartialLine(GunnerAttackRules.PartialSkillLabels));
-        Console.WriteLine("核对 " + tally.Checks + " 项,失败 " + tally.Failures + " 项(用时 " + watch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " 秒)");
-        Console.WriteLine(tally.Failures == 0 ? "全部通过" : "有 " + tally.Failures + " 项失败");
+        return Conclude(tally, watch.Elapsed, placeholders, GunnerAttackRules.PartialSkillLabels, Console.WriteLine);
+    }
+
+    /// <summary>
+    /// 命令的第一步(两个职业都核对):登记(集合恰为预期、作用域探测)与登记补充(M5b-1:每条登记的取消类别都是无条件取消——S31 与 S30 互换类别会红;
+    /// "部分实现集合"恰等于字面预期),各写一行;失败项记进 <paramref name="tally"/>。从 <see cref="Run"/> 里拎出来:测试把登记表与部分实现集合换成故意做错的,
+    /// 钉住"采样真的喂给了各自的判据、结果真的进了汇总"(接线)。
+    /// </summary>
+    internal static void CheckRegistrationPhase(SkillRecipes recipes, IReadOnlyList<string> partialLabels, GunnerShoot.Tally tally, Action<string> log)
+    {
+        (List<RegisteredEntry> entries, ScopeProbe probe) = SampleRegistration(recipes);
+        int before = tally.Failures;
+        foreach ((bool ok, string what) in CheckRegistration(entries, GunnerJobs, RegisteredLabels, probe))
+        {
+            tally.Check(ok, what);
+        }
+        log("登记:本批 " + entries.Count + " 条(" + GunnerJobs.Length + " 个职业 × " + RegisteredLabels.Length + " 个技能),越界 "
+            + entries.Count(e => !GunnerJobs.Contains(e.Job)) + " 条,作用域探测:" + Word(tally.Failures == before));
+
+        int beforeClasses = tally.Failures;
+        foreach ((bool ok, string what) in CheckClasses(SampleClasses(recipes), GunnerJobs, RegisteredLabels, GunnerShotCancelClass.Unconditional))
+        {
+            tally.Check(ok, what);
+        }
+        bool classesOk = tally.Failures == beforeClasses;
+        int beforePartial = tally.Failures;
+        foreach ((bool ok, string what) in CheckPartialLabels(partialLabels, ExpectedPartialLabels, RegisteredLabels))
+        {
+            tally.Check(ok, what);
+        }
+        log("登记补充:每条登记的取消类别都是无条件取消 " + Word(classesOk) + ";部分实现的集合恰为预期 " + Word(tally.Failures == beforePartial));
+    }
+
+    /// <summary>
+    /// 命令的收尾(退出码规则):依次写"未接线数据项 N 个"、"占位行为 M 个"、"部分实现 K 条"、汇总行与结论行;有一项失败退出码为 1,否则 0。
+    /// 从 <see cref="Run"/> 里拎出来:测试直接喂一个有/没有失败的汇总,钉住五行的顺序、三个数各自的来源与退出码规则(真数据上才有"全部通过"那一支)。
+    /// </summary>
+    internal static int Conclude(GunnerShoot.Tally tally, TimeSpan elapsed, int placeholders, IReadOnlyList<string> partialLabels, Action<string> log)
+    {
+        log(UnwiredLine(placeholders));
+        log(PlaceholderBehaviorLine());
+        log(PartialLine(partialLabels));
+        log("核对 " + tally.Checks + " 项,失败 " + tally.Failures + " 项(用时 " + elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " 秒)");
+        log(tally.Failures == 0 ? "全部通过" : "有 " + tally.Failures + " 项失败");
         return tally.Failures == 0 ? 0 : 1;
     }
 

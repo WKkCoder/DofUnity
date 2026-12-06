@@ -274,7 +274,7 @@ public class GunnerAttackRegistryTests
             Assert.Equal(1, stage.AttackInfoIndex);
             Assert.Equal(0, stage.DamageRateColumn);
             Assert.Equal(3, stage.DamageFixedColumn);
-            Assert.False(stage.Slides);                             // 原版有一段前冲,这一版不做
+            Assert.False(stage.Slides);                             // 前冲不走通用起滑:它是配方上的帧触发前冲(BodyHit.FrameLunges,字面值在 GunnerAttackLungeRulesTests 里钉),不是这一段的起滑
             Assert.Equal(-1, stage.EffectIndex);
             Assert.Equal(0, stage.EffectFrame);
             Assert.Empty(r.Objects);                                // 不放对象

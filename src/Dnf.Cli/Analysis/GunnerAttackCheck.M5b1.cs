@@ -24,25 +24,37 @@ internal static partial class GunnerAttackCheck
     /// <summary>身体命中带自己的出身技能号的登记项(字面预期):只有 S31,S30、S33、S58 保持缺省出身。</summary>
     internal static readonly string[] OriginLabels = { "S31" };
 
-    /// <summary>会前冲的技能:只有 S30。</summary>
-    internal static readonly string[] LungeLabels = { "S30" };
-
     /// <summary>顺着朝向按方向键也绝不位移的技能:S31(同一段身体动画,没有前冲规则)。</summary>
     internal static readonly string[] NoLungeLabels = { "S31" };
 
     /// <summary>
-    /// 仍是占位(已知没做)的行为的字面清单,命令末尾那一行"占位行为 M 个"的 M 取它的个数;清单与个数都在测试里钉着(同 <see cref="GunnerStatusCheck.Placeholders"/> 的写法),
-    /// 做掉一项就删一项并同步测试。每一项都只是名字,没有任何数值。
+    /// 仍是占位(已知没做)的行为的字面清单,命令末尾那一行"占位行为 M 个"的 M 取它的个数(指挥官已定的取舍 8 的十项加被动附加体一项,共 11 项);
+    /// 清单与个数都在测试里钉着(同 <see cref="GunnerStatusCheck.Placeholders"/> 的写法),做掉一项就删一项并同步测试。每一项都只是名字,没有任何数值。
+    /// "连射阶段"不在这里:它是"部分实现"(S31 缺连射),单独计在"部分实现 K 条"里。
     /// </summary>
     internal static readonly string[] PlaceholderBehaviors =
     {
-        "声音与枪口火光", "特效图层", "屏幕闪白", "技能结束时的被动附加物", "非站立非奔跑进入时多放的对象", "防御姿态联动的威力放大",
-        "S58 对象的创建参数与运动", "S30 前冲的速度类千分", "S30 前冲的怪物碰撞与远端前冲", "保持阶段的怪物控制", "保持松开时的目标补间与辅助体挂接",
-        "连射阶段", "技能栏图标在链里亮起",
+        "声音",
+        "特效句柄",
+        "非站立或奔跑进入时的对象",
+        "前冲的速度类千分",
+        "保持阶段的怪物控制",
+        "保持阶段的受保护标志",
+        "松开时的目标位置补间",
+        "辅助体挂接",
+        "动作从第 2 帧重播",
+        "吃控制类与不免疫的判断",
+        "被动附加体(叠层增益)",
     };
 
     /// <summary>位移比较的浮点容差(像素):吸收浮点往返,远小于任何一步的位移。</summary>
     internal const double MotionEpsilonPx = 1e-6;
+
+    /// <summary>
+    /// 前冲总位移的容差(像素):前冲是闭式积分(速度 × 时间 − 减速度 × 时间² ÷ 2),停止后位移精确等于速度² ÷ (2 × 减速度),不像对象的整数坐标会四舍五入,
+    /// 所以比 <see cref="PositionTolerancePx"/>(一整个像素)紧得多;速度或减速度差 1 就会超出。
+    /// </summary>
+    internal const double LungeTolerancePx = 0.05;
 
     /// <summary>挑前冲朝向时主角往一个方向走几步(按住方向键)。</summary>
     internal const int WalkProbeSteps = 60;
@@ -65,9 +77,12 @@ internal static partial class GunnerAttackCheck
     /// <summary>
     /// 命令末尾"占位行为 M 个"那一行:M 是 <see cref="PlaceholderBehaviors"/> 的个数(命令总是打它,与读不读得到本机数据无关)。
     /// </summary>
-    internal static string PlaceholderBehaviorLine()
+    internal static string PlaceholderBehaviorLine() => PlaceholderBehaviorLine(PlaceholderBehaviors);
+
+    /// <summary>"占位行为 M 个……"那一行,M 取 <paramref name="behaviors"/> 的个数(测试给别的清单,钉住 M 真的是清单的个数)。</summary>
+    internal static string PlaceholderBehaviorLine(IReadOnlyCollection<string> behaviors)
     {
-        return "占位行为 " + PlaceholderBehaviors.Length.ToString(CultureInfo.InvariantCulture) + " 个(声音、特效、对象、保持阶段的怪物控制……):已知还没做的行为,只计数不取数";
+        return "占位行为 " + behaviors.Count.ToString(CultureInfo.InvariantCulture) + " 个(声音、特效、对象、保持阶段的怪物控制……):已知还没做的行为,只计数不取数";
     }
 
     /// <summary>命令末尾"部分实现 K 条(缺连射:S31)"那一行:K 是部分实现集合的个数,括号里列匿名号。</summary>
@@ -184,8 +199,9 @@ internal static partial class GunnerAttackCheck
     }
 
     /// <summary>
-    /// 前冲核对(朝前按着的那一击):动画走到起始帧(<paramref name="startFrame"/>)之前一步也不位移(早冲红);沿朝向一侧单调前进、不往回退(退一步红);
-    /// 总位移等于 <paramref name="expectedTotalPx"/> ± <see cref="PositionTolerancePx"/>(小了、大了各红);动作结束时已停在总位移处(还在动红);这一击里恰发射一次(没发、发了两次各红)。
+    /// 前冲核对(朝前按着的那一击):动画走到起始帧(<paramref name="startFrame"/>)之前一步也不位移(早冲红);起始帧之后的下一步就开始位移(发射在"帧号 ≥ 起始帧的第一步",
+    /// 那一步本身不动、下一步起动;发晚了红);沿朝向一侧单调前进、不往回退(退一步红);
+    /// 总位移等于 <paramref name="expectedTotalPx"/> ± <see cref="LungeTolerancePx"/>(小了、大了各红);动作结束时已停在总位移处(还在动红);这一击里恰发射一次(没发、发了两次各红)。
     /// </summary>
     internal static List<(bool Ok, string What)> CheckLunge(LungeObs o, double expectedTotalPx, int startFrame, string name)
     {
@@ -215,6 +231,10 @@ internal static partial class GunnerAttackCheck
             movedBefore = Math.Max(movedBefore, Math.Abs(o.Steps[i].X - o.StartX));
         }
         checks.Add((movedBefore <= MotionEpsilonPx, name + " 在起始帧之前就已经位移了"));
+        if (first >= 0 && first + 1 < o.Steps.Count)
+        {
+            checks.Add((sign * (o.Steps[first + 1].X - o.Steps[first].X) > MotionEpsilonPx, name + " 过了起始帧的下一步还没有开始位移(前冲发晚了)"));
+        }
         double worstBack = 0;
         double previous = o.StartX;
         foreach (LungeStep step in o.Steps)
@@ -224,8 +244,8 @@ internal static partial class GunnerAttackCheck
         }
         checks.Add((worstBack <= MotionEpsilonPx, name + " 前冲途中往朝向的反方向退过"));
         double total = sign * (o.Steps[o.Steps.Count - 1].X - o.StartX);
-        checks.Add((total >= expectedTotalPx - PositionTolerancePx, name + " 前冲的总位移比配方常量积分出来的小"));
-        checks.Add((total <= expectedTotalPx + PositionTolerancePx, name + " 前冲的总位移比配方常量积分出来的大"));
+        checks.Add((total >= expectedTotalPx - LungeTolerancePx, name + " 前冲的总位移比配方常量积分出来的小"));
+        checks.Add((total <= expectedTotalPx + LungeTolerancePx, name + " 前冲的总位移比配方常量积分出来的大"));
         checks.Add((Math.Abs(o.Steps[o.Steps.Count - 1].X - o.Steps[o.Steps.Count - 2].X) <= MotionEpsilonPx, name + " 动作结束时还在位移(没有停在总位移处)"));
         checks.Add((o.Slides >= 1, name + " 一次前冲也没有发出"));
         checks.Add((o.Slides <= 1, name + " 一击里前冲发出了不止一次"));
@@ -947,8 +967,18 @@ internal static partial class GunnerAttackCheck
                     continue;
                 }
                 string noName = w.Name + " " + label + " 前冲";
-                bool still = Group(tally, noName, () => CheckNoLunge(SampleLunges(w, label, facing.Value, LungeInput.Forward)[0], noName));
-                log("    " + label + " 前冲:顺按也不位移 " + Word(still));
+                bool still = Group(tally, noName, () =>
+                {
+                    LungeInput[] inputs = LungeCases.Select(c => c.Input).ToArray();
+                    List<LungeObs> obs = SampleLunges(w, label, facing.Value, inputs);
+                    var checks = new List<(bool Ok, string What)>();
+                    for (int i = 0; i < inputs.Length; i++)
+                    {
+                        checks.AddRange(CheckNoLunge(obs[i], noName + " " + LungeCases[i].Word));
+                    }
+                    return checks;
+                });
+                log("    " + label + " 前冲:五种按法都不位移 " + Word(still));
             }
         }
 
