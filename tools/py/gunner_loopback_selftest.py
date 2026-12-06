@@ -1886,22 +1886,45 @@ def _t_keys_presets(t: _T, m) -> None:
         t.check("预设 %s:第一项是 none(站定)、最后一项是 none(松开所有键)" % name, words[0] == ["none"] and words[-1] == ["none"])
         t.check("预设 %s:只用白名单里的词、没有出招指令键" % name, all(w in m.KEYS_ACTION_WORDS for ws in words for w in ws))
         t.check("预设 %s:有说明文字" % name, isinstance(p.what, str) and p.what.strip() != "")
-    # 各预设的形状(设想的场景,与时刻的具体数值无关)
+    # 各预设的形状(设想的场景;时刻只管相对关系,不钉绝对数值——绝对文本在下面逐字钉住)
+    skill_words = ("a", "s", "d", "f", "g", "h")
     for name in ("buffs-1", "buffs-2"):
-        flat = [ws[0] for ws in (x.split(":")[1].split("+") for x in P[name].text.split(","))]
-        keys = [w for w in flat if w in ("a", "s", "d", "f", "g", "h")]
-        t.check("预设 %s:技能栏主行 a s d f g h 各按一次、按这个顺序" % name, keys == ["a", "s", "d", "f", "g", "h"])
-        last_skill = max(i for i, w in enumerate(flat) if w in ("a", "s", "d", "f", "g", "h"))
-        t.check("预设 %s:六个技能键之后才开火(attack)、之后再跳(jump)" % name,
-                "attack" in flat[last_skill + 1:] and "jump" in flat[last_skill + 1:]
-                and flat.index("attack", last_skill + 1) < flat.index("jump", last_skill + 1))
+        parts = [x.split(":") for x in P[name].text.split(",")]
+        times = [float(a) for a, _ in parts]
+        flat = [b.split("+")[0] for _, b in parts]               # 每一项的第一个词
+        every = [w for _, b in parts for w in b.split("+")]      # 每一项的全部词
+        idx_skill = [i for i, w in enumerate(flat) if w in skill_words]
+        idx_jump = [i for i, w in enumerate(flat) if w == "jump"]
+        idx_attack = [i for i, w in enumerate(flat) if w == "attack"]
+        t.check("预设 %s:技能栏主行 a s d f g 各按一次、按这个顺序;h 不按(夹具主角的蓝不够,放不出)" % name,
+                [flat[i] for i in idx_skill] == ["a", "s", "d", "f", "g"] and "h" not in every)
+        t.check("预设 %s:相邻两个技能键至少隔 1.2 秒(留够施法动作)" % name,
+                len(idx_skill) == 5 and all(times[b] - times[a] >= 1.2 - 1e-9 for a, b in zip(idx_skill, idx_skill[1:])))
+        t.check("预设 %s:只有一对起跳(两个 jump,间隔 ≤ 0.3 秒,第二个是冗余拍),在最后一个技能键之后" % name,
+                len(idx_jump) == 2 and 0 < times[idx_jump[1]] - times[idx_jump[0]] <= 0.3 + 1e-9
+                and len(idx_skill) == 5 and idx_skill[-1] < idx_jump[0])
+        t.check("预设 %s:起跳比最后一个技能键晚 1.2 秒以上(施法放完才跳:施法中按跳会被吃掉)、不拖过 3 秒(要赶在怪贴身之前)" % name,
+                len(idx_jump) == 2 and len(idx_skill) == 5
+                and 1.2 - 1e-9 <= times[idx_jump[0]] - times[idx_skill[-1]] <= 3.0 + 1e-9)
+        t.check("预设 %s:攻击边沿也是一对(两个 attack+holdx,间隔 ≤ 0.5 秒),都在起跳之后;不夹带别的攻击写法" % name,
+                [b for _, b in parts if "attack" in b.split("+")] == ["attack+holdx", "attack+holdx"]
+                and len(idx_attack) == 2 and len(idx_jump) == 2 and idx_jump[-1] < idx_attack[0]
+                and 0 < times[idx_attack[1]] - times[idx_attack[0]] <= 0.5 + 1e-9)
+        t.check("预设 %s:第一个攻击边沿比第一个起跳晚 0.3 到 0.6 秒(蹲姿过后、落地之前;蹲姿里的攻击边沿不认)" % name,
+                len(idx_jump) == 2 and len(idx_attack) == 2
+                and 0.3 - 1e-9 <= times[idx_attack[0]] - times[idx_jump[0]] <= 0.6 + 1e-9)
+        t.check("预设 %s:最后一项 none 比最后一个攻击边沿晚 1.5 秒以上(空中序列与落地的连发都在时间表里)" % name,
+                len(idx_attack) == 2 and times[-1] - times[idx_attack[-1]] >= 1.5 - 1e-9)
+        t.check("预设 %s:不走位(没有 left right up down),只用 none a s d f g jump attack holdx" % name,
+                all(w in ("none", "a", "s", "d", "f", "g", "jump", "attack", "holdx") for w in every))
     flat = [x.split(":")[1] for x in P["jump-shot"].text.split(",")]
     t.check("预设 jump-shot:有跳、跳之后紧跟 attack+holdx(空中序列靠攻击键按住才会续发,只给边沿会停在第一发),没有技能键",
             "jump" in flat and all(flat[i + 1] == "attack+holdx" for i, w in enumerate(flat) if w == "jump")
             and not any(w in ("a", "s", "d", "f", "g", "h") for ws in flat for w in ws.split("+")))
-    # 起跳前主角必须是闲着的:地面连发链收尾时按跳,边沿会被吃掉(实跑 R1 的 9.0 项、R2 的 10.2 项都是这样没跳成)。
-    # 所以每个 jump 前一项必须是 none;而且除了紧跟在开头那个 none 之后的第一跳(那时还什么都没做过),两项之间至少隔 2 秒(链松开攻击键之后还要收尾)。
-    for name in ("jump-shot", "buffs-1", "buffs-2"):
+    # 起跳前主角必须是闲着的(站、走、跑):地面连发链进行中或收尾时、施法中、受击时按跳,边沿都会被吃掉(实跑 R1 的 9.0 项、R2 的 10.2 项、R3 的 12.0 项都是这样没跳成)。
+    # jump-shot:每个 jump 前一项必须是 none;而且除了紧跟在开头那个 none 之后的第一跳(那时还什么都没做过),两项之间至少隔 2 秒(链松开攻击键之后还要收尾)。
+    # buffs 预设的起跳排在最后一次施法之后、怪贴身之前,形状在上面的循环里钉(施法之后 1.2 秒以上、起跳与攻击各一对冗余拍)。
+    for name in ("jump-shot",):
         items = [x.split(":") for x in P[name].text.split(",")]
         gaps_ok = all(items[i - 1][1] == "none" and (i == 1 or float(items[i][0]) - float(items[i - 1][0]) >= 2.0)
                       for i, (_, w) in enumerate(items) if w == "jump" and i >= 1)
@@ -1910,8 +1933,8 @@ def _t_keys_presets(t: _T, m) -> None:
     # 字面钉住四个预设的原文与批次(改预设要有意识地同步改这里;数据驱动的循环会随预设表一起缩水,所以不能只靠上面的逐项循环)
     t.check("四个预设的文本逐字钉住", {k: v.text for k, v in P.items()} == {
         "jump-shot": "0.3:none,0.6:jump,0.9:attack+holdx,2.9:none,5:jump,5.3:attack+holdx,7.3:none",
-        "buffs-1": "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:h,7.8:attack+holdx,9.8:none,12:jump,12.3:attack+holdx,14:none",
-        "buffs-2": "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:h,7.8:attack+holdx,9.8:none,12:jump,12.3:attack+holdx,14:none",
+        "buffs-1": "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:jump,6.75:jump,6.9:attack+holdx,7.2:attack+holdx,9.2:none",
+        "buffs-2": "0.4:none,0.6:a,1.8:s,3:d,4.2:f,5.4:g,6.6:jump,6.75:jump,6.9:attack+holdx,7.2:attack+holdx,9.2:none",
         "aim": "0.3:none,0.5:attack+holdx,10:none",
     })
     flat = [x.split(":")[1] for x in P["aim"].text.split(",")]
