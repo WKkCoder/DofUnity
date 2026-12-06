@@ -284,7 +284,8 @@ internal static partial class GunnerStatusCheck
 
     /// <summary>
     /// 等级差修正的方向(状态表的几率比率表值 <see cref="LevelRateForProb"/>、基准几率 <paramref name="basePercent"/>):
-    /// 状态等级高于怪物 → 几率乘 (1 + 差 × 0.01)、低于 → 乘 (1 − 差 × 0.01)、相等或状态等级为 0 → 不改;每个样本的结果等于"掷骰 × 100 &lt; 修正后的几率",
+    /// 状态等级高于怪物 → 几率乘 (1 + 差 × 0.01)、低于 → 乘 (1 − 差 × 0.01)、相等 → 不改;状态等级为 0 的槽对怪物不生效(MS-1-F2 R3),不论掷骰值多小都挂不上;
+    /// 其余每个样本的结果等于"掷骰 × 100 &lt; 修正后的几率",
     /// 并且升高、降低、相等、零等级四类样本各至少一个(缺哪一类都红,不会因为样本少而放过某个方向;只有怪物等级为 1 时没有可取的"更低"等级,不要求降低方向)。
     /// </summary>
     internal static List<(bool Ok, string What)> CheckLevelDirection(IReadOnlyList<LevelTrial> trials, double basePercent, string name)
@@ -295,13 +296,18 @@ internal static partial class GunnerStatusCheck
         int down = 0;
         int equal = 0;
         int zero = 0;
+        int zeroApplied = 0;
         foreach (LevelTrial t in trials)
         {
             double factor;
             if (t.StatusLevel == 0)
             {
-                factor = 1.0;
                 zero++;
+                if (t.Applied)
+                {
+                    zeroApplied++;              // 等级 0 的槽对怪物不生效:挂上了就是错的(不看掷骰值)
+                }
+                continue;
             }
             else if (t.StatusLevel > t.VictimLevel)
             {
@@ -325,8 +331,9 @@ internal static partial class GunnerStatusCheck
             }
         }
         checks.Add((wrong == 0, name + ":有 " + wrong.ToString(CultureInfo.InvariantCulture) + " 个样本的结果与等级差修正后的几率不一致"));
+        checks.Add((zeroApplied == 0, name + ":有 " + zeroApplied.ToString(CultureInfo.InvariantCulture) + " 个状态等级为 0 的样本挂上了(这样的槽对怪物不生效,一个也不该挂)"));
         checks.Add((up >= 1, name + ":没有\"状态等级高于怪物\"的样本"));
-        bool canLower = trials.Any(t => t.VictimLevel >= 2);        // 一级的怪物没有"更低的状态等级"可取(状态等级 0 表示不修正),这时不要求降低方向的样本
+        bool canLower = trials.Any(t => t.VictimLevel >= 2);        // 一级的怪物没有"更低的状态等级"可取(0 级的槽对怪物不生效、不算更低),这时不要求降低方向的样本
         checks.Add((!canLower || down >= 1, name + ":没有\"状态等级低于怪物\"的样本"));
         checks.Add((equal >= 1, name + ":没有\"等级相等\"的样本"));
         checks.Add((zero >= 1, name + ":没有\"状态等级为 0\"的样本"));

@@ -341,8 +341,8 @@ public sealed class GunnerStatusCheckTests
         new LevelTrial(40, 30, 0.525, true),      // 高 10 级:50% × 1.1 = 55%,0.525 挂上(不修正是 0.5,挂不上)
         new LevelTrial(30, 30, 0.4975, true),     // 相等:不改,0.4975 < 0.5
         new LevelTrial(30, 30, 0.5025, false),
-        new LevelTrial(0, 30, 0.4975, true),      // 状态等级 0:不修正
-        new LevelTrial(0, 30, 0.5025, false),
+        new LevelTrial(0, 30, 0.4975, false),     // 状态等级 0:对怪物不生效(MS-1-F2 R3),0.4975 在基准几率 50% 之内也挂不上(旧规则会挂上)
+        new LevelTrial(0, 30, 0.0, false),        // 最小的掷骰值也挂不上
         new LevelTrial(25, 30, 0.4975, false),    // 低 5 级:50% × 0.95 = 47.5%,0.4975 挂不上(不修正是 0.5,挂得上)
     };
 
@@ -359,7 +359,9 @@ public sealed class GunnerStatusCheckTests
         {
             List<LevelTrial> trials = GoodLevels();
             trials[i] = trials[i] with { Applied = !trials[i].Applied };
-            RedWith(CheckLevelDirection(trials, 50.0, "x"), "与等级差修正后的几率不一致");
+            // 状态等级 0 的样本有自己的判据(挂上了就红,不看掷骰值);其余样本看"掷骰 < 修正后的几率"
+            string fragment = trials[i].StatusLevel == 0 ? "个状态等级为 0 的样本挂上了" : "与等级差修正后的几率不一致";
+            RedWith(CheckLevelDirection(trials, 50.0, "x"), fragment);
         }
     }
 
@@ -380,8 +382,8 @@ public sealed class GunnerStatusCheckTests
             new(11, 1, 0.525, true),       // 高 10 级:55%
             new(1, 1, 0.4975, true),
             new(1, 1, 0.5025, false),
-            new(0, 1, 0.4975, true),
-            new(0, 1, 0.5025, false),
+            new(0, 1, 0.4975, false),
+            new(0, 1, 0.0, false),
         };
         Green(CheckLevelDirection(levelOne, 50.0, "x"));
         // 怪物等级一旦不低于 2,没有降低方向的样本就红(同一组样本,只把怪物等级换成 30)

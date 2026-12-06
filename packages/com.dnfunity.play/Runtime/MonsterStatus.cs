@@ -25,7 +25,8 @@ namespace Dnf.Play
     /// <para>
     /// 量纲读法(全部【占位】,没有原版数据对拍):几率列按百分数读(写 1000 是必中,与 .atk 状态槽同一约定,<see cref="ActiveStatusFormulas.CertainProbability"/>);
     /// 等级列直接当状态等级;持续列按毫秒读。折叠时几率不是正数的状态不产生槽(0 恒不挂上、负数也不当绝对值用,同时不消耗随机数);
-    /// 等级与持续为负时按 0(0 的等级不做等级差修正、0 的持续取数值表里的默认秒数,与 <see cref="ActiveStatusSet.Apply"/> 同一规则)。
+    /// 等级与持续为负时按 0(0 的持续取数值表里的默认秒数,与 <see cref="ActiveStatusSet.Apply"/> 同一规则;折出来等级为 0 的槽对怪物不生效——
+    /// 怪物一侧的施加与命中结算掷骰都先拒掉它,见 <see cref="MonsterActor.ApplyStatus"/>,MS-1-F2 R3)。
     /// </para>
     /// </summary>
     public static class MonsterStatusRules

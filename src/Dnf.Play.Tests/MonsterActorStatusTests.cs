@@ -7,7 +7,7 @@ namespace Dnf.Play.Tests;
 /// 神枪手线 MS-1:怪物身上的状态集合与施加(<see cref="MonsterActor.ApplyStatus"/>)。规则(手算,合成状态表见 <see cref="MonsterStatusKit.Table"/>):
 /// (1) 惰性:没被挂过状态的怪物没有状态集合,推进时间也不建;第一次挂的尝试(哪怕没掷中)才建;(2) 四种结果:掷骰小于几率才中(几率 = 百分数 ÷ 100,
 /// 1000 是必中,0 永不中),已有同种状态时更久的替换(Refreshed)、不更久的保留(Kept,时长相等也保留);(3) 没有效果的情形一律 Ignored 且不建集合:
-/// 槽或表为空、怪物已死或已消失、时长不是正数;(4) 持续时间:槽里写了毫秒数就原样用(不折半),没写(0)按表里的默认时长(威力 1 按等级插值)并按怪物折半(1 级眩晕 3 秒 → 1500、冰冻 2 秒 → 1000);
+/// 槽或表为空、怪物已死或已消失、状态等级不大于 0(MS-1-F2 R3:客户端受击入口先返回、不掷骰;钉在 MonsterStatusLevelZeroTests)、时长不是正数;(4) 持续时间:槽里写了毫秒数就原样用(不折半),没写(0)按表里的默认时长(威力 1 按等级插值)并按怪物折半(1 级眩晕 3 秒 → 1500、冰冻 2 秒 → 1000);
 /// (5) 同种状态不叠加;不同种可以并存,受控种类取剩得最久的(同样久取先挂的);(6) 死亡、消失清空。
 /// </summary>
 public class MonsterActorStatusTests
@@ -128,12 +128,11 @@ public class MonsterActorStatusTests
 
     // ------------------------------------------------------------------ 持续时间的来源
 
+    // 状态等级 0 不在这里:等级不大于 0 的槽对怪物不生效(MS-1-F2 R3),见 MonsterStatusLevelZeroTests
     [Theory]
-    [InlineData(ActiveStatusKind.Stun, 0, 1500)]                           // 等级 0 按 1 级取:表里 3 秒 → 3000,怪物折半 → 1500
-    [InlineData(ActiveStatusKind.Stun, 1, 1500)]
+    [InlineData(ActiveStatusKind.Stun, 1, 1500)]                           // 1 级:表里 3 秒 → 3000,怪物折半 → 1500
     [InlineData(ActiveStatusKind.Stun, 6, 2250)]                           // 6 级:3 + (6 − 3) × 5 / 10 = 4.5 秒 → 4500,折半 → 2250
-    [InlineData(ActiveStatusKind.Freeze, 0, 1000)]                         // 表里 2 秒 → 2000,怪物折半 → 1000
-    [InlineData(ActiveStatusKind.Freeze, 1, 1000)]
+    [InlineData(ActiveStatusKind.Freeze, 1, 1000)]                         // 表里 2 秒 → 2000,怪物折半 → 1000
     [InlineData(ActiveStatusKind.Freeze, 6, 1500)]                         // 6 级:2 + (4 − 2) × 5 / 10 = 3 秒 → 3000,折半 → 1500
     public void ADurationOfZeroTakesTheTableDefaultOfTheStatusLevelHalvedForMonsters(ActiveStatusKind kind, int level, int expectedMs)
     {
@@ -144,20 +143,18 @@ public class MonsterActorStatusTests
     }
 
     [Fact]
-    public void AStatusLevelOfZeroIsLiftedToLevelOneBeforeTheTableIsReadEvenWhenTheTableHasOnlyOneLevel()
+    public void ALevelOneStatusTakesTheFullLevelValueOfATableThatHasOnlyOneLevel()
     {
-        // 最高等级只有 1 的表:一级取"满级值"(6 秒,怪物折半 → 3000);零级若不先抬到 1 就会落到"一级值"(3 秒 → 1500)
+        // 最高等级只有 1 的表:一级取"满级值"(6 秒,怪物折半 → 3000),不是"一级值"(3 秒 → 1500)。
+        // (旧版这里还有"等级 0 先抬到 1 再读表"的另一半:等级 0 的槽现在对怪物不生效,那一半挪到 MonsterStatusLevelZeroTests)
         var power1 = new float[ActiveStatusTable.KindCount * 2];
         power1[(int)ActiveStatusKind.Stun * 2] = 3f;
         power1[(int)ActiveStatusKind.Stun * 2 + 1] = 6f;
         ActiveStatusTable oneLevel = ActiveStatusTable.Synthetic(1, new int[ActiveStatusTable.KindCount], power1, new float[ActiveStatusTable.KindCount * 2], null, 1f, 1f, 400, 0f, 0f, 0f);
         using var arena = Arena(new[] { 700 });
         MonsterActor m = Monster(arena);
-        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Stun, level: 0, duration: 0), oneLevel, 0.0));
-        Assert.Equal(3000.0, m.ControlRemainingMs);
-        m.ClearStatus();
         Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Stun, level: 1, duration: 0), oneLevel, 0.0));
-        Assert.Equal(3000.0, m.ControlRemainingMs);                          // 零级与一级同值
+        Assert.Equal(3000.0, m.ControlRemainingMs);
     }
 
     [Theory]
@@ -210,14 +207,16 @@ public class MonsterActorStatusTests
     }
 
     [Fact]
-    public void AStatusLevelOfZeroSkipsTheLevelAdjustmentAndACertainChanceIsNeverAdjusted()
+    public void ALevelOneStatusIsAdjustedByTheLevelDifferenceAndACertainChanceIsNeverAdjusted()
     {
+        // (旧版这里还有"等级 0 不修正"的一半:等级 0 的槽现在对怪物不生效,见 MonsterStatusLevelZeroTests;改成钉"等级 1 照样修正")
+        // 比率 100:每级差 1 个百分点;状态等级 1、怪物 15 级 → 差 14、因子 1 − 0.14 = 0.86 → 50% 变 43%
         ActiveStatusTable leveled = Table(levelRateForProb: 100f);
         using var high = Arena(new[] { 700 }, monsterLevel: 15);
         MonsterActor m = Monster(high);
-        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Stun, 50f, level: 0), leveled, 0.49));       // 等级 0:不修正,50% 里 0.49 中
+        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Stun, 50f, level: 1), leveled, 0.42));       // 0.42 < 0.43
         m.ClearStatus();
-        Assert.Equal(ActiveStatusApply.Missed, m.ApplyStatus(Entry(ActiveStatusKind.Stun, 50f, level: 0), leveled, 0.51));
+        Assert.Equal(ActiveStatusApply.Missed, m.ApplyStatus(Entry(ActiveStatusKind.Stun, 50f, level: 1), leveled, 0.44));        // 不修正的话 0.44 < 0.5 会中
         Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Stun, 1000f, level: 10), leveled, 0.999));   // 必中不修正
     }
 

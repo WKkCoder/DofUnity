@@ -176,7 +176,10 @@ internal static partial class GunnerStatusCheck
 
     // ------------------------------------------------------------------ 采样:施加(在合成状态表上直接对怪物调公开的 ApplyStatus)
 
-    /// <summary>固定种子的掷骰序列 + 阈值上下各一个边界样本,逐个施加到一只刚清空状态的怪物上。几率 <paramref name="percent"/> 是百分数(1000 = 必中)。</summary>
+    /// <summary>
+    /// 固定种子的掷骰序列 + 阈值上下各一个边界样本,逐个施加到一只刚清空状态的怪物上。几率 <paramref name="percent"/> 是百分数(1000 = 必中)。
+    /// 槽的状态等级取怪物自己的等级:状态等级不大于 0 的槽对怪物不生效(MS-1-F2 R3),又要让几率不被等级差改动(差为 0 时因子恰为 1、绝对量项恰为 0)。
+    /// </summary>
     internal static List<ApplyTrial> SampleChance(MonsterActor m, ActiveStatusKind kind, float percent, int seed)
     {
         var rolls = new List<double>();
@@ -197,14 +200,17 @@ internal static partial class GunnerStatusCheck
         foreach (double roll in rolls)
         {
             m.ClearStatus();
-            ActiveStatusApply r = m.ApplyStatus(Entry(kind, percent, 0, 300), SharedTable, roll);
+            ActiveStatusApply r = m.ApplyStatus(Entry(kind, percent, Math.Max(1, m.Level), 300), SharedTable, roll);
             trials.Add(new ApplyTrial(roll, r, m.ControlLocked, m.ControlRemainingMs));
         }
         m.ClearStatus();
         return trials;
     }
 
-    /// <summary>等级差取样:状态等级高于、低于、等于怪物与状态等级为 0,各取基准几率附近、离阈值至少 0.25 个百分点的掷骰值。</summary>
+    /// <summary>
+    /// 等级差取样:状态等级高于、低于、等于怪物与状态等级为 0,各取基准几率附近、离阈值至少 0.25 个百分点的掷骰值。
+    /// 状态等级为 0 的槽对怪物不生效(MS-1-F2 R3):两个样本的掷骰值取 0.4975(基准几率之内,若没有这条规则就会挂上)与 0(最小的数,怎样的正几率都会挂上),都应挂不上。
+    /// </summary>
     internal static List<LevelTrial> SampleLevels(MonsterActor m, ActiveStatusKind kind)
     {
         int victim = m.Level;
@@ -215,7 +221,7 @@ internal static partial class GunnerStatusCheck
             (victim, 0.4975),
             (victim, 0.5025),
             (0, 0.4975),
-            (0, 0.5025),
+            (0, 0.0),
         };
         if (victim >= 2)
         {
@@ -252,7 +258,7 @@ internal static partial class GunnerStatusCheck
         m.ClearStatus();
         foreach (int ms in new[] { 500, 300, 900, 900, 200 })
         {
-            ActiveStatusApply r = m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 0, ms), SharedTable, 0.0);
+            ActiveStatusApply r = m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 1, ms), SharedTable, 0.0);
             int count = m.Status == null ? 0 : m.Status.Active.Count(s => s.Kind == kind);
             steps.Add(new StackStep(ms, r, m.ControlRemainingMs, count));
         }
@@ -267,8 +273,8 @@ internal static partial class GunnerStatusCheck
         foreach ((int first, int second) in new[] { (800, 500), (500, 800), (600, 600) })
         {
             m.ClearStatus();
-            m.ApplyStatus(Entry(ActiveStatusKind.Freeze, ActiveStatusFormulas.CertainProbability, 0, first), SharedTable, 0.0);
-            m.ApplyStatus(Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 0, second), SharedTable, 0.0);
+            m.ApplyStatus(Entry(ActiveStatusKind.Freeze, ActiveStatusFormulas.CertainProbability, 1, first), SharedTable, 0.0);
+            m.ApplyStatus(Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 1, second), SharedTable, 0.0);
             pairs.Add(new KindPair(ActiveStatusKind.Freeze, first, ActiveStatusKind.Stun, second, m.Status == null ? 0 : m.Status.Active.Count, m.ControlKind));
         }
         m.ClearStatus();
@@ -284,7 +290,7 @@ internal static partial class GunnerStatusCheck
             foreach (bool fire in new[] { false, true })
             {
                 m.ClearStatus();
-                m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 0, LongStatusMs), SharedTable, 0.0);
+                m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 1, LongStatusMs), SharedTable, 0.0);
                 m.NotifyStatusHit(true, fire);
                 trials.Add(new ShatterTrial(kind, fire, m.ControlLocked));
             }
@@ -312,7 +318,7 @@ internal static partial class GunnerStatusCheck
         Probe hold = Open(w, dx);
         free.Run(WarmSteps);
         hold.Run(WarmSteps);
-        ActiveStatusApply r = hold.M(held).ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 0, ControlSteps * StepMs), SharedTable, 0.0);
+        ActiveStatusApply r = hold.M(held).ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 1, ControlSteps * StepMs), SharedTable, 0.0);
         if (r != ActiveStatusApply.Applied)
         {
             throw new SampleFailed("状态没有挂上(结果 " + r + ")");
@@ -340,7 +346,7 @@ internal static partial class GunnerStatusCheck
     internal static HitObs SampleHittable(StatusWorld w, ActiveStatusKind kind)
     {
         MonsterActor m = Warmed(w, out _);
-        ActiveStatusApply r = m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 0, LongStatusMs), SharedTable, 0.0);
+        ActiveStatusApply r = m.ApplyStatus(Entry(kind, ActiveStatusFormulas.CertainProbability, 1, LongStatusMs), SharedTable, 0.0);
         if (r != ActiveStatusApply.Applied)
         {
             throw new SampleFailed("状态没有挂上(结果 " + r + ")");
@@ -364,7 +370,7 @@ internal static partial class GunnerStatusCheck
         p.Run(WarmSteps);
         foreach (MonsterActor m in p.S.Monsters)
         {
-            m.ApplyStatus(Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 0, LongStatusMs), SharedTable, 0.0);
+            m.ApplyStatus(Entry(ActiveStatusKind.Stun, ActiveStatusFormulas.CertainProbability, 1, LongStatusMs), SharedTable, 0.0);
         }
         MonsterActor dead = p.M(0);
         MonsterActor other = p.M(1);
@@ -376,7 +382,7 @@ internal static partial class GunnerStatusCheck
         q.Run(WarmSteps);
         foreach (MonsterActor m in q.S.Monsters)
         {
-            m.ApplyStatus(Entry(ActiveStatusKind.Freeze, ActiveStatusFormulas.CertainProbability, 0, LongStatusMs), SharedTable, 0.0);
+            m.ApplyStatus(Entry(ActiveStatusKind.Freeze, ActiveStatusFormulas.CertainProbability, 1, LongStatusMs), SharedTable, 0.0);
         }
         if (!q.M(0).ControlLocked || !q.M(1).ControlLocked)
         {

@@ -50,7 +50,7 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
                 }
                 return rig.S;
             },
-            LoadFreeze = withFreeze ? (loadFreeze ?? (s => s.Buffs.LoadHolding(MonsterStatusKit.FreezingHolding(1000, 0, 800, ammo: 50)))) : s => { },
+            LoadFreeze = withFreeze ? (loadFreeze ?? (s => s.Buffs.LoadHolding(MonsterStatusKit.FreezingHolding(1000, 1, 800, ammo: 50)))) : s => { },
         };
     }
 
@@ -78,7 +78,8 @@ public sealed class GunnerStatusCheckWorldTests : IDisposable
     {
         (GunnerShoot.Tally tally, string output) = Run(World(job));
         Assert.True(tally.Failures == 0, output);
-        Assert.Equal(151, tally.Checks);                                  // 合成世界里整套判据的总项数钉死(少了一组采样或判据就会变)
+        // 合成世界里整套判据的总项数钉死(少了一组采样或判据就会变)。MS-1 末为 151;MS-1-F2 R3 在等级差判据里多了一条"状态等级为 0 的样本挂上了"(冰冻、眩晕各一次):153
+        Assert.Equal(153, tally.Checks);
     }
 
     /// <summary>候选距离里第一个"打中且怪物还活着"的样本(与载荷流程取样挑好样本的口径一致)。</summary>

@@ -46,6 +46,36 @@ public sealed class GunnerStatusCheckSamplerTests
         Assert.Equal(new[] { 0.0, 0.999999 }, trials.Skip(ChanceSamples).Select(t => t.Roll).ToArray());
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(30)]
+    public void TheChanceSamplesNeverShiftTheThresholdWhateverTheMonstersLevelIs(int monsterLevel)
+    {
+        // 采样用的状态表带"几率的等级差比率";槽的状态等级取怪物自己的等级(0 级怪取 1)才让差为 0、几率原样:
+        // 若槽的等级是个常数(例如 1),30 级的怪物会把 50% 改成 35.5%,阈值下方一丁点的样本就挂不上
+        using var arena = Arena(new[] { 700 }, monsterLevel: monsterLevel);
+        MonsterActor m = arena.Session.Monsters[0];
+        Assert.Equal(monsterLevel, m.Level);
+        ApplyTrial[] tail = SampleChance(m, ActiveStatusKind.Stun, 50f, 7).Skip(ChanceSamples).ToArray();
+        Assert.Equal(
+            new[] { ActiveStatusApply.Applied, ActiveStatusApply.Missed, ActiveStatusApply.Applied, ActiveStatusApply.Missed },
+            tail.Select(t => t.Result).ToArray());
+    }
+
+    [Fact]
+    public void TheZeroLevelSamplesRollInsideTheBaseChanceAndAtTheSmallestRollAndNeverLandForAMonster()
+    {
+        // 状态等级 0 的槽对怪物不生效(MS-1-F2 R3):0.4975 在基准几率 50% 之内、0 是最小的数——旧规则下两个都会挂上,新规则一个也不挂
+        using var arena = Arena(new[] { 700 }, monsterLevel: 5);
+        List<LevelTrial> trials = SampleLevels(arena.Session.Monsters[0], ActiveStatusKind.Stun);
+        LevelTrial[] zero = trials.Where(t => t.StatusLevel == 0).ToArray();
+        Assert.Equal(new[] { 0.4975, 0.0 }, zero.Select(t => t.Roll).ToArray());
+        Assert.All(zero, t => Assert.False(t.Applied));
+        Assert.Equal(new[] { 0.525, 0.4975, 0.5025, 0.4975, 0.0, 0.4975 }, trials.Select(t => t.Roll).ToArray());   // 其余样本的掷骰值也钉住
+    }
+
     [Fact]
     public void ALevelOneMonsterGetsTheFiveBaseLevelSamplesAndAHigherLevelMonsterGetsOneLowerLevelSampleMore()
     {

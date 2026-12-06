@@ -70,13 +70,20 @@ namespace Dnf.Play
         /// 受害者等级取怪物自己的 <see cref="Level"/>(状态等级与它之差修正几率与时长,<see cref="ActiveStatusSet.Apply"/> 的既有规则);
         /// 持续时间:槽里写了(&gt; 0)的毫秒数原样用(不折半,【推】:怪物减半只在数值表默认时长那一步,与服务端 getActiveStatusDurationServer 的结构一致);
         /// 没写(0 或负)就按数值表,并按怪物的对象类型折半(<see cref="ActiveStatusFormulas.DurationMs"/> 的 <see cref="ActiveStatusFormulas.MonsterObjectType"/> 那一支);
-        /// 算出来不是正数就 Ignored。已死或已消失的怪物、表为 null、槽为 null 一律 Ignored(不建集合)。首领的特殊对待见 <see cref="MonsterStatusTuning.BossesResistControl"/>。
+        /// 算出来不是正数就 Ignored。已死或已消失的怪物、表为 null、槽为 null 一律 Ignored(不建集合)。
+        /// 状态等级不大于 0 的槽对怪物不生效(MS-1-F2 R3,N-14:客户端受击入口 0x008184e0 对这样的槽先返回、到不了掷骰),同样 Ignored、不建集合;
+        /// 主角一侧的 <see cref="ActiveStatusSet.Apply"/> 不受这条影响。首领的特殊对待见 <see cref="MonsterStatusTuning.BossesResistControl"/>。
         /// </para>
         /// </summary>
         public ActiveStatusApply ApplyStatus(ActiveStatusEntry entry, ActiveStatusTable table, double roll)
         {
             if (entry == null || table == null || !IsAlive || Phase == MonsterPhase.Gone)
             {
+                return ActiveStatusApply.Ignored;
+            }
+            if (entry.Level <= 0)
+            {
+                // 状态等级不大于 0 的槽对怪物不生效(N-14:客户端受击入口 0x008184e0 先返回,不掷骰;英雄侧的 ActiveStatusSet.Apply 仍照常挂,不在这里管)
                 return ActiveStatusApply.Ignored;
             }
             if (IsBoss && MonsterStatusTuning.BossesResistControl)

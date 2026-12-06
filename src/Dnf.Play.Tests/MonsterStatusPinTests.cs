@@ -69,7 +69,7 @@ public sealed class MonsterStatusPinTests
     [InlineData(5)]
     public void TheStunSkillWithACertainChanceStopsTheMonstersItHitsAndTheyResumeOnTime(int job)
     {
-        using AttackRig rig = AttackRig.Create(job, 0, new[] { 350, 450 }, spec: GunShotSpec.WithAttackSkillsStun(1000, 0, 800));
+        using AttackRig rig = AttackRig.Create(job, 0, new[] { 350, 450 }, spec: GunShotSpec.WithAttackSkillsStun(1000, 1, 800));
         rig.S.UseStatuses(Kit.Table());
         SkillKeys s33 = rig.Slot33.Key;
         Pin("N-S33-stun-job" + job, Run(rig, i => (i == 3 ? s33 : SkillKeys.None, false, false)));
@@ -78,7 +78,7 @@ public sealed class MonsterStatusPinTests
     [Fact]
     public void TheStunSkillWithAZeroChanceNeverRollsAndNeverStopsAnyone()
     {
-        using AttackRig rig = AttackRig.Create(2, 0, new[] { 350, 450 }, spec: GunShotSpec.WithAttackSkillsStun(0, 0, 800));
+        using AttackRig rig = AttackRig.Create(2, 0, new[] { 350, 450 }, spec: GunShotSpec.WithAttackSkillsStun(0, 1, 800));
         rig.S.UseStatuses(Kit.Table());
         SkillKeys s33 = rig.Slot33.Key;
         string result = Run(rig, i => (i == 3 ? s33 : SkillKeys.None, false, false));
@@ -93,7 +93,7 @@ public sealed class MonsterStatusPinTests
     {
         using AttackRig rig = AttackRig.Create(job, 0, new[] { 400, 520 }, learn: false);
         rig.S.UseStatuses(Kit.Table());
-        rig.S.Buffs.LoadHolding(Kit.FreezingHolding(1000, 0, 800, ammo: 50));
+        rig.S.Buffs.LoadHolding(Kit.FreezingHolding(1000, 1, 800, ammo: 50));
         Pin("N-S05-freeze-job" + job, Run(rig, i => (SkillKeys.None, i % 30 == 0, i < 360)));
     }
 }
