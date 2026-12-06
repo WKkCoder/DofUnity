@@ -329,7 +329,7 @@ internal static class GunnerAttackCheck
     }
 
     /// <summary>一次会话的操作封装:每步先把怪物钉在出生位置(不让它们走开),再推进一步;主角有生命时怪物也不会走到主角身边。</summary>
-    private sealed class Probe
+    internal sealed class Probe
     {
         private readonly List<(IActEntity Entity, float X, float Y)> _pins = new();
 
