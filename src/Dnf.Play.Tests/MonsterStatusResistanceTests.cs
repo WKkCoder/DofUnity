@@ -427,6 +427,19 @@ public sealed class MonsterStatusResistanceTests
         Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(kind, 50f), Tab, 0.0));  // 没有抗性项的种类不受影响
     }
 
+    [Theory]
+    [InlineData(ActiveStatusKind.Haste, 0.499, ActiveStatusApply.Applied)]   // 没有抗性项的种类抗性读 0、不折:阈值就是槽里的 50%,比它小一点中
+    [InlineData(ActiveStatusKind.Haste, 0.501, ActiveStatusApply.Missed)]    // 比它大一点不中(读成 −1 的抗性会把阈值抬到 50.5%、这个掷骰就中了)
+    [InlineData(ActiveStatusKind.Bless, 0.499, ActiveStatusApply.Applied)]   // 读成 1 的抗性会把阈值压到 49.5%、0.499 就不中了
+    [InlineData(ActiveStatusKind.Bless, 0.501, ActiveStatusApply.Missed)]
+    public void AKindWithoutAResistanceItemIsRolledAgainstItsPlainChanceWhateverTheResistanceTableSays(ActiveStatusKind kind, double roll, ActiveStatusApply expected)
+    {
+        using var arena = Arena(new[] { 700 });
+        MonsterActor m = Monster(arena);
+        m.SetStatusResistance(Only(0, 1, fill: 1));                                          // 17 项全是 1:误读到任何一项都会把阈值挪到 49.5%
+        Assert.Equal(expected, m.ApplyStatus(Entry(kind, 50f), Tab, roll));
+    }
+
     [Fact]
     public void ACertainSlotLandsOnAMonsterWithFullResistanceAndOnAnyKind()
     {

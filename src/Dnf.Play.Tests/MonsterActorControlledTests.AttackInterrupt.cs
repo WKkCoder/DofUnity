@@ -93,6 +93,26 @@ public partial class MonsterActorControlledTests
         Assert.Equal(swing0, free[1].Swing);
     }
 
+    [Theory]
+    [InlineData(1)]     // 受控只剩 1 毫秒:仍然是"被控住"(判断是"大于 0"而不是"大于 1"),出招照样被打断
+    [InlineData(2)]
+    [InlineData(5)]
+    public void AControlShorterThanAStepStillInterruptsAnAttackingMonsterOnTheStepItLands(int durationMs)
+    {
+        using var w = new Twins(400, 25);
+        MonsterActor twin = w.TwinMonster;
+        Assert.Equal(MonsterPhase.Attack, twin.Phase);                                  // 前提:两边都在出招
+        Assert.Equal(MonsterPhase.Attack, w.FreeMonster.Phase);
+        long swing0 = twin.SwingNumber;
+        Assert.True(swing0 >= 1);
+        Assert.Equal(ActiveStatusApply.Applied, twin.ApplyStatus(Entry(ActiveStatusKind.Stun, duration: durationMs), Tab, 0.0));
+        Run(w.Twin.Session, 1);
+        Run(w.Free.Session, 1);
+        Assert.Equal(swing0, w.FreeMonster.SwingNumber);                                // 对照:没挨状态的接着放这一招,出招次数不变
+        Assert.Equal(swing0 + 1, twin.SwingNumber);                                     // 受控的:这一招在这一步里被打断,站立里(剩下的时间照常推进)又重新决定了新的一招
+        Assert.Equal(MonsterPhase.Attack, twin.Phase);
+    }
+
     [Fact]
     public void AnAttackingBossIsInterruptedLikeAnyOtherMonster()
     {
