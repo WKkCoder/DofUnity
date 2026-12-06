@@ -163,6 +163,8 @@ public class GunnerSpecialShotRulesTests
     [InlineData(-1, 0, true)]
     [InlineData(0, 0, true)]
     [InlineData(3, 2, true)]
+    [InlineData(3, -1, true)]               // 只有伤害率列、且列号不是 0:只给一边的规格,列号大于 0 也算有伤害列(不是"列号 == 0 才算")
+    [InlineData(-1, 3, true)]               // 只有固定伤害列、列号大于 0:同上,另一侧
     public void TheSpecHasDamageWhenEitherDamageColumnIsGiven(int rate, int fixedColumn, bool hasDamage)
     {
         Assert.Equal(hasDamage, Spec(rate: rate, fixedColumn: fixedColumn).HasDamage);
