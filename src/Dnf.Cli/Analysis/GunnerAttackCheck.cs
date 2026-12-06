@@ -679,7 +679,7 @@ internal static class GunnerAttackCheck
     private static string Word(bool ok) => ok ? "通过" : "失败";
 
     /// <summary>跑一组"采样 + 判据":采样没摆出来记一条失败、抛别的异常也记一条;返回这一组有没有新增失败。</summary>
-    private static bool Group(GunnerShoot.Tally tally, string name, Func<List<(bool Ok, string What)>> body)
+    internal static bool Group(GunnerShoot.Tally tally, string name, Func<List<(bool Ok, string What)>> body)
     {
         int before = tally.Failures;
         try
