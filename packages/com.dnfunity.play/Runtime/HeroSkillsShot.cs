@@ -33,8 +33,9 @@ namespace Dnf.Play
         /// <summary>
         /// 给单发特殊射击类技能建槽:挂上规格;规格有伤害列时,终结弹的伤害百分比与固定值取 [level info] 当前等级的对应列,再各乘被动威力倍率(E-181,与投掷类、配方技能同一套,
         /// <see cref="ScaleLevel"/>:列为 -1 得 0)。没有伤害列的规格不折(两个数保持 0)。
+        /// 内部可见(不是私有),只为让测试用合成的被动链接直接驱动这一步(会话里的链接来自脚本世界,合成数据摆不出来)。
         /// </summary>
-        private static void BuildShotSlot(HeroSkillSlot slot, GameData data, CharacterDef chr, SkillDef def, GunnerSpecialShotSpec spec, Func<int, int> skillLevelOf,
+        internal static void BuildShotSlot(HeroSkillSlot slot, GameData data, CharacterDef chr, SkillDef def, GunnerSpecialShotSpec spec, Func<int, int> skillLevelOf,
             Func<int, SkillDef> resolveSkill, IReadOnlyList<SkillPassivePowerRate.Link> registeredLinks)
         {
             slot.Shot = spec;
