@@ -11,7 +11,8 @@ namespace Dnf.Cli.Analysis;
 /// - 验证 <see cref="SkillRecipes.AllJobBuffs"/>、<see cref="SkillRecipes.AllJobGuards"/>、<see cref="SkillRecipes.AllJobThrows"/>
 ///   覆盖到的全部职业在真实 PVF 中的角色脚本、技能目录、动作帧(无攻击框/有攻击框)、被动对象、逐级 [static data] 与 [level info] 列、
 ///   以及 <see cref="HeroSkills.Create(GameData, CharacterDef, int, SkillBook, SkillRecipes)"/> 建槽与阶段机参数完全读得通;
-/// - 验证全职业间编号碰撞隔离:非首职业不误继承首职业专属手写技与首职业局部配方表,但全职业均共享 5 项基类能力(后跳/倒地起身/3 个基类增益)。
+/// - 验证全职业间编号碰撞隔离:非首职业不误继承首职业专属手写技与首职业局部配方表,但全职业均共享 5 项基类能力(后跳/倒地起身/3 个基类增益);
+///   "这个职业自己登记过的号"包括增益、防御姿态、投掷三张作用域表与神枪手线 M5a 起的普通配方表 <see cref="SkillRecipes.AllJobRecipes"/>。
 /// 输出只打印汇总计数,不打印任何技能号、职业名或路径。
 /// </summary>
 internal static partial class SkillCheck
@@ -353,6 +354,12 @@ internal static partial class SkillCheck
                 foreach (JobThrowEntry t in SkillRecipes.Default.AllJobThrows)
                 {
                     if (t.Job == job) scopedIds.Add(t.Recipe.SkillId);
+                }
+                // 神枪手线 M5a:按职业作用域登记的普通(多段 / 身体命中 / 放对象)配方也是"这个职业自己登记过的号"。
+                // 漏了它,枪手系登记的号只要与首职业专属号撞号,就会被这里误报成越界泄漏(黄金命令比对时 skill-check 正是这样失败的)。
+                foreach (JobRecipeEntry r in SkillRecipes.Default.AllJobRecipes)
+                {
+                    if (r.Job == job) scopedIds.Add(r.Recipe.SkillId);
                 }
                 foreach (int exId in job0ExclusiveIds)
                 {
