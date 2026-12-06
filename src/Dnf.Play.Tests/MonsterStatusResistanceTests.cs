@@ -223,6 +223,10 @@ public sealed class MonsterStatusResistanceTests
     [InlineData(0.74, -50f, ActiveStatusApply.Applied)]       // 50% × 1.5 = 75%
     [InlineData(0.76, -50f, ActiveStatusApply.Missed)]
     [InlineData(0.999999, -100f, ActiveStatusApply.Applied)]  // 50% × 2 = 100%
+    [InlineData(0.494, 1f, ActiveStatusApply.Applied)]        // 抗性 1(最小的正整数抗性)也折:50% × 0.99 = 49.5%,0.494 中
+    [InlineData(0.499, 1f, ActiveStatusApply.Missed)]         // 同一个掷骰没有抗性时中(阈值 50%),抗性 1 就不中:折算的闸不是只对"别的"抗性值开
+    [InlineData(0.504, -1f, ActiveStatusApply.Applied)]       // 抗性 −1(最小的负整数抗性)也折:50% × 1.01 = 50.5%,0.504 中(没有抗性时 0.504 不中)
+    [InlineData(0.506, -1f, ActiveStatusApply.Missed)]
     public void TheResistanceMovesTheThresholdOfANonCertainSlot(double roll, float resistance, ActiveStatusApply expected)
     {
         Assert.Equal(expected, new ActiveStatusSet(Tab).Apply(Entry(ActiveStatusKind.Stun, 50f), 1, roll, resistance));
@@ -313,6 +317,23 @@ public sealed class MonsterStatusResistanceTests
         Assert.Equal(33, m.StatusResistance(16));
         Assert.Equal(0, m.StatusResistance(17));
         Assert.Equal(0, m.StatusResistance(19));
+    }
+
+    [Fact]
+    public void SetStatusResistanceWithAOneItemListKeepsThatItemAtIndexZeroAndZeroesTheRest()
+    {
+        using var arena = Arena(new[] { 700 });
+        MonsterActor m = Monster(arena);
+        m.SetStatusResistance(new[] { 55 });                                                 // 只有一项:不是空表,第 0 项照装,缺的 16 项按 0
+        Assert.Equal(55, m.StatusResistance(0));
+        Assert.All(Enumerable.Range(1, 16), i => Assert.Equal(0, m.StatusResistance(i)));
+        m.SetStatusResistance(new[] { -40 });                                                // 一项且为负(易感):同样原样装下
+        Assert.Equal(-40, m.StatusResistance(0));
+        Assert.All(Enumerable.Range(1, 16), i => Assert.Equal(0, m.StatusResistance(i)));
+        m.SetStatusResistance(Only(5, 80, fill: 30));                                        // 先装满一张,再装一项的表:旧的 17 项被整张换掉
+        m.SetStatusResistance(new[] { 12 });
+        Assert.Equal(12, m.StatusResistance(0));
+        Assert.Equal(0, m.StatusResistance(5));
     }
 
     [Fact]
