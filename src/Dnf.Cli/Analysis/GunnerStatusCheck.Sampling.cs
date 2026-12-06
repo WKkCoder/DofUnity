@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -1237,6 +1238,17 @@ internal static partial class GunnerStatusCheck
         return new JobPlan(picks, chanceSources);
     }
 
+    /// <summary>
+    /// 一个职业往下核对的前提:职业档案与基础外观都读得到。缺哪一个(或两个都缺)都记一条失败并返回假,调用方停手;都有才返回真(不记失败也要计一项)。
+    /// 抽成函数是为了让测试塞合成的"缺一半"(命令入口里读档案与外观要本机数据)。
+    /// </summary>
+    internal static bool JobReadable(string name, [NotNullWhen(true)] object? profile, [NotNullWhen(true)] object? baseOutfit, GunnerShoot.Tally tally)
+    {
+        bool readable = profile != null && baseOutfit != null;
+        tally.Check(readable, name + " 没有档案或基础外观读不出");
+        return readable;
+    }
+
     /// <summary>一个职业:读技能目录、量纲抽查、每种枪造一个格子的会话来源并整套核对。</summary>
     private static void StatusJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, List<RoomMonsterSpawn> kinds, int job, Options opts,
         GunnerShoot.Tally tally)
@@ -1245,8 +1257,7 @@ internal static partial class GunnerStatusCheck
         Console.WriteLine(name + ":");
         JobCombatProfile? profile = JobCombatProfile.For(job);
         AvatarOutfit? baseOutfit = profile?.CreateBaseOutfit(assets);
-        tally.Check(profile != null && baseOutfit != null, name + " 没有档案或基础外观读不出");
-        if (profile == null || baseOutfit == null)
+        if (!JobReadable(name, profile, baseOutfit, tally))
         {
             return;
         }
@@ -1346,6 +1357,12 @@ internal static partial class GunnerStatusCheck
             return placed;
         };
         RoomCombatSession? session = DemoCombat.CreateJobSession(rig.Assets, rig.MapPath, rig.Job, rig.Opts.Seed, request.Vitals, progress, plan);
+        return FinishSampleSession(session);
+    }
+
+    /// <summary>采样会话造好之后的收尾:造出来了就按采样的散布政策改好(<see cref="ApplySampleScatter"/>),造不出(null)原样返回 null;抽成函数是为了让测试塞合成会话。</summary>
+    internal static RoomCombatSession? FinishSampleSession(RoomCombatSession? session)
+    {
         if (session != null)
         {
             ApplySampleScatter(session);

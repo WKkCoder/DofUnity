@@ -166,4 +166,17 @@ public sealed class GunnerStatusKGapTests
         Assert.Equal(0, session.ScatterRandom(100));        // 恒为 0:方位角与偏角都是 0,命中只由子弹与怪物的位置决定
         Assert.Equal(0, session.ScatterRandom(7));
     }
+
+    [Fact]
+    public void FinishingASampleSessionTurnsItsScatterOffAndHandsTheSameSessionBackWhileANullStaysNull()
+    {
+        RoomCombatTests.Arena arena = MonsterStatusKit.Arena(new[] { 600 });
+        RoomCombatSession session = arena.Session;
+        Assert.Null(session.ScatterRandom);                  // 前提:收尾之前没换散布随机源
+        RoomCombatSession finished = FinishSampleSession(session);
+        Assert.Same(session, finished);                      // 还是同一个会话(不是另造一个、也不是 null)
+        Assert.NotNull(session.ScatterRandom);               // 造好之后的收尾把圆形散布关了
+        Assert.Equal(0, session.ScatterRandom(100));
+        Assert.Null(FinishSampleSession(null));              // 会话造不出(null):原样 null,不抛异常
+    }
 }

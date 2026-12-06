@@ -180,4 +180,28 @@ public sealed class GunnerStatusJobPlanTests
         Assert.Equal((1, 1), (tally.Checks, tally.Failures));                                              // 恰一条失败,没有继续采样(继续的话会因没有会话再多出失败或异常)
         Assert.Equal(new[] { "  [失败] 职业 2 枪 7 的联网主角会话造不出" }, lines);                          // 也没有打印任何结果行
     }
+
+    // ------------------------------------------------------------------ 职业档案与基础外观(命令入口读本机数据的那一步,抽成 JobReadable)
+
+    [Fact]
+    public void AJobIsReadableOnlyWhenBothItsProfileAndItsBaseOutfitAreThereAndEachMissingHalfIsOneFailure()
+    {
+        object present = new object();
+        var cases = new (object Profile, object Outfit, bool Ready)[]
+        {
+            (present, present, true),                                                                      // 都在:通过(也计一项)
+            (present, null, false),                                                                        // 只缺外观
+            (null, present, false),                                                                        // 只缺档案
+            (null, null, false),                                                                           // 两个都缺
+        };
+        foreach ((object profile, object outfit, bool ready) in cases)
+        {
+            var tally = new GunnerShoot.Tally();
+            bool result = !ready;
+            string[] lines = Capture(() => result = JobReadable(Who, profile, outfit, tally));
+            Assert.Equal(ready, result);                                                                   // 返回值就是调用方"往下核对还是停手"
+            Assert.Equal((1, ready ? 0 : 1), (tally.Checks, tally.Failures));                              // 无论如何计一项;缺哪个都是恰一条失败
+            Assert.Equal(ready ? Array.Empty<string>() : new[] { "  [失败] 职业 2 没有档案或基础外观读不出" }, lines);
+        }
+    }
 }
