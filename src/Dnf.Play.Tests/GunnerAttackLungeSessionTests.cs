@@ -123,6 +123,33 @@ public class GunnerAttackLungeSessionTests
         Assert.Equal(322.5, trace[^1].X, 9);
     }
 
+    [Theory]
+    [InlineData(12000)]
+    [InlineData(14000)]
+    public void AnAnimationFastEnoughToSkipFrameOneStillLaunchesTheLungeInTheFirstStepPastTheStartFrame(int attackSpeedBase)
+    {
+        // 动画快到一步(10 毫秒)跨过整个第 1 帧(60 毫秒 ÷ 有效倍率 < 10 毫秒):技能里的帧号从 0 直接跳到 2。起冲的判据是"帧号 ≥ 起始帧"(不是"恰等于"),
+        // 所以帧 1 被跳过时在第一个帧号 ≥ 1 的那一步照样起冲、一击一次;判成"恰等于"的话这一击永远不冲
+        using var rig = Rig(2, quickGun: true, spec: GunShotSpec.WithAttackSkillsAndAttackSpeed(attackSpeedBase));
+        rig.Idle(2);
+        var skillFrames = new List<int>();
+        var slidesAtSkillSteps = new List<int>();
+        for (int i = 0; i < 12; i++)
+        {
+            rig.Tick(i == 0 ? SkillKeys.F : SkillKeys.None, dirX: 1);
+            if (rig.Hero.Motion == HeroMotion.Skill)
+            {
+                skillFrames.Add(rig.Hero.CurrentFrame);
+                slidesAtSkillSteps.Add(rig.S.BodySlides);
+            }
+        }
+        Assert.NotEmpty(skillFrames);                            // 前提:技能至少在一步里还在放
+        Assert.DoesNotContain(1, skillFrames);                   // 前提:帧 1 真的被跳过了(技能状态里的帧号序列里没有 1)
+        Assert.Contains(2, skillFrames);                         // 前提:动画确实走到了帧 2
+        Assert.Equal(1, rig.S.BodySlides);                       // 起冲了一次
+        Assert.Equal(1, slidesAtSkillSteps[^1]);                 // 而且是在技能还在放的时候起冲的
+    }
+
     [Fact]
     public void ReleasingTheKeyRightAfterTheCastStepStillLungesBecauseTheArmingIsDecidedWhenTheSwingBegins()
     {
