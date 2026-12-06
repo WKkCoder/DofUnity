@@ -329,7 +329,7 @@ internal static class GunnerAttackCheck
     }
 
     /// <summary>一次会话的操作封装:每步先把怪物钉在出生位置(不让它们走开),再推进一步;主角有生命时怪物也不会走到主角身边。</summary>
-    private sealed class Probe
+    internal sealed class Probe
     {
         private readonly List<(IActEntity Entity, float X, float Y)> _pins = new();
 
@@ -679,7 +679,7 @@ internal static class GunnerAttackCheck
     private static string Word(bool ok) => ok ? "通过" : "失败";
 
     /// <summary>跑一组"采样 + 判据":采样没摆出来记一条失败、抛别的异常也记一条;返回这一组有没有新增失败。</summary>
-    private static bool Group(GunnerShoot.Tally tally, string name, Func<List<(bool Ok, string What)>> body)
+    internal static bool Group(GunnerShoot.Tally tally, string name, Func<List<(bool Ok, string What)>> body)
     {
         int before = tally.Failures;
         try
@@ -911,7 +911,7 @@ internal static class GunnerAttackCheck
     }
 
     /// <summary>一个职业:读技能目录、每种枪造一个格子的会话来源并整套核对;返回这个职业登记的、仍算占位的未接线数据项个数。</summary>
-    private static int AttackJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, RoomMonsterSpawn sample, int job, Options opts,
+    internal static int AttackJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, RoomMonsterSpawn sample, int job, Options opts,
         GunnerShoot.Tally tally)
     {
         string name = "职业 " + job;
@@ -1007,7 +1007,7 @@ internal static class GunnerAttackCheck
     /// 联网主角进度穿上 <paramref name="rig"/> 的武器、经服务端技能树把 <paramref name="picks"/> 全部学到并依次放进快捷格 0、1、2……,
     /// 怪物摆在出生点朝向一侧(与 <see cref="GunnerWireCheck.Rig.FarPlan"/> 同一个摆法),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
     /// </summary>
-    private static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, AttackSessionRequest request)
+    internal static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, AttackSessionRequest request)
     {
         var entries = new List<OnlineItemSlotEntry> { new OnlineItemSlotEntry((ushort)rig.Weapon.Part, (uint)rig.Weapon.Code) };
         var hero = new OnlineHeroProfile(0, 9201, 9202, rig.Job, 0, 0, 0, rig.Level, "atk", "atk", entries.Count, null, default, null, true, entries);
