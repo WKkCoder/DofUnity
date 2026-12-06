@@ -767,7 +767,7 @@ internal static partial class GunnerStatusCheck
         MonsterActor other = p.M(1);
         double otherBefore = other.ControlRemainingMs;
         dead.ApplyHit(dead.Hp, false, 0.0, false);
-        var death = new DeathObs(dead.IsAlive, dead.ControlLocked, dead.Status == null ? 0 : dead.Status.Active.Count, other.ControlLocked, other.ControlRemainingMs, otherBefore);
+        DeathObs death = ObserveDeath(dead, other, otherBefore);
 
         Probe q = Open(w, dx);
         q.Run(WarmSteps);
@@ -780,9 +780,27 @@ internal static partial class GunnerStatusCheck
             throw new SampleFailed("清空之前两只怪物应都处于受控");
         }
         q.S.ClearMonsterStatuses();
-        var clear = new ClearObs(q.M(0).ControlLocked, q.M(1).ControlLocked, q.M(0).Status == null ? 0 : q.M(0).Status!.Active.Count,
-            q.M(1).Status == null ? 0 : q.M(1).Status!.Active.Count, q.M(0).IsAlive, q.M(1).IsAlive);
-        return (death, clear);
+        return (death, ObserveClear(q.M(0), q.M(1)));
+    }
+
+    /// <summary>怪物此刻集合里的状态个数(没建过集合是 0)。</summary>
+    private static int ActiveCountOf(MonsterActor m) => m.Status == null ? 0 : m.Status.Active.Count;
+
+    /// <summary>
+    /// 打死 <paramref name="dead"/> 之后的观察:死者此刻是否活着、是否受控、集合里状态个数;另一只 <paramref name="other"/> 此刻是否受控、剩余毫秒与打死之前记下的预期剩余毫秒
+    /// <paramref name="otherBefore"/>。每一位各读自己那只(测试里用两只状态各不相同的怪物钉住,读串了必红)。
+    /// </summary>
+    internal static DeathObs ObserveDeath(MonsterActor dead, MonsterActor other, double otherBefore)
+    {
+        return new DeathObs(dead.IsAlive, dead.ControlLocked, ActiveCountOf(dead), other.ControlLocked, other.ControlRemainingMs, otherBefore);
+    }
+
+    /// <summary>
+    /// 清空会话怪物状态之后两只怪物各自的观察:是否仍受控、集合里状态个数、是否仍活着。每一位各读自己那只(测试里用两只状态各不相同的怪物钉住,读串了必红)。
+    /// </summary>
+    internal static ClearObs ObserveClear(MonsterActor first, MonsterActor second)
+    {
+        return new ClearObs(first.ControlLocked, second.ControlLocked, ActiveCountOf(first), ActiveCountOf(second), first.IsAlive, second.IsAlive);
     }
 
     // ------------------------------------------------------------------ 采样:载荷流程与默认路径(走真实的会话链路)
@@ -1161,24 +1179,21 @@ internal static partial class GunnerStatusCheck
 
     private static string YesNo(bool value) => value ? "是" : "否";
 
-    /// <summary>一个职业:读技能目录、量纲抽查、每种枪造一个格子的会话来源并整套核对。</summary>
-    private static void StatusJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, List<RoomMonsterSpawn> kinds, int job, Options opts,
-        GunnerShoot.Tally tally)
-    {
-        string name = "职业 " + job;
-        Console.WriteLine(name + ":");
-        JobCombatProfile? profile = JobCombatProfile.For(job);
-        AvatarOutfit? baseOutfit = profile?.CreateBaseOutfit(assets);
-        tally.Check(profile != null && baseOutfit != null, name + " 没有档案或基础外观读不出");
-        if (profile == null || baseOutfit == null)
-        {
-            return;
-        }
-        SkillCatalog skills = SkillCatalog.Load(data, job);
+    /// <summary>一个职业核对前半的结果:要放的技能(S33、S05 各一个,缺一个就凑不齐两个)与几率列取样来源。</summary>
+    internal sealed record JobPlan(List<GunnerWireCheck.Pick> Picks, List<ChanceColumnSource> ChanceSources);
 
+    /// <summary>
+    /// 一个职业核对的前半:从登记表取 S33 与 S05、对着这个职业的技能目录 <paramref name="skills"/> 找到技能定义(登记表里有而目录里没有记成失败、不抛异常),
+    /// 对折出来的槽做量纲抽查(每个可学等级折一次、打印一行"量纲抽查"并计三条判据),收集要放的技能与几率列取样来源。
+    /// <paramref name="recipes"/> 与 <paramref name="throws"/> 是登记表(命令行传 <see cref="SkillRecipes.AllJobRecipes"/> 与 <see cref="SkillRecipes.AllJobThrows"/>),
+    /// <paramref name="findPick"/> 按匿名号找要放的技能(命令行传 <see cref="GunnerWireCheck.FindPick"/> 的闭包);抽成函数是为了让测试能塞合成登记表与技能目录。
+    /// </summary>
+    internal static JobPlan PlanJob(string name, int job, IReadOnlyList<JobRecipeEntry> recipes, IReadOnlyList<JobThrowEntry> throws, SkillCatalog skills,
+        Func<string, GunnerWireCheck.Pick?> findPick, GunnerShoot.Tally tally)
+    {
         var picks = new List<GunnerWireCheck.Pick>();
         var chanceSources = new List<ChanceColumnSource>();
-        JobRecipeEntry? stun = SkillRecipes.Default.AllJobRecipes.FirstOrDefault(e => e.Job == job && e.Label == StunLabel);
+        JobRecipeEntry? stun = recipes.FirstOrDefault(e => e.Job == job && e.Label == StunLabel);
         SkillDef? stunDef = stun == null ? null : skills.Find(stun.Recipe.SkillId);
         tally.Check(stun != null && stunDef != null, name + " " + StunLabel + " 在登记表或技能目录里找不到");
         if (stun != null && stunDef != null)
@@ -1194,12 +1209,12 @@ internal static partial class GunnerStatusCheck
             Apply(tally, CheckHealth((count, chance, duration), name + " " + StunLabel + " 量纲抽查"));
             chanceSources.AddRange(ChanceSourcesFor(StunLabel, stun.Recipe.UnwiredColumns, stunDef, GunnerBuffsCheck.LearnableLevels(stunDef)));
         }
-        GunnerWireCheck.Pick? freeze = GunnerWireCheck.FindPick(job, skills, FreezeLabel);
+        GunnerWireCheck.Pick? freeze = findPick(FreezeLabel);
         tally.Check(freeze != null, name + " " + FreezeLabel + " 在登记表或技能目录里找不到");
         if (freeze != null)
         {
             picks.Add(freeze);
-            JobThrowEntry? entry = SkillRecipes.Default.AllJobThrows.FirstOrDefault(e => e.Job == job && e.Recipe.Label == FreezeLabel);
+            JobThrowEntry? entry = throws.FirstOrDefault(e => e.Job == job && e.Recipe.Label == FreezeLabel);
             SkillDef? def = skills.Find(freeze.SkillId);
             if (entry?.Recipe.Holding != null && def != null)
             {
@@ -1219,6 +1234,27 @@ internal static partial class GunnerStatusCheck
                 chanceSources.AddRange(ChanceSourcesFor(FreezeLabel, entry.Recipe.Holding.List, def, GunnerBuffsCheck.LearnableLevels(def)));
             }
         }
+        return new JobPlan(picks, chanceSources);
+    }
+
+    /// <summary>一个职业:读技能目录、量纲抽查、每种枪造一个格子的会话来源并整套核对。</summary>
+    private static void StatusJob(DnfAssets assets, GameData data, GunInfoTable table, List<ItemInfo> gear, string mapPath, List<RoomMonsterSpawn> kinds, int job, Options opts,
+        GunnerShoot.Tally tally)
+    {
+        string name = "职业 " + job;
+        Console.WriteLine(name + ":");
+        JobCombatProfile? profile = JobCombatProfile.For(job);
+        AvatarOutfit? baseOutfit = profile?.CreateBaseOutfit(assets);
+        tally.Check(profile != null && baseOutfit != null, name + " 没有档案或基础外观读不出");
+        if (profile == null || baseOutfit == null)
+        {
+            return;
+        }
+        SkillCatalog skills = SkillCatalog.Load(data, job);
+
+        JobPlan plan = PlanJob(name, job, SkillRecipes.Default.AllJobRecipes, SkillRecipes.Default.AllJobThrows, skills, label => GunnerWireCheck.FindPick(job, skills, label), tally);
+        List<GunnerWireCheck.Pick> picks = plan.Picks;
+        List<ChanceColumnSource> chanceSources = plan.ChanceSources;
         if (picks.Count != 2)
         {
             return;
@@ -1240,13 +1276,17 @@ internal static partial class GunnerStatusCheck
         }
     }
 
-    private static void StatusGun(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, bool full, List<RoomMonsterSpawn> kinds, IReadOnlyList<ChanceColumnSource> chanceSources,
-        GunnerShoot.Tally tally)
+    /// <summary>
+    /// 一个(职业 × 枪)格子的整套核对:先 <paramref name="prepare"/>(缺省 <see cref="GunnerWireCheck.Rig.Prepare"/>:造一个空房间的联网主角会话、读出生点与朝向),
+    /// 造不出就记一条失败并返回、不继续采样;造得出才造世界整套核对。<paramref name="prepare"/> 可注入,是为了让测试用替身钉住"造不出 → 记失败并返回"。
+    /// </summary>
+    internal static void StatusGun(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, bool full, List<RoomMonsterSpawn> kinds, IReadOnlyList<ChanceColumnSource> chanceSources,
+        GunnerShoot.Tally tally, Func<GunnerWireCheck.Rig, bool>? prepare = null)
     {
         string name = "职业 " + rig.Job + " 枪 " + rig.GunKind;
         try
         {
-            bool ready = rig.Prepare();
+            bool ready = prepare != null ? prepare(rig) : rig.Prepare();
             tally.Check(ready, name + " 的联网主角会话造不出");
             if (!ready)
             {
@@ -1293,14 +1333,7 @@ internal static partial class GunnerStatusCheck
         {
             return null;
         }
-        var rows = new List<OnlineSkillRow>();
-        var quick = new List<int>();
-        for (int i = 0; i < picks.Count; i++)
-        {
-            rows.Add(new OnlineSkillRow(picks[i].SkillId, picks[i].Level, i));
-            quick.Add(picks[i].SkillId);
-        }
-        progress.ApplyOnlineSkills(new OnlineSkillSyncData(0, 0, rows, quick, null));
+        progress.ApplyOnlineSkills(SkillSyncOf(picks));
         RoomMonsterSpawn s = kinds[Math.Clamp(request.Kind, 0, kinds.Count - 1)];
         Func<RoomMap, IReadOnlyList<RoomMonsterSpawn>> plan = _ =>
         {
@@ -1315,8 +1348,29 @@ internal static partial class GunnerStatusCheck
         RoomCombatSession? session = DemoCombat.CreateJobSession(rig.Assets, rig.MapPath, rig.Job, rig.Opts.Seed, request.Vitals, progress, plan);
         if (session != null)
         {
-            GunnerShoot.ApplyScatterPolicy(session, false);
+            ApplySampleScatter(session);
         }
         return session;
+    }
+
+    /// <summary>
+    /// 联网技能同步包:每个要放的技能一行(技能号、学到的等级、快捷格号 = 它在 <paramref name="picks"/> 里的下标),快捷格按同一顺序放这些技能号。
+    /// </summary>
+    internal static OnlineSkillSyncData SkillSyncOf(IReadOnlyList<GunnerWireCheck.Pick> picks)
+    {
+        var rows = new List<OnlineSkillRow>();
+        var quick = new List<int>();
+        for (int i = 0; i < picks.Count; i++)
+        {
+            rows.Add(new OnlineSkillRow(picks[i].SkillId, picks[i].Level, i));
+            quick.Add(picks[i].SkillId);
+        }
+        return new OnlineSkillSyncData(0, 0, rows, quick, null);
+    }
+
+    /// <summary>采样会话的散布政策:不要圆形散布(散布随机源换成恒为 0 的那一个),取样要确定、命中只由子弹与怪物的位置决定。</summary>
+    internal static void ApplySampleScatter(RoomCombatSession session)
+    {
+        GunnerShoot.ApplyScatterPolicy(session, false);
     }
 }
