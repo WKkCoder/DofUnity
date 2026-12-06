@@ -82,11 +82,23 @@ namespace Dnf.Play
                 int add = slot.Def == null ? 0 : slot.Def.GetLevel(slot.Level, spec.SwingAddColumn, false);
                 return hero.BeginBoostedShot(slot.SkillId, add, Math.Sign(heldX), Math.Sign(heldY));
             }
+            SpecialShotPlan plan = SpecialPlanOf(slot);
+            return hero.BeginSpecialShot(plan, Math.Sign(heldX), Math.Sign(heldY));
+        }
+
+        /// <summary>
+        /// 单发特殊射击(非挥击变速类)放出时给主角的起手方案:技能号取槽自己的(别名也是自己的:放行快照与取消闸门认的是它),
+        /// 挥击因子 = <see cref="GunnerSpecialShotRules.SwingFactor"/>(被别名的槽或自己的 [level info] 因子列当前等级的值;规格没有因子列或槽没有技能数据为 1.0),
+        /// 终结弹尾量底数 = 自己的 [static data] 那一项(负数按 0;没有技能数据按 0;规格没有底数就是空,用普通尾量),收尾方式取规格。
+        /// 内部可见(不是私有),只为让测试用合成的槽与数据直接驱动这一步(会话里的数据来自脚本世界,摆不出每一种列号与缺数据的组合);调用方保证槽上有规格、规格不是挥击变速类。
+        /// </summary>
+        internal static SpecialShotPlan SpecialPlanOf(HeroSkillSlot slot)
+        {
+            GunnerSpecialShotSpec spec = slot.Shot;
             HeroSkillSlot factorSlot = slot.MpSourceSlot ?? slot;
             int factorColumn = spec.SwingFactorColumn >= 0 && factorSlot.Def != null ? factorSlot.Def.GetLevel(factorSlot.Level, spec.SwingFactorColumn, false) : 0;
             int? finisherBase = spec.HasFinisherBase ? (int?)Math.Max(0, slot.Def == null ? 0 : slot.Def.GetStatic(spec.FinisherBaseStaticIndex, false)) : null;
-            var plan = new SpecialShotPlan(slot.SkillId, GunnerSpecialShotRules.SwingFactor(factorColumn), finisherBase, spec.EndsStanding);
-            return hero.BeginSpecialShot(plan, Math.Sign(heldX), Math.Sign(heldY));
+            return new SpecialShotPlan(slot.SkillId, GunnerSpecialShotRules.SwingFactor(factorColumn), finisherBase, spec.EndsStanding);
         }
     }
 }

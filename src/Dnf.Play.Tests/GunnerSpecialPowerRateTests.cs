@@ -183,4 +183,15 @@ public class GunnerSpecialPowerRateTests
         GunnerSpecialShotSpec spec = Spec(0, 2);
         Assert.Same(spec, Build(1, spec, AllLearned, BothLinks).Shot);
     }
+
+    [Fact]
+    public void ASpecWithNoDamageColumnNeverLooksAtTheSkillDataWhenBuildingTheSlot()
+    {
+        // 没有伤害列(挥击变速类)时建槽只把规格挂上槽:不去读技能数据、不累计被动倍率——技能数据是空的(null)也不抛、两个数仍是 0
+        GunnerSpecialShotSpec boost = Spec(GunnerSpecialShotSpec.NoColumn, GunnerSpecialShotSpec.NoColumn, swingAddColumn: 0);
+        var slot = new HeroSkillSlot(SkillKeys.A, ActiveId, 1, null);
+        HeroSkills.BuildShotSlot(slot, null, null, null, boost, AllLearned, Resolve, BothLinks);
+        Assert.Same(boost, slot.Shot);
+        Assert.Equal((0, 0), (slot.ShotRatePercent, slot.ShotFixed));
+    }
 }

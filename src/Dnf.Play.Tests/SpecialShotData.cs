@@ -83,6 +83,13 @@ internal static class SpecialShotData
 
     public const int MaxLevel = 20;
 
+    /// <summary>
+    /// 每个技能的 .skl 末尾另带一段决斗场([pvp] ... [/pvp])的 [static data](有的话)与 [level info]:形状同普通表,每个数 = 普通表的数 + 这个偏移(远大于任何普通值)。
+    /// 产品代码只许读普通表(<c>SkillDef.GetLevel(.., false)</c> 与 <c>GetStatic(.., false)</c>);读成决斗场口径(<c>true</c>)会让每一个读点的数、时间轴与伤害都变得面目全非,
+    /// 所以一个没有决斗段的世界里"按决斗场取"与"按普通取"分不出来(没有决斗表时 SkillDef 回落到普通表),有了这一段每个读点就两侧都有失败样例。
+    /// </summary>
+    public const int PvpOffset = 9000;
+
     // ------------------------------------------------------------------ 技能栏摆放
 
     /// <summary>
@@ -138,6 +145,24 @@ internal sealed partial class GunnerShapedFixture
         (byte Type, int Value) Str(string text) => (StrType, intern(text));
         (byte Type, int Value) Int(int value) => (IntType, value);
 
+        // 决斗场段:每个数 + SpecialShotData.PvpOffset(形状同普通表;产品只许读普通表)
+        void Pvp(List<(byte Type, int Value)> list, int[] staticData, int[][] levels)
+        {
+            list.Add(Tag("[pvp]"));
+            if (staticData != null)
+            {
+                list.Add(Tag("[static data]"));
+                list.AddRange(staticData.Select(v => Int(v + SpecialShotData.PvpOffset)));
+            }
+            list.Add(Tag("[level info]"));
+            list.Add(Int(levels[0].Length));
+            foreach (int[] row in levels)
+            {
+                list.AddRange(row.Select(v => Int(v + SpecialShotData.PvpOffset)));
+            }
+            list.Add(Tag("[/pvp]"));
+        }
+
         var e = new List<(byte Type, int Value)>
         {
             Tag("[type]"), Str("[active]"), Tag("[maximum level]"), Int(SpecialShotData.MaxLevel),
@@ -149,6 +174,7 @@ internal sealed partial class GunnerShapedFixture
         {
             e.AddRange(row.Select((v, i) => Int(i >= 2 ? v * unwired : v)));                  // 第 2、3 列是没人读的填充
         }
+        Pvp(e, null, SpecialShotData.S46Levels);
         put("skill/" + S46Skl, e.ToArray());
 
         var f = new List<(byte Type, int Value)>
@@ -163,18 +189,27 @@ internal sealed partial class GunnerShapedFixture
         {
             f.AddRange(row.Select((v, i) => Int(i == 2 || i == 3 ? v : v * unwired)));          // 第 0、1、4 列是没人读的填充
         }
+        Pvp(f, new[] { SpecialShotData.S49Base, SpecialShotData.S49StaticFiller[0], SpecialShotData.S49StaticFiller[1] }, SpecialShotData.S49Levels);
         put("skill/" + S49Skl, f.ToArray());
 
-        var g = new List<(byte Type, int Value)>                                      // S48:没有 [consume MP],只有自己的冷却与 1 列 [level info]
+        var g = new List<(byte Type, int Value)>                                      // S48:缺省没有 [consume MP](规格给了干扰数才有),只有自己的冷却与 1 列 [level info]
         {
             Tag("[type]"), Str("[active]"), Tag("[maximum level]"), Int(SpecialShotData.MaxLevel),
+        };
+        if (Shots.AliasOwnMp > 0)
+        {
+            g.AddRange(new[] { Tag("[consume MP]"), Int(Shots.AliasOwnMp), Int(Shots.AliasOwnMp) });
+        }
+        g.AddRange(new[]
+        {
             Tag("[cool time]"), Int(SpecialShotData.S48CoolMs), Int(SpecialShotData.S48CoolMs),
             Tag("[level info]"), Int(1),
-        };
+        });
         foreach (int[] row in SpecialShotData.S48Levels)
         {
             g.AddRange(row.Select(Int));
         }
+        Pvp(g, null, SpecialShotData.S48Levels);
         put("skill/" + S48Skl, g.ToArray());
 
         var h = new List<(byte Type, int Value)>                                      // S47:耗蓝、冷却与 3 列 [level info](只有第 0 列有人读)
@@ -188,6 +223,7 @@ internal sealed partial class GunnerShapedFixture
         {
             h.AddRange(row.Select((v, i) => Int(i >= 1 ? v * unwired : v)));                  // 第 1、2 列是没人读的填充
         }
+        Pvp(h, null, SpecialShotData.S47Levels);
         put("skill/" + S47Skl, h.ToArray());
     }
 }

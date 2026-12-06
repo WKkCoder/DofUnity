@@ -10,8 +10,9 @@ internal sealed class GunShotSpec
     private GunShotSpec(bool etcFile, bool airMotions = true, bool ratesFile = true, int brokenAirMotion = -1, int attackSpeedBase = 0, bool quickGun = false,
         bool groundChain = false, int brokenGroundMotion = -1, bool feel = false, bool muzzleFlash = false, bool muzzleSmoke = false, bool aimMonsters = false,
         bool formulaBullets = false, bool seedSensitive = false, bool attackSkills = false, int attackRecoveryMs = AttackSkillData.S58RecoveryMs, int attackUnwiredFactor = 1,
-        bool specialShots = false, int boostCoolMs = SpecialShotData.S47CoolMs)
+        bool specialShots = false, int boostCoolMs = SpecialShotData.S47CoolMs, int aliasOwnMp = 0)
     {
+        AliasOwnMp = aliasOwnMp;
         BoostCoolMs = boostCoolMs;
         SpecialShots = specialShots;
         AttackUnwiredFactor = attackUnwiredFactor;
@@ -245,6 +246,22 @@ internal sealed class GunShotSpec
     {
         return new GunShotSpec(true, groundChain: true, attackSkills: true, specialShots: true, boostCoolMs: coolMs);
     }
+
+    /// <summary>
+    /// M5c-1:同 <see cref="WithSpecialShots"/>,但 S48(S46 的别名入口)自己的脚本也带一个 <c>[consume MP]</c>(<paramref name="mp"/>,毫无来由的"干扰数"):
+    /// 别名放出来耗的是被别名的 S46 的耗蓝(只一次),自己脚本里的耗蓝不是答案——缺省世界里 S48 自己没有耗蓝,分不出"只扣来源的"与"来源的再加自己的"。
+    /// </summary>
+    public static GunShotSpec WithSpecialShotsAndAnAliasOwnMp(int mp)
+    {
+        if (mp <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(mp), mp, "干扰数要是正数(不要这个标签用别的规格)");
+        }
+        return new GunShotSpec(true, groundChain: true, attackSkills: true, specialShots: true, aliasOwnMp: mp);
+    }
+
+    /// <summary>M5c-1:S48 自己脚本里的耗蓝(干扰数),缺省 0 = 脚本里没有 <c>[consume MP]</c>(见 <see cref="WithSpecialShotsAndAnAliasOwnMp"/>)。</summary>
+    public int AliasOwnMp { get; }
 
     /// <summary>M5c-1:S47 的冷却(毫秒),缺省 <see cref="SpecialShotData.S47CoolMs"/>。</summary>
     public int BoostCoolMs { get; }
