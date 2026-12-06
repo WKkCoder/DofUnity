@@ -898,16 +898,51 @@ internal static class GunnerAttackCheck
                 }
                 Console.WriteLine("枪的种类 " + table.Count + " 种;装备总数 " + gear.Count + ";房间:怪物 " + monsters + " 只;种子 "
                     + opts.Seed.ToString(CultureInfo.InvariantCulture) + ";主角固定取等级上限(魔法值才放得起各技能)");
-                foreach (int job in SelectedJobs(opts.JobFilter))
-                {
-                    placeholders += AttackJob(assets, data, table, gear, mapPath, sample.Value, job, opts, tally);
-                }
+                placeholders = SumPlaceholders(SelectedJobs(opts.JobFilter), job => AttackJob(assets, data, table, gear, mapPath, sample.Value, job, opts, tally));
             }
         }
-        Console.WriteLine("未接线数据项 " + placeholders + " 个(眩晕、击退、僵直……):已落表、还没有消费者的数据位,只计数不取数");
+        Console.WriteLine(UnwiredLine(placeholders));
         Console.WriteLine("核对 " + tally.Checks + " 项,失败 " + tally.Failures + " 项(用时 " + watch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " 秒)");
         Console.WriteLine(tally.Failures == 0 ? "全部通过" : "有 " + tally.Failures + " 项失败");
         return tally.Failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// 一个职业登记的、仍算占位的未接线数据项个数:只数 <paramref name="job"/> 自己的登记(别的职业的不数),每条按 <see cref="GunnerAttackRules.PlaceholderCount"/> 计
+    /// (<paramref name="find"/> 按技能号取技能定义,读不到给 null)。从 <see cref="AttackJob"/> 里拎出来,让测试用合成登记与合成技能定义直接钉住"按职业数、每条数一次"
+    /// (M5a 验收的存活项 N21:职业过滤被改成恒真时整套测试仍绿,真数据上两个职业的计数各翻倍)。
+    /// </summary>
+    internal static int PlaceholdersOf(IEnumerable<JobRecipeEntry> entries, int job, Func<int, SkillDef?> find)
+    {
+        int placeholders = 0;
+        foreach (JobRecipeEntry e in entries)
+        {
+            if (e.Job == job)
+            {
+                placeholders += GunnerAttackRules.PlaceholderCount(e.Recipe, find(e.Recipe.SkillId));
+            }
+        }
+        return placeholders;
+    }
+
+    /// <summary>
+    /// 各职业的占位数加总(命令末尾那一行"未接线数据项 N 个"的 N):每个职业只调一次 <paramref name="perJob"/>、各数各的、累加(不是取最后一个)。
+    /// 从 <see cref="Run"/> 里拎出来,让测试能钉住累加(M5a 验收的存活项 N20:返回值不累加时整套测试仍绿,真数据上那一行从 N 变成 0)。
+    /// </summary>
+    internal static int SumPlaceholders(IEnumerable<int> jobs, Func<int, int> perJob)
+    {
+        int placeholders = 0;
+        foreach (int job in jobs)
+        {
+            placeholders += perJob(job);
+        }
+        return placeholders;
+    }
+
+    /// <summary>命令末尾那一行:"未接线数据项 N 个……"(命令总是打它,没核对到任何职业时 N 为 0)。</summary>
+    internal static string UnwiredLine(int placeholders)
+    {
+        return "未接线数据项 " + placeholders.ToString(CultureInfo.InvariantCulture) + " 个(眩晕、击退、僵直……):已落表、还没有消费者的数据位,只计数不取数";
     }
 
     /// <summary>一个职业:读技能目录、每种枪造一个格子的会话来源并整套核对;返回这个职业登记的、仍算占位的未接线数据项个数。</summary>
@@ -924,14 +959,7 @@ internal static class GunnerAttackCheck
             return 0;
         }
         SkillCatalog skills = SkillCatalog.Load(data, job);
-        int placeholders = 0;
-        foreach (JobRecipeEntry e in SkillRecipes.Default.AllJobRecipes)
-        {
-            if (e.Job == job)
-            {
-                placeholders += GunnerAttackRules.PlaceholderCount(e.Recipe, skills.Find(e.Recipe.SkillId));
-            }
-        }
+        int placeholders = PlaceholdersOf(SkillRecipes.Default.AllJobRecipes, job, skills.Find);
         Console.WriteLine("  未接线数据项 " + placeholders + " 个");
 
         var picks = new List<GunnerWireCheck.Pick>();
