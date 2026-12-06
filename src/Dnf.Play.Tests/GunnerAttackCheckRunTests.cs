@@ -12,8 +12,13 @@ namespace Dnf.Play.Tests;
 /// 检查命令 <c>gunner-check attack</c> 的入口 <see cref="GunnerAttackCheck.Run"/> 与它在 <c>gunner-check</c> 里的接线:参数校验(在打开数据之前)、子命令分发、
 /// 帮助文本、对读不到数据的目录给出格式完整的失败汇总与退出码 1(每一种读不到各记各的失败,没有"什么也没核对却全部通过")、登记那一行总会打印。
 /// 不读真数据,不联网;终端输出用 <see cref="Console.SetOut"/> 临时截取。
+/// <para>
+/// 放在 <see cref="GlobalStateCollection"/>(不与任何别的测试并行):<see cref="Console.SetOut"/> 改的是全进程的控制台,而别的测试类
+/// (<see cref="GunnerAttackCheckWorldTests"/>、<see cref="GunnerGroundCheckTests"/> 里故意造失败的用例)会经 <c>GunnerShoot.Tally.Check</c> 往控制台写 "[失败]" 行;
+/// 原先的 "ConsoleCapture" 集合只让这几个截获类彼此串行,挡不住它们,偶发把别人的失败行截进来(整套里 <c>GunnerWireCheckRunTests</c> 红过一次)。
+/// </para>
 /// </summary>
-[Collection("ConsoleCapture")]
+[Collection(GlobalStateCollection.Name)]
 public sealed class GunnerAttackCheckRunTests
 {
     private static readonly Regex SummaryLine = new(@"^核对 (\d+) 项,失败 (\d+) 项\(用时 \d+\.\d 秒\)$", RegexOptions.CultureInvariant);

@@ -140,6 +140,7 @@ public class GunnerAttackRegistryTests
             Assert.Equal(-1, stage.DamageRateColumn);
             Assert.Equal(-1, stage.DamageFixedColumn);
             Assert.Equal(-1, stage.EffectIndex);                    // 特效这一版不做
+            Assert.Equal(0, stage.EffectFrame);                     // 没有特效,帧号也是缺省的 0(只落在登记形状里,行为上看不出,这里钉的是登记值)
             Assert.Equal(-1, r.SlideSpeedIndex);                    // 不滑行
             Assert.Equal(-1, r.SlideAccelIndex);
             Assert.Equal(-1, r.ForwardSpeedIndex);
@@ -149,6 +150,7 @@ public class GunnerAttackRegistryTests
             Assert.Null(r.Dive);
             Assert.Null(r.JumpAttack);
             Assert.False(r.AutoChain);
+            Assert.Equal(1, r.ChainFromFrame);                      // 单段没有下一段,接段起点不起行为作用(HeroSkills 先判有没有下一段);这里钉的是登记值
 
             SkillObjectSpec o = Assert.Single(r.Objects);
             Assert.Equal(0, o.Stage);
@@ -227,10 +229,13 @@ public class GunnerAttackRegistryTests
             Assert.Equal(0, stage.DamageFixedColumn);
             Assert.False(stage.Slides);
             Assert.Equal(-1, stage.EffectIndex);
+            Assert.Equal(0, stage.EffectFrame);
             Assert.Empty(r.Objects);
             Assert.Equal(int.MaxValue, r.ChainFromFrame);           // 再按自己的键不接段
             Assert.Equal(-1, r.SlideSpeedIndex);
+            Assert.Equal(-1, r.SlideAccelIndex);                    // 四个滑行下标都钉(S58、S30 的形状测试早就四个都钉,这里原先只钉了两个速度下标)
             Assert.Equal(-1, r.ForwardSpeedIndex);
+            Assert.Equal(-1, r.ForwardAccelIndex);
             Assert.False(r.SlideFollowsHeldDirection);
             Assert.Equal(SkillRateKind.LevelColumn, r.RateSource.Kind);
             Assert.Equal(1, r.RateSource.Column);
@@ -266,6 +271,7 @@ public class GunnerAttackRegistryTests
             Assert.Equal(3, stage.DamageFixedColumn);
             Assert.False(stage.Slides);                             // 原版有一段前冲,这一版不做
             Assert.Equal(-1, stage.EffectIndex);
+            Assert.Equal(0, stage.EffectFrame);
             Assert.Empty(r.Objects);                                // 不放对象
             Assert.Equal(int.MaxValue, r.ChainFromFrame);           // 再按自己的键不接段
             Assert.Equal(-1, r.SlideSpeedIndex);

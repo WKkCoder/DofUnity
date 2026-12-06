@@ -11,8 +11,9 @@ namespace Dnf.Play.Tests;
 /// <summary>
 /// 检查命令 <c>gunner-check wire</c> 的入口 <see cref="GunnerWireCheck.Run"/> 与它在 <c>gunner-check</c> 里的接线:参数校验(在打开数据之前)、子命令分发、
 /// 用法文本与"需要一个子命令"的清单一致、对读不到数据的目录给出格式完整的失败汇总与退出码 1。不读真数据,不联网;终端输出用 <see cref="Console.SetOut"/> 临时截取。
+/// 放在 <see cref="GlobalStateCollection"/>(不与别的测试并行),原因见 <see cref="GunnerAttackCheckRunTests"/>。
 /// </summary>
-[Collection("ConsoleCapture")]
+[Collection(GlobalStateCollection.Name)]
 public sealed class GunnerWireCheckRunTests
 {
     private static readonly Regex SummaryLine = new(@"^核对 (\d+) 项,失败 (\d+) 项\(用时 \d+\.\d 秒\)$", RegexOptions.CultureInvariant);

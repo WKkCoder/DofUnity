@@ -264,6 +264,7 @@ public sealed class GunnerAttackCheckTests
     [InlineData(SkillCastResult.NoMp)]
     [InlineData(SkillCastResult.Busy)]
     [InlineData(SkillCastResult.NotImplemented)]
+    [InlineData((SkillCastResult)(-1))]        // 声明之外的未知结果也红:只有 Cast 一个值是绿(不是"不大于 Cast 的都算")
     public void ACastThatDidNotHappenIsRed(SkillCastResult result)
     {
         AssertOnly(CheckCast(GoodCast with { Result = result }, "T"), "放不出来(结果是 " + result + ")");
@@ -301,6 +302,14 @@ public sealed class GunnerAttackCheckTests
         AssertGreen(CheckCast(GoodCast with { CooldownAfterCast = 9990.0 }, "T"));                                // 刚好少一步:合法
         AssertOnly(CheckCast(GoodCast with { CooldownAfterCast = 9989.0 }, "T"), "短了一步以上");
         AssertOnly(CheckCast(GoodCast with { CooldownAfterCast = 1.0 }, "T"), "短了一步以上");                     // 启动了,但起点离登记值差得远
+    }
+
+    [Fact]
+    public void ARegisteredCooldownThatIsNotPositiveDoesNotDemandThatTheCooldownStarted()
+    {
+        // 槽位的冷却在构造时夹成非负,采样器不会喂负数;这里钉的是判据的写法:登记冷却 ≤ 0 就不要求"冷却启动"(负值也一样,不只是恰为 0);
+        // 负值时另外两条边界照旧:起点 0 比登记值 -1 还长 → 只红"起点还长"那一项,"冷却没有启动"那一项绿
+        AssertOnly(CheckCast(GoodCast with { CooldownAfterCast = 0.0, CooldownMs = -1 }, "T"), "冷却的起点比登记的冷却还长");
     }
 
     // ------------------------------------------------------------------ 被挡住
@@ -407,6 +416,7 @@ public sealed class GunnerAttackCheckTests
         Assert.Equal(2, checks.Count);
         AssertGreen(checks);
         Assert.Equal(2, Objects(none with { CreateMs = 99999, ObjX = -5000.0, ObjZ = 77.0 }, expected: 0).Count);
+        Assert.Equal(2, Objects(none, expected: -1).Count);                                         // 期望个数不为正都算"不期望放对象":负数与 0 一样,只剩个数两项,别的一概不查
         Assert.Equal(3, Objects(GoodObject with { Seen = false }).Count);                         // 期望放对象:个数两项加"读得到"一项,读不到时不再比位置与时刻
     }
 
@@ -621,6 +631,7 @@ public sealed class GunnerAttackCheckTests
     [InlineData(SkillCastResult.Cooldown)]
     [InlineData(SkillCastResult.NoMp)]
     [InlineData(SkillCastResult.NotBound)]
+    [InlineData((SkillCastResult)(-1))]        // 同上:未知结果也红
     public void AMemberKeyThatWasRefusedInTheChainIsRed(SkillCastResult result)
     {
         AssertOnly(CheckCancelAllowed(GoodAllowed with { Press = GoodAllowed.Press with { Result = result } }, AllowedCost, "T"), "链里按成员技能键没有放出来(结果是 " + result + ")");
@@ -639,6 +650,7 @@ public sealed class GunnerAttackCheckTests
         AssertOnly(CheckCancelAllowed(GoodAllowed with { StepAfter = GroundShotStep.Burst }, AllowedCost, "T"), "开枪链没有作废");
         AssertOnly(CheckCancelAllowed(GoodAllowed with { StepAfter = GroundShotStep.Swing1 }, AllowedCost, "T"), "开枪链没有作废");
         AssertOnly(CheckCancelAllowed(GoodAllowed with { ChainActive = true, StepAfter = GroundShotStep.Reload }, AllowedCost, "T"), "开枪链没有作废");
+        AssertOnly(CheckCancelAllowed(GoodAllowed with { StepAfter = (GroundShotStep)(-2) }, AllowedCost, "T"), "开枪链没有作废");   // 比 None 还小的未知步号也不算"没有步":只有 None 一个值算
     }
 
     [Fact]
@@ -732,6 +744,7 @@ public sealed class GunnerAttackCheckTests
         Assert.Equal(GunnerAttackRules.S58HeightMale, ExpectedHeight(JobCombatProfile.GunnerJob));
         Assert.Equal(GunnerAttackRules.S58HeightFemale, ExpectedHeight(JobCombatProfile.FemaleGunnerJob));
         Assert.NotEqual(ExpectedHeight(JobCombatProfile.GunnerJob), ExpectedHeight(JobCombatProfile.FemaleGunnerJob));
+        Assert.Equal(GunnerAttackRules.S58HeightMale, ExpectedHeight(JobCombatProfile.FemaleGunnerJob + 1));       // 只有女枪手那一个职业号取女高,更大的职业号不是(不是"从女枪手起往上都算")
     }
 
     [Fact]

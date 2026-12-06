@@ -162,4 +162,97 @@ public class GunnerAttackStageEndTests
         hero.Update(100, 0, 0);
         Assert.Equal(200, hero.AttackAnimationMs);                         // 主角那边同样按 1(2.0 × 1 × 100 毫秒),两边一致
     }
+
+    // ------------------------------------------------------------------ 取数来源与边界(接力补测:机械扫描存活项里的真缺口,期望都是手算的)
+
+    [Fact]
+    public void TheRecoveryMillisecondsAreReadFromTheNormalModeStaticTableAndNeverTheDuelOne()
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        // 普通表的恢复毫秒 200,决斗场的表写成 900:读成决斗表就会是 100 + 900
+        SkillDef def = GunnerBuffKit.Def(Skill, 1, new[] { 1000, 1000 }, new[] { 0, 0 }, null, new[] { 200 }, new[] { new[] { 0 } }, duelStatics: new[] { 900 });
+        var (skills, slot) = Book(Recipe(new[] { Strike(2, 1) }, HoldFromFrame(0, SkillHoldKind.FromFrameStart, 1)), def);
+        Assert.Equal(SkillCastResult.Cast, skills.Cast(slot, hero));
+        Assert.Equal(300.0, hero.SkillStateEndMs);                         // 第 1 帧 100 毫秒墙钟 + 普通表的 200
+    }
+
+    [Theory]
+    [InlineData(1, 1000, 100200.0)]    // 挥击千分 1:(1 ÷ 1000) ÷ 主角倍率 1 = 0.001 → 第 1 帧的 100 动画毫秒折成 100000 毫秒墙钟,加恢复 200 × 1000 ÷ 1000
+    [InlineData(2, 1000, 50200.0)]     // 挥击千分 2:0.002 → 100 ÷ 0.002 = 50000,加 200
+    [InlineData(1000, 1, 200100.0)]    // 收枪千分 1:恢复 200 × 1000 ÷ 1 = 200000,加第 1 帧的 100(挥击千分 1000:系数 1)
+    [InlineData(1000, 2, 100100.0)]    // 收枪千分 2:恢复 200 × 1000 ÷ 2 = 100000,加 100
+    public void AShotPlanPermilleOfOneOrTwoIsAValueAndNotAMissingAnswer(int swingPermille, int reloadPermille, double expectedEnd)
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        SkillRecipe recipe = Recipe(new[] { Strike(2, 1) }, HoldFromFrame(0, SkillHoldKind.FromFrameStart, 1)).WithRateSource(SkillRateSource.FromSwingPermille());
+        var (skills, slot) = Book(recipe, Def(0));
+        skills.ShotPlanProbe = _ => new GroundShotPlan(5, 0, 0, swingPermille, reloadPermille);        // 方案的两个千分最小合法值是 1,不是"没有答案"(没有答案才取中性 1000)
+        Assert.Equal(SkillCastResult.Cast, skills.Cast(slot, hero));
+        Assert.Equal(expectedEnd, hero.SkillStateEndMs);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-0.5)]
+    public void ANonPositiveHeroAnimationRateCountsAsOneInTheStateEndInstant(double heroRate)
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        hero.AttackAnimationRate = heroRate;                               // 真实的会话里这个倍率恒为正(攻速 S ÷ 1000);这里钉的是折算那一步自己的兜底
+        // [level info] 第 0 列 100 → 变速系数 1 + 100 × 0.01 = 2.0
+        SkillRecipe recipe = Recipe(new[] { Strike(2, 1) }, HoldFromFrame(0, SkillHoldKind.FromFrameStart, 1)).WithRateSource(SkillRateSource.FromLevelColumn(0));
+        var (skills, slot) = Book(recipe, Def(100));
+        Assert.Equal(SkillCastResult.Cast, skills.Cast(slot, hero));
+        Assert.Equal(250.0, hero.SkillStateEndMs);                         // 主角倍率不为正按 1:有效倍率 1 × 2.0 → 第 1 帧 100 动画毫秒折成 50 毫秒墙钟,加恢复 200
+    }
+
+    [Fact]
+    public void AZeroRateScaleCountsAsOneInTheStateEndInstantJustLikeANegativeOne()
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        hero.AttackAnimationRate = 2.0;
+        // [level info] 第 0 列 −100 → 变速系数 1 + (−100) × 0.01 = 0(恰为零,不为正:前面那条用的是 −0.5,碰不到这一点)
+        SkillRecipe recipe = Recipe(new[] { Strike(2, 1) }, HoldFromFrame(0, SkillHoldKind.FromFrameStart, 1)).WithRateSource(SkillRateSource.FromLevelColumn(0));
+        var (skills, slot) = Book(recipe, Def(-100));
+        Assert.Equal(SkillCastResult.Cast, skills.Cast(slot, hero));
+        Assert.Equal(250.0, hero.SkillStateEndMs);                         // 系数 0 按 1:有效倍率 2.0 × 1 → 50 毫秒墙钟 + 恢复 200;按 0 折算会回到倍率 1(300)
+        hero.Update(100, 0, 0);
+        Assert.Equal(200, hero.AttackAnimationMs);
+    }
+
+    [Fact]
+    public void AHoldWithoutAFrameNumberStartsFromFrameZero()
+    {
+        Assert.Equal(0, new SkillStageHold(0, SkillHoldKind.FromFrameStart, 0).Frame);          // 不写帧号 = 第 0 帧
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        var body = new SkillBodyHitSpec(chains: Array.Empty<SkillKeyChain>(), holds: new[] { new SkillStageHold(0, SkillHoldKind.FromFrameStart, 0) });
+        var (skills, slot) = Book(Recipe(new[] { Strike(2, 1) }, body), Def(0));
+        Assert.Equal(SkillCastResult.Cast, skills.Cast(slot, hero));
+        Assert.Equal(200.0, hero.SkillStateEndMs);                         // 第 0 帧从 0 毫秒起,结束时刻就是恢复毫秒 200;缺省成第 1 帧会是 300
+    }
+
+    [Theory]
+    [InlineData(-1.0, false)]          // 没设:不保持
+    [InlineData(0.0, false)]           // 结束时刻 0:状态计时器 0 不小于 0,不保持
+    [InlineData(0.5, true)]            // 不足 1 毫秒的结束时刻也是"已设":计时器 0 < 0.5,还在保持
+    [InlineData(1.0, true)]
+    public void AFromFrameStartHoldLastsWhileTheStateTimerIsBelowTheEndInstantEvenWhenItIsUnderOneMillisecond(double endMs, bool holding)
+    {
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        var (skills, _) = Book(Recipe(new[] { Strike(2, 1) }, HoldFromFrame(0, SkillHoldKind.FromFrameStart, 1)), Def(0));
+        Assert.True(hero.BeginSkillMotion(Skill, 2, 0.0, 0.0, endMs: endMs));
+        Assert.Equal(0, hero.MotionMs);
+        Assert.Equal(holding, skills.Holding(hero));
+    }
 }

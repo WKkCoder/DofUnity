@@ -130,6 +130,9 @@ public class GunnerAttackRulesTests
     [InlineData(1000, 0.0, 1.0)]       // 主角倍率不为正按 1
     [InlineData(1000, -1.0, 1.0)]
     [InlineData(820, 0.0, 0.82)]
+    [InlineData(1, 1.0, 0.001)]        // 千分 1 是最小的正值:就是 1,不按"没有"当成 1000(1 ÷ 1000 ÷ 1)
+    [InlineData(1, 2.0, 0.0005)]       // 1 ÷ 1000 ÷ 2
+    [InlineData(2, 1.0, 0.002)]
     public void TheSwingRateScaleDividesThePermilleOutOfTheHeroRateSoItIsNotCountedTwice(int swingPermille, double heroRate, double expected)
     {
         Assert.Equal(expected, SkillRateRules.SwingRateScale(swingPermille, heroRate), 12);
@@ -178,6 +181,14 @@ public class GunnerAttackRulesTests
     {
         // 表只有 3 列:第 9 列读不到(0),系数 1.0——读不到就不变速
         Assert.Equal(1.0, SkillRateRules.RateScaleOf(SkillRateSource.FromLevelColumn(9), LevelDef(), 2, 700, 0.7), 12);
+    }
+
+    [Fact]
+    public void TheLevelColumnRateReadsTheNormalModeTableAndNeverTheDuelTable()
+    {
+        // 普通表第 1 列 20 → 1.20;决斗场的表第 1 列 60 → 读成 1.60 就是读错了表(决斗表只在 [pvp] … [/pvp] 里)
+        SkillDef def = GunnerBuffKit.Def(900003, 1, null, null, null, null, new[] { new[] { 10, 20, 30 } }, duelLevelRows: new[] { new[] { 10, 60, 30 } });
+        Assert.Equal(1.20, SkillRateRules.RateScaleOf(SkillRateSource.FromLevelColumn(1), def, 1, 700, 0.7), 12);
     }
 
     // ------------------------------------------------------------------ SkillRateSource 的构造
@@ -271,6 +282,15 @@ public class GunnerAttackRulesTests
     public void TheHitCapItemCountsAsAPlaceholderOnlyWhenItsValueIsAboveOne(int cap, int expected)
     {
         SkillDef def = StaticDef(5, 6, 7, cap);
+        Assert.Equal(expected, GunnerAttackRules.PlaceholderCount(WithItems(Four), def));
+    }
+
+    [Theory]
+    [InlineData(1, 5, 3)]    // 普通表次数上限 1(不算占位)、决斗场的表 5:读普通表得 3 项;读成决斗表会变成 4
+    [InlineData(5, 1, 4)]    // 普通表 5(算占位)、决斗场的表 1:读普通表得 4 项;读成决斗表会变成 3
+    public void TheHitCapItemReadsTheNormalModeStaticTableAndNeverTheDuelTable(int normalCap, int duelCap, int expected)
+    {
+        SkillDef def = GunnerBuffKit.Def(900004, 1, null, null, null, new[] { 5, 6, 7, normalCap }, new[] { new[] { 1, 1, 1 } }, duelStatics: new[] { 5, 6, 7, duelCap });
         Assert.Equal(expected, GunnerAttackRules.PlaceholderCount(WithItems(Four), def));
     }
 
