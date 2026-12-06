@@ -78,6 +78,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 神枪手线 M5a:GunShotSpec 追加的 WithAttackSkills* 规格与 GunnerShapedFixture 里调用的 AddAttackSkillData / AddAttackSkillCatalog / AttackSkillEtcMotions
+         都在这个文件里(合成数据 AttackSkillData 与夹具的 partial 部分);上面两个文件已经引用它,不链进来就编不过。只依赖上面的 GunnerShapedFixture、TestData。单独成组,别的线加链接时互不挨着 -->
+    <Compile Include="..\Dnf.Play.Tests\GunnerShapedFixture.AttackSkills.cs" Link="GunnerShapedFixture.AttackSkills.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- G-2b(开枪日志):宿主取走开枪日志的测试要造一局真的枪手形房间会话(GunnerLookWorld,与 Play 层测试共用);依赖上面的 GunnerShapedFixture、GunShotSpec、HostedRoomFixture、TestData。单独成组,别的线加链接时互不挨着 -->
     <Compile Include="..\Dnf.Play.Tests\GunnerLookWorld.cs" Link="GunnerLookWorld.cs" />
   </ItemGroup>
