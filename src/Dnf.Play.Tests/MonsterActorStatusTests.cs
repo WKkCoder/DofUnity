@@ -143,6 +143,23 @@ public class MonsterActorStatusTests
         Assert.Equal((double)expectedMs, m.ControlRemainingMs);
     }
 
+    [Fact]
+    public void AStatusLevelOfZeroIsLiftedToLevelOneBeforeTheTableIsReadEvenWhenTheTableHasOnlyOneLevel()
+    {
+        // 最高等级只有 1 的表:一级取"满级值"(6 秒,怪物折半 → 3000);零级若不先抬到 1 就会落到"一级值"(3 秒 → 1500)
+        var power1 = new float[ActiveStatusTable.KindCount * 2];
+        power1[(int)ActiveStatusKind.Stun * 2] = 3f;
+        power1[(int)ActiveStatusKind.Stun * 2 + 1] = 6f;
+        ActiveStatusTable oneLevel = ActiveStatusTable.Synthetic(1, new int[ActiveStatusTable.KindCount], power1, new float[ActiveStatusTable.KindCount * 2], null, 1f, 1f, 400, 0f, 0f, 0f);
+        using var arena = Arena(new[] { 700 });
+        MonsterActor m = Monster(arena);
+        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Stun, level: 0, duration: 0), oneLevel, 0.0));
+        Assert.Equal(3000.0, m.ControlRemainingMs);
+        m.ClearStatus();
+        Assert.Equal(ActiveStatusApply.Applied, m.ApplyStatus(Entry(ActiveStatusKind.Stun, level: 1, duration: 0), oneLevel, 0.0));
+        Assert.Equal(3000.0, m.ControlRemainingMs);                          // 零级与一级同值
+    }
+
     [Theory]
     [InlineData(ActiveStatusKind.Stun, 3000)]
     [InlineData(ActiveStatusKind.Freeze, 2000)]
