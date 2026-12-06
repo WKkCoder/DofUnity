@@ -781,7 +781,7 @@ internal static partial class GunnerStatusCheck
             throw new SampleFailed("清空之前两只怪物应都处于受控");
         }
         q.S.ClearMonsterStatuses();
-        return (death, ObserveClear(q.M(0), q.M(1)));
+        return (death, ObserveClear(q.S.Monsters));
     }
 
     /// <summary>怪物此刻集合里的状态个数(没建过集合是 0)。</summary>
@@ -802,6 +802,15 @@ internal static partial class GunnerStatusCheck
     internal static ClearObs ObserveClear(MonsterActor first, MonsterActor second)
     {
         return new ClearObs(first.ControlLocked, second.ControlLocked, ActiveCountOf(first), ActiveCountOf(second), first.IsAlive, second.IsAlive);
+    }
+
+    /// <summary>
+    /// 会话里头两只怪物(摆放顺序,<paramref name="monsters"/> 的第 0 只与第 1 只)的清空观察:第一位读第 0 只、第二位读第 1 只(与 <see cref="Probe.M"/> 的下标同一个)。
+    /// 单抽出来是为了把"读哪两只"这条接线单独钉住:合成世界里清空之后两只怪物没有差别,读串了(两位都读同一只)看不出来,要拿两只状态各不相同的怪物直接测。
+    /// </summary>
+    internal static ClearObs ObserveClear(IReadOnlyList<MonsterActor> monsters)
+    {
+        return ObserveClear(monsters[0], monsters[1]);
     }
 
     // ------------------------------------------------------------------ 采样:载荷流程与默认路径(走真实的会话链路)

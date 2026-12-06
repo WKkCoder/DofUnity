@@ -124,6 +124,17 @@ public sealed class GunnerStatusKGapTests
     }
 
     [Fact]
+    public void TheClearRecordOfASessionReadsItsFirstMonsterAsTheFirstAndItsSecondAsTheSecond()
+    {
+        (RoomCombatTests.Arena arena, _, _) = LockedAndDead();
+        using (arena)
+        {
+            // 会话里第 0 只活着受控、第 1 只已死不受控:两位读串(都读第 0 只或都读第 1 只)、前后调换,六位里都有不同
+            Assert.Equal(new ClearObs(true, false, 1, 0, true, false), ObserveClear(arena.Session.Monsters));
+        }
+    }
+
+    [Fact]
     public void TheDeathRecordReadsTheDeadOnesThreeBitsAndTheOthersLockedAndRemainingTimeApart()
     {
         (_, MonsterActor locked, MonsterActor dead) = LockedAndDead();
