@@ -419,6 +419,17 @@ public sealed class GunnerSpecialCheckTests
         Assert.True(f.SawSwing1 && f.SawBurst && f.SawSwing2 && f.SawFinisher && f.SawReload && f.OrderOk);
     }
 
+    /// <summary>"没挪位"与"没转身"两个布尔各回各的事实字段;用一真一假的不对称样本钉住(两个都真或都假看不出两个字段被调换)。</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ThePositionAndFacingFlagsGoToTheirOwnFactsAndAreNeverSwapped(bool pos, bool face)
+    {
+        ChainFacts f = Derive(Tl(Rep((S2, 2), (Fi, 2), (No, 1)), pos: pos, face: face));
+
+        Assert.Equal((pos, face), (f.PositionKept, f.FacingKept));
+    }
+
     [Fact]
     public void TheStepSequenceIsOrderOkOnlyWhenItNeverGoesBackAndNeverBreaksInTheMiddle()
     {
