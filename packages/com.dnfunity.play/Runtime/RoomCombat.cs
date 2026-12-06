@@ -2715,6 +2715,7 @@ namespace Dnf.Play
         private void ResolveHits()
         {
             TownHero hero = _room.Hero;
+            StepAuxHold(hero);      // 技能的保持阶段(M5b-1,RoomCombat.AuxHold.cs):打断检查与交接缝,放在这一步的命中判定之前
             BodyKeyFlags(hero);
             ApplyKeyFlags(hero);
             StepBodyHit(hero);
@@ -2799,6 +2800,10 @@ namespace Dnf.Play
 
         private void EvaluateFrame(TownHero hero, int frame)
         {
+            if (AuxHoldState != AuxHoldPhase.None)
+            {
+                return;             // 保持阶段(M5b-1)里不再有新的命中结算:沿用这一击已经打中的名单,主角停在末帧等交接
+            }
             List<Aabb> strike = _boxes.At(hero, frame);
             if (strike.Count == 0)
             {
@@ -2814,6 +2819,7 @@ namespace Dnf.Play
                 {
                     _hitThisSwing.Add(m);
                     Strike(hero, m, hit);
+                    NoteAuxHoldHit(hero, m);   // 带保持规格的技能(S31):命中结算后怪物仍存活就进保持阶段(M5b-1;只有主角本体攻击框的命中走到这里)
                 }
             }
             // 可破坏物件:同一套攻击框与受击框相交判定;打碎了的不再挨打(证据 E-126)

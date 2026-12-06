@@ -178,5 +178,42 @@ namespace Dnf.Play
             copy.OriginSkillId = originSkillId;
             return copy;
         }
+
+        /// <summary>
+        /// 保持规格(神枪手线 M5b-1,E-595、E-622):配了它的配方,放出去之后<b>本次施放的第一个被身体命中击中、命中结算后仍存活的怪物</b>会让主角进入保持阶段
+        /// (<see cref="RoomCombatSession"/> 的保持阶段机):技能的结束推迟、主角停在末帧,满了最短保持毫秒才调一次交接缝(<see cref="IAuxCastHandover"/>)。
+        /// null = 没有保持阶段(缺省,既有配方全是,行为与以前逐位一致)。目前只有 S31 配(S30 不配)。
+        /// </summary>
+        public SkillHoldSpec Hold { get; private set; }
+
+        /// <summary>复制一份并写上保持规格(不能为空;不保持就不要调这个方法;不影响原配方对象)。</summary>
+        public SkillRecipe WithHold(SkillHoldSpec hold)
+        {
+            SkillRecipe copy = (SkillRecipe)MemberwiseClone();
+            copy.Hold = hold ?? throw new ArgumentNullException(nameof(hold));
+            return copy;
+        }
+    }
+
+    /// <summary>
+    /// 技能的保持阶段规格(神枪手线 M5b-1):不可变。与 <see cref="SkillStageHold"/> 不是一回事——后者是"某一段动画播完后占着主角到状态计时器的某个毫秒数",
+    /// 这里是"整次施放里打中了东西之后,占着主角至少这么久,到点问交接缝"。
+    /// </summary>
+    public sealed class SkillHoldSpec
+    {
+        public SkillHoldSpec(int minHoldMs)
+        {
+            if (minHoldMs <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(minHoldMs), "最短保持毫秒要是正数");
+            }
+            MinHoldMs = minHoldMs;
+        }
+
+        /// <summary>
+        /// 最短保持毫秒:从进入保持阶段那一刻起(会话墙钟),过了这么久的第一步就问交接缝。S31 是 200(客户端状态 0x14 里"状态计时 ≥ 200 毫秒即离开"的代码立即数,
+        /// <see cref="GunnerAttackRules.S31MinHoldMs"/>)。
+        /// </summary>
+        public int MinHoldMs { get; }
     }
 }

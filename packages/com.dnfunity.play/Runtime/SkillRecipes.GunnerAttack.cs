@@ -22,6 +22,8 @@ using Dnf.Game;
 //   · S30 前冲的速度类千分(原版乘一个约等于攻速倍率的系数,这一版不乘,占位)、前冲期间的怪物碰撞(只查可走区)、联网远端主角的前冲;S30 第 2 列的去向(原版存进枪手侧没有读者的参数格,只落表,类别 ReservedColumn);
 //   · 把技能号写进射击链子弹的出身(HeroShotOrigin.SkillId)——取消链放技能不改子弹出身。M5b-1 起只有 S31 的身体命中带出身技能号(SkillRecipe.OriginSkillId = 它自己的号,E-598,
 //     S25 的技能白名单里有它);S58、S33、S30 的命中仍走缺省出身(技能号 0),技能放出去的对象与子弹也不受影响;
+//   · S31 保持阶段里的怪物控制(按进状态 9、两个受保护字节标志、松开时 200 毫秒的位置补间与放回受击状态 4、辅助体挂接、动作第 2 帧重播)与连射(状态 0x1a):占位,只记账;
+//     "吃控制类、不免疫"两条判断取"命中后仍存活";被动附加体(叠层增益)不做,它只在离开 0x1a 时才挂(M5e-1);
 //   · 技能栏图标在链里亮起(界面仍按 TownHero.CanBeginSkill 变灰);音效、枪口火光与特效图层(S58 对象自己的动画照常播)。
 namespace Dnf.Play
 {
@@ -94,6 +96,12 @@ namespace Dnf.Play
         /// 命令行检查按这张表打"部分实现 K 条(缺连射:S31)"。内容字面钉在测试里,改这里要有意识地同步改测试。
         /// </summary>
         public static IReadOnlyList<string> PartialSkillLabels { get; } = Array.AsReadOnly(new[] { "S31" });
+
+        /// <summary>
+        /// S31 保持阶段的最短保持毫秒:状态 0x14 里"状态计时 ≥ 200 毫秒即离开"的代码立即数(E-595、E-622;M5b-1,<see cref="SkillHoldSpec.MinHoldMs"/>)。
+        /// S30 不挂保持规格,不用它。
+        /// </summary>
+        public const int S31MinHoldMs = 200;
 
         /// <summary>S30 前冲所在的段(单段配方,第 0 段)。</summary>
         public const int S30LungeStage = 0;
@@ -276,8 +284,11 @@ namespace Dnf.Play
         /// (原版里它直接取 S30 的技能信息与等级,不是自己的),<b>没有前冲</b>(S31 从不位移);所以配方是 S30 的形状 + <see cref="SkillRecipe.TableSkillId"/> = S30 的技能号:
         /// 所有"等级列"取数(伤害、动画变速、怪物状态载荷)用 S30 的 .skl 与 S30 学到的等级,耗蓝与冷却是 S31 自己的;S30 没学会时 S31 放不出(<see cref="SkillCastResult.NotBound"/>)。
         /// 身体命中带出身技能号(<see cref="SkillRecipe.OriginSkillId"/> = S31 自己的号,E-598):S25 的技能白名单里有 S31,M4 的白名单条件因此对它的命中生效(S30、S58、S33 不记)。
+        /// 带保持规格(<see cref="SkillRecipe.Hold"/>,最短 <see cref="GunnerAttackRules.S31MinHoldMs"/> 毫秒):打中了仍存活的怪物就进保持阶段,满时间后问交接缝(<see cref="IAuxCastHandover"/>),
+        /// 默认交接口(<see cref="AuxCastHandovers.EndDirectly"/>)不接手、直接结束技能回站立——连射(状态 0x1a)接上之前,这就是 S31 的全部效果。
         /// <paramref name="skillId"/> 是 S31 自己的技能号,<paramref name="tableSkillId"/> 是被借的 S30 的技能号。
-        /// 不做:连射阶段(状态 0x1a,归神枪手线 M5e-1)、技能结束时的被动附加体(叠层增益,归统一钩子批,M5e-1)。
+        /// 不做:连射阶段(状态 0x1a,归神枪手线 M5e-1)、技能结束时的被动附加体(叠层增益,归统一钩子批,M5e-1;被动附加体只在离开 0x1a 时才挂,所以保持满了直接结束的这条路上本来就没有它)。
+        /// 保持阶段里怪物被按进状态 9、两个受保护字节标志、松开时的目标补间与放回受击状态、辅助体挂接、动作第 2 帧重播都是占位(只记账,不碰怪物与动画)。
         /// </summary>
         public static SkillRecipe GunnerAttackS31(int skillId, int tableSkillId)
         {
@@ -292,7 +303,8 @@ namespace Dnf.Play
                 .WithRateSource(SkillRateSource.FromLevelColumn(GunnerAttackRules.S30RateColumn))
                 .WithUnwired(new UnwiredColumn(false, GunnerAttackRules.S30ReservedColumn, UnwiredCategory.ReservedColumn))
                 .WithTableSkill(tableSkillId)
-                .WithOriginSkill(skillId);
+                .WithOriginSkill(skillId)
+                .WithHold(new SkillHoldSpec(GunnerAttackRules.S31MinHoldMs));
         }
     }
 }

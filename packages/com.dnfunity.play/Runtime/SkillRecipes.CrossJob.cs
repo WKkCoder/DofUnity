@@ -304,7 +304,11 @@ namespace Dnf.Play
         public GunnerShotCancelClass ShotCancel { get; }
     }
 
-    internal readonly struct JobSkillKey : IEquatable<JobSkillKey>
+    /// <summary>
+    /// (职业, 技能号)这一对:登记表按它找职业专属的配方。神枪手线 M5b-1 起公开(原先是包内的):交接缝的上下文(<see cref="AuxCastHandoverContext.Mode"/>)用它标出"是哪个职业的哪个技能进的保持阶段"。
+    /// 值类型,相等与散列按两个整数。
+    /// </summary>
+    public readonly struct JobSkillKey : IEquatable<JobSkillKey>
     {
         public JobSkillKey(int job, int skillId)
         {
