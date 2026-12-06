@@ -235,6 +235,7 @@ namespace Dnf.Play
 
             PollKills();                                // 旧房间里最后一刻死的怪,在换掉观察者之前交完
             RoomCombatSession old = _room;
+            old.ClearMonsterStatuses();                 // 旧房间里怪物身上的冰冻、眩晕到此为止(MS-1:换房间清空)
             old.DrainSounds(_carriedSounds);            // 旧房间还没交给画面的声音留着,下一次 DrainSounds 先给
             if (entry.HasValue)
             {

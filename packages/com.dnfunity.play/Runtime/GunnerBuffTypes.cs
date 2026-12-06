@@ -92,24 +92,24 @@ namespace Dnf.Play
         /// <summary>第二次爆炸的攻击力比率。</summary>
         SecondExplosionRate,
 
-        /// <summary>冰冻等级。</summary>
+        /// <summary>冰冻等级(神枪手线 MS-1 起有消费者:子弹命中折成怪物身上的冰冻,<see cref="MonsterStatusRules"/>;不再算占位)。</summary>
         FreezeLevel,
 
-        /// <summary>冰冻几率。</summary>
+        /// <summary>冰冻几率(同上,MS-1 起有消费者)。</summary>
         FreezeChance,
 
-        /// <summary>冰冻持续时间。</summary>
+        /// <summary>冰冻持续时间(同上,MS-1 起有消费者)。</summary>
         FreezeDuration,
 
         // ---- 以下是神枪手线 M5a(主动技能第一批)追加的类别词:加在末尾,既有数值不变 ----
 
-        /// <summary>眩晕几率(命中侧的消费者没读到、怪物侧没有眩晕机制)。</summary>
+        /// <summary>眩晕几率(神枪手线 MS-1 起有消费者:身体命中折成怪物身上的眩晕,<see cref="MonsterStatusRules"/>;不再算占位)。</summary>
         StunChance,
 
-        /// <summary>眩晕等级。</summary>
+        /// <summary>眩晕等级(同上,MS-1 起有消费者)。</summary>
         StunLevel,
 
-        /// <summary>眩晕持续时间。</summary>
+        /// <summary>眩晕持续时间(同上,MS-1 起有消费者)。</summary>
         StunDuration,
 
         /// <summary>击退时间比率。</summary>
