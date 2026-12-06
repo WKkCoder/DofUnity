@@ -23,14 +23,32 @@ namespace Dnf.Play
     /// 登记仍用 <see cref="UnwiredColumn"/> 记列号与类别词(S05 在持有物规格的列表里、S33 在配方的登记项里),本类认得其中的六个类别词(冰冻三项、眩晕三项),
     /// 这六项从此不再算"未接线占位"(<see cref="IsWired"/>)。
     /// <para>
-    /// 量纲读法(全部【占位】,没有原版数据对拍):几率列按百分数读(写 1000 是必中,与 .atk 状态槽同一约定,<see cref="ActiveStatusFormulas.CertainProbability"/>);
-    /// 等级列直接当状态等级;持续列按毫秒读。折叠时几率不是正数的状态不产生槽(0 恒不挂上、负数也不当绝对值用,同时不消耗随机数);
+    /// 量纲读法(MS-1-F2 R1 按 N-14 读通):几率列是千分数,槽里的几率(百分数浮点,与 .atk 状态槽同一单位)= 列值 × <see cref="ChanceColumnScale"/>(0.1),
+    /// 所以掷骰成功的概率 = 列值 ÷ 1000,列值 10000 恰好折出 <see cref="ActiveStatusFormulas.CertainProbability"/>(1000,必中的哨兵值);
+    /// 等级列直接当状态等级;持续列按毫秒读(持续列的毫秒读法仍是【占位】,没有原版数据对拍)。折叠时几率列不是正数的状态不产生槽(0 恒不挂上、负数也不当绝对值用,同时不消耗随机数);
     /// 等级与持续为负时按 0(0 的持续取数值表里的默认秒数,与 <see cref="ActiveStatusSet.Apply"/> 同一规则;折出来等级为 0 的槽对怪物不生效——
     /// 怪物一侧的施加与命中结算掷骰都先拒掉它,见 <see cref="MonsterActor.ApplyStatus"/>,MS-1-F2 R3)。
     /// </para>
     /// </summary>
     public static class MonsterStatusRules
     {
+        /// <summary>
+        /// 几率列换成槽里几率(百分数)的比例:客户端读 [level info] 的几率列时乘一个 float 常量 0.1 存成百分数浮点(N-14,静态读码),
+        /// 命中结算再把"槽里几率 × 100.0"当上限去掷 <c>rand % 10000</c>——所以列值是千分数(500 → 50%)。
+        /// </summary>
+        public const float ChanceColumnScale = 0.1f;
+
+        /// <summary>
+        /// 几率列的整数值 → 槽里的几率(百分数浮点):按"列值先升成 double、乘 <see cref="ChanceColumnScale"/> 也升成的 double、再落成 float"算——
+        /// 乘的是原版那个 float 常量 0.1(0.100000001490116…),不是真正的十分之一:不能写成 <c>column / 10f</c>(在 9、13、18 等 1999 个整数上与乘法差一位)。
+        /// 整数乘一个 24 位的 float 常量在 double 里是精确的、只落一次 float,所以与 float 乘法 <c>column * 0.1f</c> 对所有 |列值| ≤ 2^24 逐位相同(测试里穷举 −20000 到 20000 钉住)。
+        /// 列值 10000 恰得 1000f(必中的哨兵值)。
+        /// </summary>
+        public static float ChanceFromColumn(int column)
+        {
+            return (float)((double)column * (double)ChanceColumnScale);
+        }
+
         /// <summary>一族状态的三个类别词:种类,以及几率、等级、持续各自的类别词。</summary>
         private readonly struct Family
         {
@@ -105,7 +123,7 @@ namespace Dnf.Play
                     continue;
                 }
                 (entries ?? (entries = new List<ActiveStatusEntry>())).Add(
-                    ActiveStatusEntry.Create(f.Kind, chance, Math.Max(0, values[levelAt]), Math.Max(0, values[durationAt])));
+                    ActiveStatusEntry.Create(f.Kind, ChanceFromColumn(chance), Math.Max(0, values[levelAt]), Math.Max(0, values[durationAt])));
             }
             return entries == null ? Array.Empty<ActiveStatusEntry>() : entries.ToArray();
         }

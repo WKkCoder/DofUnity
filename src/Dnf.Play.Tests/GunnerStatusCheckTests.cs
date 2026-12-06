@@ -77,6 +77,9 @@ public sealed class GunnerStatusCheckTests
         Assert.Equal(10, LevelGapUp);
         Assert.Equal(50.0, LevelBasePercent);
         Assert.Equal((40, 7, 900), (FoldChance, FoldLevel, FoldDuration));
+        Assert.Equal(4.0f, FoldChanceExpected);                 // 几率列合成值 40 折出的槽里几率:千分数 ×0.1 = 4.0(字面写死,不从产品的换算函数取)
+        Assert.Equal(1e-6, DimensionMargin);                    // 量纲取样的掷骰余量与封顶:阈值 ∓ 1e-6、封顶 0.999999
+        Assert.Equal(0.999999, DimensionRollCap);
         Assert.Equal(1e-6, Epsilon);
         Assert.Equal(new[] { 40, 80, 120, 170, 230, 300, 380 }, DefaultStunGaps);
         Assert.Equal(new[] { 220, 300, 380 }, DefaultFreezeGaps);
@@ -796,5 +799,166 @@ public sealed class GunnerStatusCheckTests
         RedWith(CheckClear(good with { SecondActive = 1 }, "x"), "没有清空");
         RedWith(CheckClear(good with { FirstAlive = false }, "x"), "死活");
         RedWith(CheckClear(good with { SecondAlive = false }, "x"), "死活");
+    }
+    // ------------------------------------------------------------------ 几率列的量纲(MS-1-F2 R1)
+
+    private static ChanceDimObs Dim(int raw, bool below, bool above) => new ChanceDimObs(2, "S33", 1, raw, below, above);
+
+    /// <summary>诚实的样本:列值 ÷ 1000 是成功概率;阈值之下必挂、之上必不挂;阈值不小于 1(列值 ≥ 1000)时两侧都挂。</summary>
+    private static List<ChanceDimObs> GoodDim() => new()
+    {
+        Dim(1, true, false), Dim(10, true, false), Dim(250, true, false), Dim(500, true, false), Dim(999, true, false), Dim(1000, true, true), Dim(10000, true, true),
+    };
+
+    /// <summary>按"几率读成列值的 factor 倍(百分数)"造出的观察:几率 = 列值 × factor 个百分点,掷骰值取判据自己的两个边界掷骰;<c>factor = 0.1</c> 就是对的读法。</summary>
+    private static List<ChanceDimObs> Misread(double factor)
+    {
+        return GoodDim().Select(g =>
+        {
+            double chance = Math.Min(g.RawColumn * factor / 100.0, 1.0);
+            (double below, double above) = DimensionRolls(g.RawColumn);
+            return Dim(g.RawColumn, below < chance, above < chance);
+        }).ToList();
+    }
+
+    [Fact]
+    public void TheExpectedChanceIsTheColumnOverOneThousandAndTheTwoRollsSitOneMillionthEitherSideOfItCappedBelowOne()
+    {
+        Assert.Equal(0.5, ExpectedChance(500));
+        Assert.Equal(0.001, ExpectedChance(1));
+        Assert.Equal(1.0, ExpectedChance(1000));
+        Assert.Equal(10.0, ExpectedChance(10000));
+        foreach ((int raw, double below, double above) in new[]
+        {
+            (500, 0.499999, 0.500001), (1, 0.000999, 0.001001), (999, 0.998999, 0.999001),
+            (1000, 0.999999, 0.999999),         // 阈值恰为 1:两侧都封顶
+            (1001, 0.999999, 0.999999), (10000, 0.999999, 0.999999),
+        })
+        {
+            (double b, double a) = DimensionRolls(raw);
+            Assert.Equal(below, b, 12);
+            Assert.Equal(above, a, 12);
+        }
+    }
+
+    [Fact]
+    public void TheDimensionCriterionIsGreenForTheHandComputedHonestSamplesAndAnEquivalentModelOfTheCorrectReading()
+    {
+        Green(CheckChanceDimension(GoodDim(), "x"));
+        Assert.Equal(GoodDim(), Misread(0.1));            // 对的读法(列值 ×0.1 个百分点)造出的观察与手写的好样本逐项相同
+        Assert.Equal((0, 0), DimensionMismatches(GoodDim()));
+    }
+
+    [Fact]
+    public void AnySingleSampleSideThatIsFlippedTurnsTheMatchingSideRed()
+    {
+        for (int i = 0; i < GoodDim().Count; i++)
+        {
+            List<ChanceDimObs> below = GoodDim();
+            below[i] = below[i] with { LandedJustBelow = !below[i].LandedJustBelow };
+            RedWith(CheckChanceDimension(below, "x"), "阈值之下的掷骰没有挂上");
+            Assert.Equal((1, 0), DimensionMismatches(below));
+
+            List<ChanceDimObs> above = GoodDim();
+            above[i] = above[i] with { LandedJustAbove = !above[i].LandedJustAbove };
+            RedWith(CheckChanceDimension(above, "x"), "阈值之上的掷骰结果不对");
+            Assert.Equal((0, 1), DimensionMismatches(above));
+        }
+    }
+
+    [Fact]
+    public void ReadingTheColumnAsAPercentageOrTooLargeAFactorIsRedOnTheAboveSideOnly()
+    {
+        foreach (double factor in new[] { 1.0, 0.2 })           // 按百分数原样读(×1)与 ×0.2:几率读大了,阈值之上的掷骰挂上了
+        {
+            List<ChanceDimObs> obs = Misread(factor);
+            RedWith(CheckChanceDimension(obs, "x"), "有 5 个等级在阈值之上的掷骰结果不对");
+            Assert.DoesNotContain(Reds(CheckChanceDimension(obs, "x")), r => r.Contains("阈值之下的掷骰没有挂上"));         // 只红在上侧,下侧那一条是绿的
+            Assert.Equal((0, 5), DimensionMismatches(obs));
+        }
+    }
+
+    [Fact]
+    public void ReadingTheColumnWithTooSmallAFactorIsRedOnTheBelowSideAndOnTheCertainColumnAsWell()
+    {
+        foreach (double factor in new[] { 0.01, 0.05 })         // ×0.01 与 ×0.05:几率读小了,阈值之下的掷骰挂不上;列值 1000(阈值恰为 1)两侧都挂不上
+        {
+            List<ChanceDimObs> obs = Misread(factor);
+            RedWith(CheckChanceDimension(obs, "x"), "有 6 个等级在\"列值 ÷ 1000\"这个阈值之下的掷骰没有挂上");
+            RedWith(CheckChanceDimension(obs, "x"), "有 1 个等级在阈值之上的掷骰结果不对");
+            Assert.Equal((6, 1), DimensionMismatches(obs));
+        }
+    }
+
+    [Fact]
+    public void NoSamplesAndANonPositiveColumnAreEachRedOnTheirOwn()
+    {
+        RedWith(CheckChanceDimension(new List<ChanceDimObs>(), "x"), "没有取到可核对的等级");
+        List<ChanceDimObs> withZero = GoodDim();
+        withZero.Add(Dim(0, true, false));
+        RedWith(CheckChanceDimension(withZero, "x"), "几率列不为正的等级");
+        List<ChanceDimObs> withNegative = GoodDim();
+        withNegative.Add(Dim(-5, true, false));
+        RedWith(CheckChanceDimension(withNegative, "x"), "几率列不为正的等级");
+        Green(CheckChanceDimension(GoodDim(), "x").Where(c => c.What.Contains("几率列不为正")).ToList());          // 好样本时这一条是绿的
+    }
+
+    [Fact]
+    public void TheDimensionLineSaysHowManyLevelsWereSampledOnEachSideAndHowManyPlacesDisagree()
+    {
+        Assert.Equal("怪物载荷几率量纲:职业 2 S33:取样 7 个等级,边界两侧各 7 次,0 处不符", ChanceDimensionLine(2, "S33", GoodDim()));
+        Assert.Equal("怪物载荷几率量纲:职业 5 S05:取样 7 个等级,边界两侧各 7 次,7 处不符", ChanceDimensionLine(5, "S05", Misread(0.01)));          // 6 + 1
+        Assert.Equal("怪物载荷几率量纲:职业 5 S05:取样 7 个等级,边界两侧各 7 次,5 处不符", ChanceDimensionLine(5, "S05", Misread(1.0)));
+        Assert.Equal("怪物载荷几率量纲:职业 2 S33:取样 0 个等级,边界两侧各 0 次,0 处不符", ChanceDimensionLine(2, "S33", new List<ChanceDimObs>()));
+    }
+
+    // ------------------------------------------------------------------ 量纲体检(MS-1-F2 R1 起计失败)
+
+    [Fact]
+    public void TheHealthCriterionIsGreenForSlotsInRangeAndRedOnEachSideOfEachBound()
+    {
+        Green(CheckHealth((3, true, true), "x"));
+        RedWith(CheckHealth((0, true, true), "x"), "没有带槽的等级");
+        RedWith(CheckHealth((2, false, true), "x"), "几率读数不在 (0, 100] 内");
+        RedWith(CheckHealth((2, true, false), "x"), "持续读数不为正");
+        Assert.Equal(3, CheckHealth((1, true, true), "x").Count);
+    }
+
+    [Fact]
+    public void TheHealthReadingFeedsTheCriterionOnBothSidesOfTheChanceRangeAndOfTheDuration()
+    {
+        ActiveStatusEntry Slot(float chance, int duration) => ActiveStatusEntry.Create(ActiveStatusKind.Stun, chance, 1, duration);
+        // (0, 100]:0 与负数红(几率读小到不是正数)、100 绿、100.5 红(超过 100:量纲读大了)
+        Green(CheckHealth(Health(new[] { Slot(0.1f, 300), Slot(100f, 300) }), "x"));
+        RedWith(CheckHealth(Health(new[] { Slot(0f, 300) }), "x"), "几率读数不在");
+        RedWith(CheckHealth(Health(new[] { Slot(-1f, 300) }), "x"), "几率读数不在");
+        RedWith(CheckHealth(Health(new[] { Slot(100.5f, 300) }), "x"), "几率读数不在");
+        RedWith(CheckHealth(Health(new[] { Slot(1000f, 300) }), "x"), "几率读数不在");         // 必中的哨兵值也超过 100:体检只看折出来的普通几率
+        // 持续:1 绿、0 与负数红
+        Green(CheckHealth(Health(new[] { Slot(50f, 1) }), "x"));
+        RedWith(CheckHealth(Health(new[] { Slot(50f, 0) }), "x"), "持续读数不为正");
+        RedWith(CheckHealth(Health(new[] { Slot(50f, -1) }), "x"), "持续读数不为正");
+        RedWith(CheckHealth(Health(Array.Empty<ActiveStatusEntry>()), "x"), "没有带槽的等级");
+    }
+
+    [Fact]
+    public void AFoldThatReadsTheChanceColumnWithTheWrongScaleMakesTheLandingCriterionRed()
+    {
+        // 登记折叠的几率落点判据对着字面期望 4.0(合成列值 40 的千分数读法):按百分数原样进槽(40)、×0.01(0.4)、×0.2(8)都红
+        var source = new PayloadSource(2, "S05", ActiveStatusKind.Freeze, FreezeColumns());
+        foreach (float wrongPercent in new[] { 40f, 0.4f, 8f, 3.99f, 4.01f })
+        {
+            ActiveStatusEntry[] Drifted(IReadOnlyList<UnwiredColumn> columns, IReadOnlyList<int> values)
+            {
+                return MonsterStatusRules.Fold(columns, values).Select(e => ActiveStatusEntry.Create(e.Kind, wrongPercent, e.Level, e.Duration)).ToArray();
+            }
+            RedWith(CheckPayloadSource(source, "合成", Drifted), "几率没有落在几率字段上");
+        }
+        // 对的读法(4.0)绿;"差一位"的浮点误差(4.0000005)不红
+        ActiveStatusEntry[] Exact(IReadOnlyList<UnwiredColumn> columns, IReadOnlyList<int> values)
+        {
+            return MonsterStatusRules.Fold(columns, values).Select(e => ActiveStatusEntry.Create(e.Kind, 4.0000005f, e.Level, e.Duration)).ToArray();
+        }
+        Green(CheckPayloadSource(source, "合成", Exact));
     }
 }

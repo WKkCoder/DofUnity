@@ -64,6 +64,15 @@ internal static partial class GunnerStatusCheck
         public List<string> Notes = new();
 
         /// <summary>
+        /// 几率列量纲取样的来源(每个匿名号 × 可学等级一条):命令行里由 <see cref="ChanceSourcesFor"/> 读本机技能数据造,合成世界的测试给自己的合成列。
+        /// 空表示这个世界没有可取样的几率列——<see cref="CheckWorld"/> 里量纲那一组会把它记成"没有取到样本"的失败,不是通过。
+        /// </summary>
+        public IReadOnlyList<ChanceColumnSource> ChanceSources = Array.Empty<ChanceColumnSource>();
+
+        /// <summary>整套核对产出的结果行(例如几率量纲那一行,只有个数与匿名号):<see cref="CheckWorld"/> 往里加,调用方随结果行一起打印。</summary>
+        public List<string> Lines = new();
+
+        /// <summary>
         /// 为空(命令行)时 S05 走真实链路:按快捷键放技能、等动作结束、持有物装好;测试的合成世界没有可放的 S05,给一个"直接把持有物装进会话"的委托代替放技能这一步。
         /// </summary>
         public Action<RoomCombatSession>? LoadFreeze;
@@ -77,6 +86,12 @@ internal static partial class GunnerStatusCheck
         {
         }
     }
+
+    /// <summary>
+    /// 一个等级的几率列取样来源:匿名号、技能等级、从技能数据里按登记的几率列直接读出的原始列值(不经折叠与换算)、产品折叠出来的槽。
+    /// 几率列值不为正的等级不产生槽,不列入。
+    /// </summary>
+    internal readonly record struct ChanceColumnSource(string Label, int Level, int RawColumn, ActiveStatusEntry Entry);
 
     /// <summary>一次会话的操作封装:主角站着不动、只按给定的键;怪物自由行动(受控孪生比的就是它们)。</summary>
     internal sealed class Probe
@@ -108,6 +123,9 @@ internal static partial class GunnerStatusCheck
     }
 
     private static readonly ActiveStatusTable SharedTable = Table();
+
+    /// <summary>中性状态表:几率的等级差比率取 0,状态等级与怪物等级不同也不改几率(几率列量纲取样用它,把几率换算与等级差修正隔开)。</summary>
+    private static readonly ActiveStatusTable NeutralTable = Table(0);
 
     private static ActiveStatusEntry Entry(ActiveStatusKind kind, float chance, int level, int duration)
     {
@@ -205,6 +223,89 @@ internal static partial class GunnerStatusCheck
         }
         m.ClearStatus();
         return trials;
+    }
+
+    /// <summary>
+    /// 几率列量纲取样(MS-1-F2 R1):对 <paramref name="w"/> 的每个取样来源(<see cref="StatusWorld.ChanceSources"/> 里这一种状态的每个等级),
+    /// 把产品折出来的槽挂到一只新的真实怪物上——中性状态表(等级差不改几率)、槽的状态等级与持续取固定值(<see cref="ProbeStatusLevel"/>、<see cref="ProbeDurationMs"/>,把几率以外的因素隔开)、
+    /// 每次先清状态——掷骰值取"列值 ÷ 1000 这个阈值之下一点 / 之上一点"(<see cref="DimensionRolls"/>,阈值由列值独立算出),记下各自挂上与否。
+    /// 没有取样来源抛采样失败。
+    /// </summary>
+    internal static List<ChanceDimObs> SampleChanceDimension(StatusWorld w, ActiveStatusKind kind)
+    {
+        string label = KindWord(kind);
+        List<ChanceColumnSource> sources = w.ChanceSources.Where(src => src.Label == label).ToList();
+        if (sources.Count == 0)
+        {
+            throw new SampleFailed(label + " 没有可取样的几率列(技能数据里没有几率列为正的等级)");
+        }
+        MonsterActor m = Warmed(w, out _);                       // 新怪物:它的状态集在第一次挂上时拿中性表建
+        var obs = new List<ChanceDimObs>();
+        foreach (ChanceColumnSource src in sources)
+        {
+            (double below, double above) = DimensionRolls(src.RawColumn);
+            bool landedBelow = LandsOnNeutral(m, src.Entry, below);
+            bool landedAbove = LandsOnNeutral(m, src.Entry, above);
+            obs.Add(new ChanceDimObs(w.Job, label, src.Level, src.RawColumn, landedBelow, landedAbove));
+        }
+        m.ClearStatus();
+        return obs;
+    }
+
+    /// <summary>量纲取样把槽的状态等级整理成这个值(1:等级不大于 0 的槽对怪物不生效,又不能让来源里的等级差影响几率;中性状态表下任何不小于 1 的等级几率都不变)。</summary>
+    internal const int ProbeStatusLevel = 1;
+
+    /// <summary>量纲取样把槽的持续整理成这个毫秒数(正数即可,取样不看持续)。</summary>
+    internal const int ProbeDurationMs = 300;
+
+    /// <summary>
+    /// 折出来的槽(只取它的种类与几率)挂到 <paramref name="m"/> 上:状态等级取 <see cref="ProbeStatusLevel"/>、持续取 <see cref="ProbeDurationMs"/>、用中性状态表、先清状态,
+    /// 按给定掷骰值看挂不挂得上——几率以外的因素(等级差、持续、上一次的状态)都隔开。<paramref name="m"/> 的状态集必须还没建过(或建时用的就是中性表),否则怪物自己的集合会带着另一张表。
+    /// </summary>
+    internal static bool LandsOnNeutral(MonsterActor m, ActiveStatusEntry folded, double roll)
+    {
+        m.ClearStatus();
+        ActiveStatusApply r = m.ApplyStatus(Entry(folded.Kind, folded.Probability, ProbeStatusLevel, ProbeDurationMs), NeutralTable, roll);
+        m.ClearStatus();
+        return r == ActiveStatusApply.Applied;
+    }
+
+    /// <summary>
+    /// 一个技能所有可学等级的几率列取样来源:对等级 1 到 <paramref name="levels"/>,按登记的列(<paramref name="columns"/>,与产品折叠同一份,静态位按 0 读)
+    /// 从技能数据的 [level info] 取这一级各列的值;原始几率列值取"这一族几率类别词那一列"的值(直接读出,不经折叠),折出的槽取产品折叠的结果;
+    /// 几率列值不为正的等级(折叠时不产生槽)不列入。
+    /// </summary>
+    internal static List<ChanceColumnSource> ChanceSourcesFor(string label, IReadOnlyList<UnwiredColumn> columns, SkillDef def, int levels)
+    {
+        var family = Families.First(f => f.Label == label);
+        int chanceAt = -1;
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (columns[i].Category == family.Chance)
+            {
+                chanceAt = i;
+            }
+        }
+        var list = new List<ChanceColumnSource>();
+        if (chanceAt < 0)
+        {
+            return list;
+        }
+        for (int level = 1; level <= levels; level++)
+        {
+            var values = new int[columns.Count];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = columns[i].IsStatic ? 0 : def.GetLevel(level, columns[i].Index, false);
+            }
+            int raw = values[chanceAt];
+            ActiveStatusEntry? entry = MonsterStatusRules.Fold(columns, values).FirstOrDefault(e => e.Kind == family.Kind);
+            if (raw > 0 && entry != null)
+            {
+                list.Add(new ChanceColumnSource(label, level, raw, entry));
+            }
+        }
+        return list;
     }
 
     /// <summary>
@@ -527,6 +628,12 @@ internal static partial class GunnerStatusCheck
                     Apply(tally, CheckDuration(SampleDurations(m, kind), TableDefaultMs(kind), who + " 持续"));
                     Apply(tally, CheckStacking(SampleStacking(m, kind), who + " 叠加"));
                 });
+                Guard(tally, who + " 几率量纲", () =>
+                {
+                    List<ChanceDimObs> dimension = SampleChanceDimension(w, kind);
+                    Apply(tally, CheckChanceDimension(dimension, who + " 几率量纲"));
+                    w.Lines.Add(ChanceDimensionLine(w.Job, KindWord(kind), dimension));
+                });
                 Guard(tally, who + " 受控孪生(远)", () =>
                 {
                     TwinRun run = RunTwin(w, kind, new[] { w.Far }, 0, ControlSteps + AfterSteps);
@@ -712,7 +819,7 @@ internal static partial class GunnerStatusCheck
 
     // ------------------------------------------------------------------ 读本机数据:职业与枪
 
-    /// <summary>量纲读法的抽查(占位,不计失败):一串折出来的槽里几率读数是否都在 (0, 100] 内、持续读数是否都为正。只给布尔词,不给数值。</summary>
+    /// <summary>量纲读法的体检:一串折出来的槽里几率读数是否都在 (0, 100] 内、持续读数是否都为正(MS-1-F2 R1 起由 <see cref="CheckHealth"/> 计失败)。只给布尔词,不给数值。</summary>
     internal static (int Count, bool ChanceInPercent, bool DurationPositive) Health(IEnumerable<ActiveStatusEntry> entries)
     {
         int count = 0;
@@ -745,6 +852,7 @@ internal static partial class GunnerStatusCheck
         SkillCatalog skills = SkillCatalog.Load(data, job);
 
         var picks = new List<GunnerWireCheck.Pick>();
+        var chanceSources = new List<ChanceColumnSource>();
         JobRecipeEntry? stun = SkillRecipes.Default.AllJobRecipes.FirstOrDefault(e => e.Job == job && e.Label == StunLabel);
         SkillDef? stunDef = stun == null ? null : skills.Find(stun.Recipe.SkillId);
         tally.Check(stun != null && stunDef != null, name + " " + StunLabel + " 在登记表或技能目录里找不到");
@@ -757,7 +865,9 @@ internal static partial class GunnerStatusCheck
                 entries.AddRange(MonsterStatusRules.FromRecipe(stun.Recipe, stunDef, level));
             }
             (int count, bool chance, bool duration) = Health(entries);
-            Console.WriteLine("  " + StunLabel + " 量纲抽查(占位,不计失败):带眩晕槽的等级 " + count + " 个,几率读数都在百分数范围内:" + YesNo(chance) + ",持续读数都为正:" + YesNo(duration));
+            Console.WriteLine("  " + StunLabel + " 量纲抽查:带眩晕槽的等级 " + count + " 个,几率读数都在百分数范围内:" + YesNo(chance) + ",持续读数都为正:" + YesNo(duration));
+            Apply(tally, CheckHealth((count, chance, duration), name + " " + StunLabel + " 量纲抽查"));
+            chanceSources.AddRange(ChanceSourcesFor(StunLabel, stun.Recipe.UnwiredColumns, stunDef, GunnerBuffsCheck.LearnableLevels(stunDef)));
         }
         GunnerWireCheck.Pick? freeze = GunnerWireCheck.FindPick(job, skills, FreezeLabel);
         tally.Check(freeze != null, name + " " + FreezeLabel + " 在登记表或技能目录里找不到");
@@ -779,7 +889,9 @@ internal static partial class GunnerStatusCheck
                     entries.AddRange(MonsterStatusRules.Fold(entry.Recipe.Holding.List, values));
                 }
                 (int count, bool chance, bool duration) = Health(entries);
-                Console.WriteLine("  " + FreezeLabel + " 量纲抽查(占位,不计失败):带冰冻槽的等级 " + count + " 个,几率读数都在百分数范围内:" + YesNo(chance) + ",持续读数都为正:" + YesNo(duration));
+                Console.WriteLine("  " + FreezeLabel + " 量纲抽查:带冰冻槽的等级 " + count + " 个,几率读数都在百分数范围内:" + YesNo(chance) + ",持续读数都为正:" + YesNo(duration));
+                Apply(tally, CheckHealth((count, chance, duration), name + " " + FreezeLabel + " 量纲抽查"));
+                chanceSources.AddRange(ChanceSourcesFor(FreezeLabel, entry.Recipe.Holding.List, def, GunnerBuffsCheck.LearnableLevels(def)));
             }
         }
         if (picks.Count != 2)
@@ -798,12 +910,13 @@ internal static partial class GunnerStatusCheck
                 continue;
             }
             var rig = new GunnerWireCheck.Rig { Assets = assets, Data = data, MapPath = mapPath, Sample = kinds[0], Job = job, Row = row, Weapon = weapon, Opts = opts };
-            StatusGun(rig, picks, first, kinds, tally);
+            StatusGun(rig, picks, first, kinds, chanceSources, tally);
             first = false;
         }
     }
 
-    private static void StatusGun(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, bool full, List<RoomMonsterSpawn> kinds, GunnerShoot.Tally tally)
+    private static void StatusGun(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, bool full, List<RoomMonsterSpawn> kinds, IReadOnlyList<ChanceColumnSource> chanceSources,
+        GunnerShoot.Tally tally)
     {
         string name = "职业 " + rig.Job + " 枪 " + rig.GunKind;
         try
@@ -826,8 +939,13 @@ internal static partial class GunnerStatusCheck
                 Ids = ids,
                 Make = request => MakeSession(rig, picks, kinds, request),
                 FlowKinds = kinds.Count,
+                ChanceSources = chanceSources,
             };
             int added = CheckWorld(world, tally, full, rig.Opts.Seed);
+            foreach (string line in world.Lines)
+            {
+                Console.WriteLine("  " + line);
+            }
             Console.WriteLine("  枪 " + rig.GunKind + (full ? "(含怪物侧整套)" : "(载荷流程)") + ":" + (added == 0 ? "通过" : "有 " + added + " 项失败")
                 + (world.Notes.Count == 0 ? "" : "(注:" + string.Join(";", world.Notes.Distinct()) + ")"));
         }

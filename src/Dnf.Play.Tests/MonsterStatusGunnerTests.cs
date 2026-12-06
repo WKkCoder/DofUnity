@@ -75,10 +75,11 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(50, 0.0, true)]
-    [InlineData(50, 0.4999, true)]
-    [InlineData(50, 0.5, false)]
-    [InlineData(1000, 0.9999, true)]
+    [InlineData(500, 0.0, true)]            // 几率列是千分数(MS-1-F2 R1):500 = 50%
+    [InlineData(500, 0.4999, true)]
+    [InlineData(500, 0.5, false)]
+    [InlineData(1000, 0.9999, true)]        // 1000 = 100%(不是哨兵值):最大一档的掷骰也中
+    [InlineData(10000, 0.9999, true)]       // 10000 才是必中的哨兵值
     public void TheChanceColumnDecidesWhetherTheFreezeLandsWithOneRollPerBullet(int chance, double roll, bool frozen)
     {
         using var arena = Gunner();
@@ -213,10 +214,10 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     [Fact]
     public void ABulletThatBothCarriesAStrikePayloadAndTheHoldingPayloadRollsTheStrikesFirst()
     {
-        // 子弹自己的攻击信息带 50% 的眩晕,持有物带 50% 的冰冻;脚本化的随机源依次给 0.9、0.0:眩晕没中、冰冻中(顺序反了结果就反)
+        // 子弹自己的攻击信息带 50% 的眩晕(槽里是百分数 50),持有物带 50% 的冰冻(几率列 500,千分数);脚本化的随机源依次给 0.9、0.0:眩晕没中、冰冻中(顺序反了结果就反)
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        GunnerHolding holding = Kit.FreezingHolding(50, 1, 800);
+        GunnerHolding holding = Kit.FreezingHolding(500, 1, 800);
         s.Buffs.LoadHolding(holding);
         var counter = new ScriptedRandom(0.9, 0.0);
         s.MonsterStatusRandom = counter;
@@ -300,9 +301,9 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(50, 0.0, true)]
-    [InlineData(50, 0.4999, true)]
-    [InlineData(50, 0.5, false)]
+    [InlineData(500, 0.0, true)]            // 千分数:500 = 50%
+    [InlineData(500, 0.4999, true)]
+    [InlineData(500, 0.5, false)]
     [InlineData(0, 0.0, false)]
     public void TheChanceColumnOfTheSkillRowDecidesWhetherTheStunLands(int chance, double roll, bool stunned)
     {
@@ -317,24 +318,25 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     [Fact]
     public void TheSkillSlotCarriesTheStunPayloadOnEveryStrikeAndItsFieldsMatchTheRow()
     {
-        using AttackRig rig = Rig(1000, 4, 500);
+        using AttackRig rig = Rig(350, 4, 500);
         HeroSkillSlot slot = rig.Slot33;
         Assert.NotNull(slot);
         HeroStrikeInfo? strike = slot.StrikeAt(0);
         Assert.True(strike.HasValue);
         ActiveStatusEntry entry = Assert.Single(strike.Value.MonsterStatuses);
-        Assert.Equal((ActiveStatusKind.Stun, 1000f, 4, 500), (entry.Kind, entry.Probability, entry.Level, entry.Duration));
+        Assert.Equal((ActiveStatusKind.Stun, 35f, 4, 500), (entry.Kind, entry.Probability, entry.Level, entry.Duration));          // 几率列 350(千分数)→ 槽里 35%
         Assert.Empty(strike.Value.Statuses);                                           // 这是怪物侧的载荷,不混进 .atk 里打主角用的槽
     }
 
     [Theory]
-    [InlineData(1, 10, 1000.0)]             // 数据行(第 1 到 3 级各一行):几率 10%、等级 1、持续 1000 毫秒
+    [InlineData(1, 10, 1000.0)]             // 数据行(第 1 到 3 级各一行):几率列 10(千分数,1%)、等级 1、持续 1000 毫秒
     [InlineData(2, 11, 1100.0)]
     [InlineData(3, 12, 1200.0)]
-    public void TheSkillRowOfTheCurrentLevelSuppliesChanceAndDurationAndTheChanceIsAPercentage(int skillLevel, int chancePercent, double durationMs)
+    public void TheSkillRowOfTheCurrentLevelSuppliesChanceAndDurationAndTheChanceColumnIsInThousandths(int skillLevel, int chanceColumn, double durationMs)
     {
-        double justBelow = (chancePercent - 1) / 100.0 + 0.0099;                      // 恰在几率之下:中
-        double exactly = chancePercent / 100.0;                                        // 恰等于几率:不中(严格小于)
+        double threshold = chanceColumn / 1000.0;                                      // 成功的概率:几率列 ÷ 1000(手算,不经被测的换算)
+        double justBelow = threshold - 1e-6;                                           // 恰在几率之下:中
+        double exactly = threshold + 1e-6;                                             // 恰在几率之上:不中(float 的 1.1、1.2 比十进制略大,所以不取"恰等于")
         using var hit = AttackRig.Create(2, 0, new[] { 350 }, level33: skillLevel);
         hit.S.UseStatuses(Tab);
         hit.S.MonsterStatusRandom = new ScriptedRandom(justBelow);

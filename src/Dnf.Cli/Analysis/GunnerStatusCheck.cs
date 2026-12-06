@@ -81,8 +81,14 @@ internal static partial class GunnerStatusCheck
     /// <summary>等级差取样的基准几率(百分数,不是必中)。</summary>
     internal const double LevelBasePercent = 50.0;
 
-    /// <summary>登记折叠用的合成值(按类别词取值;与真实数据无关):几率、等级、持续毫秒。</summary>
+    /// <summary>登记折叠用的合成值(按类别词取值;与真实数据无关):几率列、等级、持续毫秒。</summary>
     internal const int FoldChance = 40;
+
+    /// <summary>
+    /// 几率列合成值 <see cref="FoldChance"/> 折出来的槽里几率(百分数)的期望:几率列是千分数、×0.1 进槽,40 → 4.0。字面写死,不调产品的
+    /// <see cref="MonsterStatusRules.ChanceFromColumn"/>——调它的话,换算写错时这条判据会跟着错而不红(期望值要独立于被测的函数)。
+    /// </summary>
+    internal const float FoldChanceExpected = 4.0f;
 
     internal const int FoldLevel = 7;
 
@@ -119,8 +125,11 @@ internal static partial class GunnerStatusCheck
     /// <summary>要核对的职业:命令行给了 <c>--only-job</c> 就只有那一个;没给(负数)就是两个枪手职业。</summary>
     internal static IReadOnlyList<int> SelectedJobs(int filter) => Jobs.Where(job => filter < 0 || filter == job).ToList();
 
-    /// <summary>合成状态表:冰冻、眩晕的默认秒数与几率的等级差比率都是编的,与原版数据无关;时长与绝对量的等级差比率取 0。</summary>
-    internal static ActiveStatusTable Table()
+    /// <summary>
+    /// 合成状态表:冰冻、眩晕的默认秒数与几率的等级差比率都是编的,与原版数据无关;时长与绝对量的等级差比率取 0。
+    /// <paramref name="levelRateForProb"/> 缺省是 <see cref="LevelRateForProb"/>;传 0 得到"中性表"(状态等级与怪物等级不同也不改几率,几率量纲取样用它把几率与等级差隔开)。
+    /// </summary>
+    internal static ActiveStatusTable Table(int levelRateForProb = LevelRateForProb)
     {
         var power1 = new float[ActiveStatusTable.KindCount * 2];
         power1[(int)ActiveStatusKind.Freeze * 2] = FreezeTableSeconds;
@@ -128,7 +137,7 @@ internal static partial class GunnerStatusCheck
         power1[(int)ActiveStatusKind.Stun * 2] = StunTableSeconds;
         power1[(int)ActiveStatusKind.Stun * 2 + 1] = StunTableSeconds * 2f;
         return ActiveStatusTable.Synthetic(11, new int[ActiveStatusTable.KindCount], power1, new float[ActiveStatusTable.KindCount * 2], null, 1f, 1f, 400,
-            LevelRateForProb, 0f, 0f);
+            levelRateForProb, 0f, 0f);
     }
 
     /// <summary>怪物吃合成表里默认时长(一级状态)的毫秒数:表里的秒数 × 1000 再折半(怪物的对象类型)。</summary>
@@ -215,7 +224,7 @@ internal static partial class GunnerStatusCheck
         {
             ActiveStatusEntry e = folded[0];
             checks.Add((e.Kind == family.Kind, name + ":折出的槽种类不对"));
-            checks.Add((Math.Abs(e.Probability - FoldChance) < Epsilon, name + ":几率没有落在几率字段上"));
+            checks.Add((Math.Abs(e.Probability - FoldChanceExpected) < Epsilon, name + ":几率没有落在几率字段上(或几率列没有按千分数 ×0.1 换成槽里的百分数)"));
             checks.Add((e.Level == FoldLevel, name + ":等级没有落在等级字段上"));
             checks.Add((e.Duration == FoldDuration, name + ":持续没有落在持续字段上"));
         }
@@ -242,6 +251,8 @@ internal static partial class GunnerStatusCheck
     /// <summary>
     /// 几率:每个样本"挂上与否"恰等于"掷骰 × 100 &lt; 几率"(几率 0 恒不挂、1000 恒挂、中间值含边界上下各一个样本);挂上的样本此刻受控且剩余为正、没挂上的样本不受控;
     /// 挂上的比例与期望(几率百分数封顶 100)相差不超过 <paramref name="tolerance"/>。
+    /// 这里的 <paramref name="percent"/> 是<b>槽里的几率(百分数)</b>,检查的是"槽里几率与掷骰"之间的关系;几率<b>列</b>的量纲(列值 ÷ 1000 才是概率)不归它管,
+    /// 归 <see cref="CheckChanceDimension"/>(MS-1-F2 R1:只验槽里几率的判据看不出几率列被错读成别的量纲)。
     /// </summary>
     internal static List<(bool Ok, string What)> CheckChance(IReadOnlyList<ApplyTrial> trials, double percent, double tolerance, string name)
     {
@@ -277,6 +288,95 @@ internal static partial class GunnerStatusCheck
         double share = (double)applied / trials.Count;
         checks.Add((Math.Abs(share - expectedShare) <= tolerance, name + ":挂上的比例偏离期望超过容差"));
         return checks;
+    }
+
+    // ------------------------------------------------------------------ 记录与判据:几率列的量纲(MS-1-F2 R1)
+
+    /// <summary>量纲取样的掷骰余量:阈值 ± 这个数(几率列 ÷ 1000 是成功概率,阈值之下一点、之上一点各掷一次)。</summary>
+    internal const double DimensionMargin = 1e-6;
+
+    /// <summary>量纲取样的掷骰值封顶:阈值不小于 1(几率封顶 100%)的列值,两次掷骰都取它——它仍小于 1,所以几率 ≥ 100% 的槽都挂得上。</summary>
+    internal const double DimensionRollCap = 0.999999;
+
+    /// <summary>
+    /// 几率列的原始列值 → 成功概率的期望:列是千分数,概率 = 列值 ÷ 1000。独立于产品的换算(不调 <see cref="MonsterStatusRules.ChanceFromColumn"/>、
+    /// 不经 <see cref="MonsterStatusRules.Fold"/>)——期望值要由判据自己算,换算写错时这里才对得上"错"。
+    /// </summary>
+    internal static double ExpectedChance(int rawColumn) => rawColumn / 1000.0;
+
+    /// <summary>量纲取样的两个掷骰值:期望阈值之下一点、之上一点(都封顶 <see cref="DimensionRollCap"/>)。</summary>
+    internal static (double Below, double Above) DimensionRolls(int rawColumn)
+    {
+        double expected = ExpectedChance(rawColumn);
+        return (Math.Min(expected - DimensionMargin, DimensionRollCap), Math.Min(expected + DimensionMargin, DimensionRollCap));
+    }
+
+    /// <summary>
+    /// 一个(职业、匿名号、等级)的几率列量纲取样:从技能数据里按登记的列直接读出的原始列值 <paramref name="RawColumn"/>(不经折叠与换算),
+    /// 以及把折出来的槽挂到一只真实怪物上(中性的状态表、等级差为 0、抗性为 0,每次先清状态),掷骰值取 <see cref="DimensionRolls"/> 的"阈值之下 / 之上"各自挂上与否。
+    /// </summary>
+    internal readonly record struct ChanceDimObs(int Job, string Label, int Level, int RawColumn, bool LandedJustBelow, bool LandedJustAbove);
+
+    /// <summary>
+    /// 各侧不符的个数:阈值之下的掷骰不论几率多大都该挂上;阈值之上的掷骰只有阈值不小于 1(几率封顶 100%)时才挂上、否则挂不上。
+    /// 一个样本两侧各算一处:几率读小了(例如 ×0.01、×0.05)红在"之下"一侧,读大了(例如按百分数原样读、×0.2)红在"之上"一侧。
+    /// </summary>
+    internal static (int Below, int Above) DimensionMismatches(IReadOnlyList<ChanceDimObs> obs)
+    {
+        int below = 0;
+        int above = 0;
+        foreach (ChanceDimObs o in obs)
+        {
+            double expected = ExpectedChance(o.RawColumn);
+            if (!o.LandedJustBelow)
+            {
+                below++;
+            }
+            if (o.LandedJustAbove != (expected >= 1.0))
+            {
+                above++;
+            }
+        }
+        return (below, above);
+    }
+
+    /// <summary>
+    /// 几率列的量纲:列值 ÷ 1000 才是成功概率——每个取样等级在阈值两侧各掷一次,之下一点必挂、之上一点必不挂(阈值不小于 1 时之上也挂);
+    /// 至少取到一个等级、每个样本的列值为正(几率不为正的等级折叠时不产生槽,不该取样)。读成百分数、×0.01、×0.2、×0.05 与没有样本各红在对应的一侧或一条上。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckChanceDimension(IReadOnlyList<ChanceDimObs> obs, string name)
+    {
+        (int below, int above) = DimensionMismatches(obs);
+        return new List<(bool, string)>
+        {
+            (obs.Count >= 1, name + ":没有取到可核对的等级"),
+            (obs.All(o => o.RawColumn > 0), name + ":样本里有几率列不为正的等级(这样的等级不产生槽,不该取样)"),
+            (below == 0, name + ":有 " + below.ToString(CultureInfo.InvariantCulture) + " 个等级在\"列值 ÷ 1000\"这个阈值之下的掷骰没有挂上(几率读小了,或几率列的量纲读错)"),
+            (above == 0, name + ":有 " + above.ToString(CultureInfo.InvariantCulture) + " 个等级在阈值之上的掷骰结果不对(阈值小于 1 时该挂不上、不小于 1 时该挂上:几率读大了,或几率列的量纲读错)"),
+        };
+    }
+
+    /// <summary>量纲取样的结果行:"怪物载荷几率量纲:职业 N S##:取样 K 个等级,边界两侧各 K 次,M 处不符"(只有个数与匿名号,不含任何数值)。</summary>
+    internal static string ChanceDimensionLine(int job, string label, IReadOnlyList<ChanceDimObs> obs)
+    {
+        (int below, int above) = DimensionMismatches(obs);
+        string count = obs.Count.ToString(CultureInfo.InvariantCulture);
+        return "怪物载荷几率量纲:职业 " + job.ToString(CultureInfo.InvariantCulture) + " " + label + ":取样 " + count + " 个等级,边界两侧各 " + count + " 次,"
+            + (below + above).ToString(CultureInfo.InvariantCulture) + " 处不符";
+    }
+
+    /// <summary>
+    /// 量纲体检的判据(MS-1-F2 R1 起计失败,不再是"占位,不计失败"):至少有一个带槽的等级;折出来的几率读数都在 (0, 100] 内
+    /// (千分数 ×0.1 之后该是百分数:不为正与超过 100 各红一侧——超过 100 说明量纲读大了);持续读数都为正。
+    /// </summary>
+    internal static List<(bool Ok, string What)> CheckHealth((int Count, bool ChanceInPercent, bool DurationPositive) health, string name)
+    {
+        return new List<(bool, string)>
+        {
+            (health.Count >= 1, name + ":没有带槽的等级可做量纲体检"),
+            (health.ChanceInPercent, name + ":有几率读数不在 (0, 100] 内(几率列是千分数,×0.1 之后应是百分数)"),
+            (health.DurationPositive, name + ":有持续读数不为正"),
+        };
     }
 
     /// <summary>一次等级差取样:状态等级、怪物等级、掷骰值、挂上与否。</summary>
