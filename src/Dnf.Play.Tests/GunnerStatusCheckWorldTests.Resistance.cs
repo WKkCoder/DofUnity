@@ -14,15 +14,15 @@ namespace Dnf.Play.Tests;
 /// </summary>
 public sealed partial class GunnerStatusCheckWorldTests
 {
-    /// <summary>合成世界加一个首领种类:种类 1 的会话换成同一怪物代码、房间生成项类别为首领的会话(造一遍默认会话是浪费,但不碰 <see cref="AttackRig"/> 的公共接口)。</summary>
-    private StatusWorld WorldWithBoss(int job)
+    /// <summary>合成世界加一个首领种类:种类 <paramref name="bossKind"/>(缺省 1)的会话换成同一怪物代码、房间生成项类别为首领的会话(造一遍默认会话是浪费,但不碰 <see cref="AttackRig"/> 的公共接口);世界共两个种类。</summary>
+    private StatusWorld WorldWithBoss(int job, int bossKind = 1)
     {
         StatusWorld world = World(job);
         Func<StatusSessionRequest, RoomCombatSession> make = world.Make;
         world.FlowKinds = 2;
         world.Make = request =>
         {
-            if (request.Kind != 1)
+            if (request.Kind != bossKind)
             {
                 return make(request);
             }
@@ -36,6 +36,35 @@ public sealed partial class GunnerStatusCheckWorldTests
     }
 
     private const string BossNote = "未取到首领样本:抗性折算只在普通怪物上核对";
+
+    /// <summary>处处可走的行走区(把取样怪改成召唤物时的落点用)。</summary>
+    private sealed class FreeArea : IWalkArea
+    {
+        public bool IsUnrestricted => true;
+
+        public bool Contains(double x, double y) => true;
+    }
+
+    /// <summary>
+    /// 请求满足 <paramref name="which"/> 的会话里,每只怪物都改成寿命只有 100 毫秒的召唤物:开会话那一刻活着,热身(<see cref="WarmSteps"/> 步 × <see cref="StepMs"/> 毫秒)走完寿命就到了、被按脚本杀死。
+    /// 用来造"取样怪在热身里就死了"的世界。
+    /// </summary>
+    private static Func<StatusSessionRequest, RoomCombatSession> ShortLived(Func<StatusSessionRequest, RoomCombatSession> make, Func<StatusSessionRequest, bool> which)
+    {
+        return request =>
+        {
+            RoomCombatSession s = make(request);
+            if (which(request))
+            {
+                foreach (MonsterActor m in s.Monsters)
+                {
+                    Assert.True(m.PlaceSummoned(m.X, m.Y, 0, false, new FreeArea(), null, 100));
+                    Assert.True(m.IsAlive);                                          // 前提:开会话那一刻还活着
+                }
+            }
+            return s;
+        };
+    }
 
     /// <summary>抗性取样格子的字面表(顺序就是取样顺序;每组的掷骰个数见 <see cref="ResistRolls"/>):抗性 0、50、100、−50 各三组(50%、80%、必中),再两组"另一种状态免疫"。</summary>
     private static readonly (bool Certain, double Base, int Resist, bool Other, int Rolls)[] ResistanceGroups =
@@ -218,6 +247,41 @@ public sealed partial class GunnerStatusCheckWorldTests
         Assert.Contains(BossNote, world.Notes);
     }
 
+    [Theory]
+    [InlineData(ActiveStatusKind.Freeze)]
+    [InlineData(ActiveStatusKind.Stun)]
+    public void ABossThatIsTheVeryFirstKindOfTheListIsFoundToo(ActiveStatusKind kind)
+    {
+        StatusWorld world = WorldWithBoss(JobCombatProfile.GunnerJob, bossKind: 0);          // 种类 0 是首领、种类 1 是普通怪物
+        List<ResistTrial> trials = SampleResistance(world, kind);
+        Assert.Equal(84, trials.Count);                                                      // 取样怪(这个世界里它自己就是首领)与"首领样本"各 42 次
+        Assert.DoesNotContain(BossNote, world.Notes);
+        Assert.Equal(0, ResistanceMismatches(trials));
+    }
+
+    [Fact]
+    public void AnOrdinarySampleMonsterThatDiesDuringTheWarmUpIsASampleFailureAndNotASilentPass()
+    {
+        StatusWorld world = World(JobCombatProfile.GunnerJob);
+        world.Make = ShortLived(world.Make, _ => true);
+        SampleFailed e = Assert.Throws<SampleFailed>(() => SampleResistance(world, ActiveStatusKind.Stun));
+        Assert.Contains("取样开始前就死了或消失了", e.Message);
+        Assert.Equal(42, SampleResistance(World(JobCombatProfile.GunnerJob), ActiveStatusKind.Stun).Count);   // 对侧:寿命没缩短的世界照常取到样本
+    }
+
+    [Fact]
+    public void ABossThatDiesDuringTheWarmUpIsNotTakenAsTheBossSample()
+    {
+        StatusWorld world = WorldWithBoss(JobCombatProfile.GunnerJob);
+        world.Make = ShortLived(world.Make, r => r.Kind == 1);                              // 首领种类的怪物热身里就死了(种类 0 的取样怪照常)
+        List<ResistTrial> trials = SampleResistance(world, ActiveStatusKind.Stun);
+        Assert.Equal(42, trials.Count);                                                      // 只有普通取样怪的 42 次
+        Assert.Contains(BossNote, world.Notes);
+        StatusWorld alive = WorldWithBoss(JobCombatProfile.GunnerJob);                       // 对侧:首领不缩寿命,首领样本取得到
+        Assert.Equal(84, SampleResistance(alive, ActiveStatusKind.Stun).Count);
+        Assert.DoesNotContain(BossNote, alive.Notes);
+    }
+
     // ------------------------------------------------------------------ 状态等级 0 取样
 
     private static Action<GunnerStatusCheck.Probe, HeroSkillSlot> Carry(int statusLevel)
@@ -263,6 +327,11 @@ public sealed partial class GunnerStatusCheckWorldTests
         Harden(m);
         Assert.True(m.HpMax >= before + HardenedHp / 2, "生命上限抬高了 " + (m.HpMax - before));
         Assert.Equal(m.HpMax, m.Hp);                                           // 抬完回满
+        Assert.False(m.ApplyHit(1_000_000, false, 0.0, false));
+        Assert.True(m.IsAlive);
+
+        tough.Steps(30);                                                       // 抬血没有时限:过了 300 毫秒生命上限仍抬着、再来一击仍打不死(有时限的话到期一重算,生命夹回出生上限)
+        Assert.True(m.HpMax >= before + HardenedHp / 2, "过了一阵之后生命上限还在 " + (m.HpMax - before));
         Assert.False(m.ApplyHit(1_000_000, false, 0.0, false));
         Assert.True(m.IsAlive);
     }
@@ -314,7 +383,14 @@ public sealed partial class GunnerStatusCheckWorldTests
     {
         StatusWorld world = World(JobCombatProfile.GunnerJob, fixedDice: true);
         world.StunGaps = new[] { 500 };                                        // 够不着
-        Assert.Contains("候选距离里没有", Assert.Throws<SampleFailed>(() => SampleLevelZero(world)).Message);
+        string message = Assert.Throws<SampleFailed>(() => SampleLevelZero(world)).Message;
+        Assert.Contains("候选距离里没有", message);
+        Assert.Contains("(各距离:0@500:0/0/0活)", message);                    // 每个(种类、距离)的观察缩写:种类@距离:打中/掷骰/挂上 + 活/死
+        world.FlowKinds = 2;
+        world.StunGaps = new[] { 500, 600 };                                   // 两个种类 × 两个距离:按"种类在外、距离在内"的顺序各一条
+        Assert.Contains("(各距离:0@500:0/0/0活 0@600:0/0/0活 1@500:0/0/0活 1@600:0/0/0活)", Assert.Throws<SampleFailed>(() => SampleLevelZero(world)).Message);
+        world.FlowKinds = 1;
+        world.StunGaps = new[] { 500 };
         (GunnerShoot.Tally tally, string output) = Run(world);
         Assert.Contains("状态等级 0 没有取到样本", output);
         Assert.True(tally.Failures >= 1);
