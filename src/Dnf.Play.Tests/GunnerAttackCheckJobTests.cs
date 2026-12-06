@@ -174,7 +174,7 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
     [Fact]
     public void TheUnwiredCountOfAJobIsBothPrintedOnItsOwnLineAndReturned()
     {
-        // 两个枪手职业登记的是同一份配方,所以这个数与是哪一个枪手职业无关(统计时按职业过滤与否在这套登记上看不出区别,这里不钉)
+        // 两个枪手职业登记的是同一份配方,所以在枪手职业之间看不出"统计时按职业过滤"有没有做(下一条用没有登记的职业 0 钉这一点)
         SkillCatalog skills = SkillCatalog.Load(_world.Data, Job);
         int own = SkillRecipes.Default.AllJobRecipes.Where(e => e.Job == Job).Sum(e => GunnerAttackRules.PlaceholderCount(e.Recipe, skills.Find(e.Recipe.SkillId)));
         Assert.True(own > 0, "前提:这个职业登记的技能里有未接线的数据项");
@@ -183,6 +183,33 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
 
         Assert.Equal(own, placeholders);
         Assert.Single(lines, "  未接线数据项 " + own + " 个");
+    }
+
+    [Fact]
+    public void AJobWithNothingRegisteredCountsNoUnwiredItemsEvenThoughTheGunnerJobsHaveSome()
+    {
+        // 职业 0(鬼剑士档案)在登记表里一条都没有:它的未接线数必须是 0,而不是把别的职业登记的也算进来
+        Assert.Contains(SkillRecipes.Default.AllJobRecipes, e => e.Job != EquipRules.SwordmanJob);
+        Assert.DoesNotContain(SkillRecipes.Default.AllJobRecipes, e => e.Job == EquipRules.SwordmanJob);
+        using var swordWorld = new GunnerLookWorld(GunShotSpec.WithAttackSkills, EquipRules.SwordmanJob);
+        var tally = new GunnerShoot.Tally();
+        TextWriter old = Console.Out;
+        var writer = new StringWriter();
+        Console.SetOut(writer);
+        int placeholders;
+        try
+        {
+            placeholders = AttackJob(swordWorld.Assets, swordWorld.Data, new GunInfoTable(new List<GunInfoRow>()), new List<ItemInfo>(), GunnerShapedFixture.RoomMapPath, _sample,
+                EquipRules.SwordmanJob, new Options(), tally);
+        }
+        finally
+        {
+            Console.SetOut(old);
+        }
+
+        List<string> lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToList();
+        Assert.Contains("  未接线数据项 0 个", lines);               // 前提:走到了这一行(没有在"没有档案或基础外观读不出"那一步提前返回)
+        Assert.Equal(0, placeholders);
     }
 
     // ------------------------------------------------------------------ MakeSession:散布政策与怪物的摆法
