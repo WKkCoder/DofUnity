@@ -136,6 +136,30 @@ public class GunnerAttackHoldPhaseTests
     }
 
     [Fact]
+    public void AHeroPlacedStraightIntoS31WithoutACastStillStartsTheHoldOnItsFirstHit()
+    {
+        // 白盒:主角被直接摆进 S31 的动画(PlaceSkillMotion 不换挥击号,挥击号还是初值 0)。"这一击已触发过"的闩初值不能把第 0 号挥击当成已触发
+        using var h = new Harness(JobCombatProfile.GunnerJob, answer: false);
+        Assert.Equal(0L, h.Hero.SwingNumber);
+        h.Hero.PlaceSkillMotion(h.Hero.X, h.Hero.Y, h.Hero.FacingLeft, h.Rig.Slot31.SkillId, GunnerAttackRules.S30MotionIndex, 0);
+        Assert.Equal((HeroMotion.Skill, 0L), (h.Hero.Motion, h.Hero.SwingNumber));        // 前提:摆进去了、挥击号没动
+
+        int steps = 0;
+        while (h.S.AuxHoldState == AuxHoldPhase.None)
+        {
+            Assert.True(steps < 80, "走了 80 步保持阶段还没开始");
+            h.Step();
+            steps++;
+        }
+        Assert.Equal((AuxHoldPhase.Holding, true), (h.S.AuxHoldState, h.Hero.SkillHeld));
+        Assert.Equal(h.S.Monsters[0].Index, h.S.AuxHoldMonsterId);
+        Assert.Equal(1, h.S.Hits);
+
+        h.Advance(200);                                                       // 保持满最短时间:调一次交接缝(回答 false:放下主角)
+        Assert.Equal((1, HeroMotion.Rest), (h.Taker.Calls, h.Hero.Motion));
+    }
+
+    [Fact]
     public void TheTrackedMonsterIsTheOneThatWasActuallyHitNotJustTheFirstOfTheRoom()
     {
         using var h = new Harness(JobCombatProfile.GunnerJob, monsterXs: new[] { 900, 350 });     // 第 0 号怪物在攻击框之外,第 1 号在

@@ -17,7 +17,7 @@ namespace Dnf.Play.Tests;
 /// 借表的配方取 0 列当伤害百分比、5 列当固定值、1 列当变速、2 到 4 列当眩晕三项;借表者自己的表只有 4 列,所以它自己的第 5 列与第 4 列读出来是 0(<c>SkillLevelTable.Get</c> 越界取 0)。
 /// </para>
 /// </summary>
-public class SkillBorrowTableTests
+public partial class SkillBorrowTableTests
 {
     /// <summary>出借者的技能号(合成,与固定件里的技能号不撞)。</summary>
     private const int Lender = 9501;
@@ -80,15 +80,15 @@ public class SkillBorrowTableTests
 
     /// <summary>
     /// 在合成数据上建技能表:借表者放在快捷格 0(键 A)、学到 <paramref name="ownLevel"/> 级;出借者学到 <paramref name="lenderLevel"/> 级(0 或负数 = 没学);
-    /// <paramref name="lenderInCatalog"/> 为假时技能目录里不放出借者的定义(它的号借不到任何 .skl)。
+    /// <paramref name="lenderInCatalog"/> 为假时技能目录里不放出借者的定义(它的号借不到任何 .skl)。<paramref name="lenderDef"/> 给了就用它当出借者的定义(带 [static data] 的变体见 SkillBorrowTableTests.Sites.cs)。
     /// </summary>
-    private static HeroSkills Load(GameData data, SkillRecipe recipe, int ownLevel, int lenderLevel, bool lenderInCatalog = true)
+    private static HeroSkills Load(GameData data, SkillRecipe recipe, int ownLevel, int lenderLevel, bool lenderInCatalog = true, SkillDef lenderDef = null)
     {
         CharacterDef chr = data.GetCharacter(0);
         var defs = SkillCatalog.Load(data, 0).Skills.ToList();
         if (lenderInCatalog)
         {
-            defs.Add(LenderDef());
+            defs.Add(lenderDef ?? LenderDef());
         }
         var book = new SkillBook(new SkillCatalog(0, defs));
         book.SetGiven(SkillGrants.Read(chr.Tags.Lines, 0));

@@ -239,4 +239,38 @@ public class HeroSkillHoldTests
         Assert.False(dive.HoldSkill());
         Assert.False(dive.SkillHeld);
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void HoldingIsRefusedInAWindupWhicheverComboStageTheWindupPlays(int windupStage)
+    {
+        // 起手阶段的"阶段号"是借用连招里的第几段普攻动画(0 起,夹具里有三段):第二、第三段上起手同样不按——
+        // 只拒阶段 0 的话,借第三段的技能(上挑一类)的起手就会被按住
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        int b = hero.EtcMotionIndexOf("chainb.ani");
+        Assert.True(hero.BeginSkillWindup(AvatarFixture.UpperSlashSkill, windupStage, 99, b, 0, 0));
+        Assert.True(hero.SkillWindingUp);
+        Assert.False(hero.HoldSkill());
+        Assert.False(hero.SkillHeld);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void HoldingIsRefusedInASkillThatIsAWholeComboStageToo(int stage)
+    {
+        // 整段借用普攻动画的技能(上挑)走同一个"起手阶段"机制(没有主体动画可停),同样不按
+        using var fx = new AvatarFixture();
+        using DnfAssets assets = DnfAssets.Open(fx.Root);
+        TownHero hero = NewHero(assets);
+        Assert.True(hero.BeginSkillStrike(AvatarFixture.UpperSlashSkill, stage));
+        Assert.True(hero.SkillWindingUp);
+        Assert.False(hero.HoldSkill());
+        Assert.False(hero.SkillHeld);
+    }
 }
