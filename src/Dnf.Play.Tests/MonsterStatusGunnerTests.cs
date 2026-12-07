@@ -47,7 +47,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     {
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        GunnerHolding holding = Kit.FreezingHolding(1000, 0, 800);
+        GunnerHolding holding = Kit.FreezingHolding(1000, 1, 800);
         s.Buffs.LoadHolding(holding);
         var counter = new ScriptedRandom(0.0);
         s.MonsterStatusRandom = counter;
@@ -61,7 +61,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(1000, 0, 0, 1000.0)]        // 持续写 0 取数值表默认:冰冻 1 级 2 秒 → 怪物折半 1000
+    [InlineData(1000, 1, 0, 1000.0)]        // 持续写 0 取数值表默认:冰冻 1 级 2 秒 → 怪物折半 1000
     [InlineData(1000, 6, 0, 1500.0)]        // 状态等级 6:默认 2 + (4 − 2) × 5 / 10 = 3 秒 → 折半 1500(等级列真的当等级用)
     [InlineData(1000, 6, 300, 300.0)]       // 持续写 300:原样 300,等级只影响等级差修正(这里表里的修正比率全是 0)
     public void TheThreeListColumnsAreReadAsLevelChanceAndDurationEachFromItsOwnColumn(int chance, int level, int duration, double expectedMs)
@@ -75,14 +75,15 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(50, 0.0, true)]
-    [InlineData(50, 0.4999, true)]
-    [InlineData(50, 0.5, false)]
-    [InlineData(1000, 0.9999, true)]
+    [InlineData(500, 0.0, true)]            // 几率列是千分数(MS-1-F2 R1):500 = 50%
+    [InlineData(500, 0.4999, true)]
+    [InlineData(500, 0.5, false)]
+    [InlineData(1000, 0.9999, true)]        // 1000 = 100%(不是哨兵值):最大一档的掷骰也中
+    [InlineData(10000, 0.9999, true)]       // 10000 才是必中的哨兵值
     public void TheChanceColumnDecidesWhetherTheFreezeLandsWithOneRollPerBullet(int chance, double roll, bool frozen)
     {
         using var arena = Gunner();
-        GunnerHolding holding = Kit.FreezingHolding(chance, 0, 800);
+        GunnerHolding holding = Kit.FreezingHolding(chance, 1, 800);
         arena.Session.Buffs.LoadHolding(holding);
         var counter = new ScriptedRandom(roll);
         arena.Session.MonsterStatusRandom = counter;
@@ -96,7 +97,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     {
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        s.Buffs.LoadHolding(Kit.FreezingHolding(1000, 0, 800));
+        s.Buffs.LoadHolding(Kit.FreezingHolding(1000, 1, 800));
         var counter = new ScriptedRandom(0.0);
         s.MonsterStatusRandom = counter;
         Assert.Equal(ArenaBaseDamage, Fire(arena, Bullet(Bullets(), Origin())));
@@ -109,8 +110,8 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     {
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        GunnerHolding first = Kit.FreezingHolding(1000, 0, 800, skillId: AmmoSkillA);
-        GunnerHolding second = Kit.FreezingHolding(1000, 0, 400, skillId: AmmoSkillB);
+        GunnerHolding first = Kit.FreezingHolding(1000, 1, 800, skillId: AmmoSkillA);
+        GunnerHolding second = Kit.FreezingHolding(1000, 1, 400, skillId: AmmoSkillB);
         s.Buffs.LoadHolding(first);
         s.Buffs.LoadHolding(second);                                                   // 顶掉旧的
         var counter = new ScriptedRandom(0.0);
@@ -129,9 +130,9 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     {
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        GunnerHolding stranger = Kit.FreezingHolding(1000, 0, 800, skillId: AmmoSkillA);
+        GunnerHolding stranger = Kit.FreezingHolding(1000, 1, 800, skillId: AmmoSkillA);
         var donor = new HeroBuffs();
-        donor.LoadHolding(Kit.FreezingHolding(1000, 0, 400, skillId: AmmoSkillB));
+        donor.LoadHolding(Kit.FreezingHolding(1000, 1, 400, skillId: AmmoSkillB));
         s.Buffs.CopyStateFrom(donor);                                                  // 会话身上的是抄来的另一个对象(换房间那条路),陌生的这个没被摘,仍在生效
         Assert.NotNull(s.Buffs.Holding);
         Assert.NotSame(stranger, s.Buffs.Holding);
@@ -150,7 +151,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     {
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        GunnerHolding holding = Kit.FreezingHolding(1000, 0, 800);
+        GunnerHolding holding = Kit.FreezingHolding(1000, 1, 800);
         s.Buffs.LoadHolding(holding);
         s.Buffs.Clear();                                                               // 主角倒下一类:全部摘掉
         var counter = new ScriptedRandom(0.0);
@@ -165,7 +166,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     {
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        GunnerHolding holding = Kit.FreezingHolding(1000, 0, 800, ammo: 1);
+        GunnerHolding holding = Kit.FreezingHolding(1000, 1, 800, ammo: 1);
         s.Buffs.LoadHolding(holding);
         Assert.True(holding.Consume());                                                // 最后一发:弹药归零,进入淡出窗口
         Assert.True(holding.Fading);
@@ -213,10 +214,10 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     [Fact]
     public void ABulletThatBothCarriesAStrikePayloadAndTheHoldingPayloadRollsTheStrikesFirst()
     {
-        // 子弹自己的攻击信息带 50% 的眩晕,持有物带 50% 的冰冻;脚本化的随机源依次给 0.9、0.0:眩晕没中、冰冻中(顺序反了结果就反)
+        // 子弹自己的攻击信息带 50% 的眩晕(槽里是百分数 50),持有物带 50% 的冰冻(几率列 500,千分数);脚本化的随机源依次给 0.9、0.0:眩晕没中、冰冻中(顺序反了结果就反)
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        GunnerHolding holding = Kit.FreezingHolding(50, 0, 800);
+        GunnerHolding holding = Kit.FreezingHolding(500, 1, 800);
         s.Buffs.LoadHolding(holding);
         var counter = new ScriptedRandom(0.9, 0.0);
         s.MonsterStatusRandom = counter;
@@ -233,7 +234,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     {
         using var arena = Gunner();
         RoomCombatSession s = arena.Session;
-        GunnerHolding holding = Kit.FreezingHolding(1000, 0, 800);
+        GunnerHolding holding = Kit.FreezingHolding(1000, 1, 800);
         s.Buffs.LoadHolding(holding);
         s.Monsters[0].ApplyHit(s.Monsters[0].Hp - 1, false, 0, false);                 // 只剩 1 点血
         var counter = new ScriptedRandom(0.0);
@@ -269,7 +270,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     [InlineData(5)]
     public void TheBodyHitStunLandsOnTheMonsterThatWasHit(int job)
     {
-        using AttackRig rig = Rig(1000, 0, 500, job);
+        using AttackRig rig = Rig(1000, 1, 500, job);
         var counter = new ScriptedRandom(0.0);
         rig.S.MonsterStatusRandom = counter;
         CastToFirstHit(rig, SkillKeys.S);
@@ -282,14 +283,14 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     [Fact]
     public void TheStunOnlyAffectsTheMonstersThatWereHit()
     {
-        using AttackRig rig = Rig(1000, 0, 500, 2, 350, 900);                           // 第二只离得太远打不到
+        using AttackRig rig = Rig(1000, 1, 500, 2, 350, 900);                           // 第二只离得太远打不到
         CastToFirstHit(rig, SkillKeys.S);
         Assert.True(rig.S.Monsters[0].ControlLocked);
         Assert.Null(rig.S.Monsters[1].Status);
     }
 
     [Theory]
-    [InlineData(1000, 0, 0, 1500.0)]        // 持续写 0:表里眩晕 1 级 3 秒 → 折半 1500
+    [InlineData(1000, 1, 0, 1500.0)]        // 持续写 0:表里眩晕 1 级 3 秒 → 折半 1500
     [InlineData(1000, 6, 0, 2250.0)]        // 状态等级 6:3 + (6 − 3) × 5 / 10 = 4.5 秒 → 折半 2250(等级列没有被当成别的)
     [InlineData(1000, 6, 700, 700.0)]
     public void TheLevelAndDurationColumnsOfTheSkillRowAreReadAsLevelAndDuration(int chance, int level, int duration, double expectedMs)
@@ -300,13 +301,13 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(50, 0.0, true)]
-    [InlineData(50, 0.4999, true)]
-    [InlineData(50, 0.5, false)]
+    [InlineData(500, 0.0, true)]            // 千分数:500 = 50%
+    [InlineData(500, 0.4999, true)]
+    [InlineData(500, 0.5, false)]
     [InlineData(0, 0.0, false)]
     public void TheChanceColumnOfTheSkillRowDecidesWhetherTheStunLands(int chance, double roll, bool stunned)
     {
-        using AttackRig rig = Rig(chance, 0, 500);
+        using AttackRig rig = Rig(chance, 1, 500);
         var counter = new ScriptedRandom(roll);
         rig.S.MonsterStatusRandom = counter;
         CastToFirstHit(rig, SkillKeys.S);
@@ -317,24 +318,25 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     [Fact]
     public void TheSkillSlotCarriesTheStunPayloadOnEveryStrikeAndItsFieldsMatchTheRow()
     {
-        using AttackRig rig = Rig(1000, 4, 500);
+        using AttackRig rig = Rig(350, 4, 500);
         HeroSkillSlot slot = rig.Slot33;
         Assert.NotNull(slot);
         HeroStrikeInfo? strike = slot.StrikeAt(0);
         Assert.True(strike.HasValue);
         ActiveStatusEntry entry = Assert.Single(strike.Value.MonsterStatuses);
-        Assert.Equal((ActiveStatusKind.Stun, 1000f, 4, 500), (entry.Kind, entry.Probability, entry.Level, entry.Duration));
+        Assert.Equal((ActiveStatusKind.Stun, 35f, 4, 500), (entry.Kind, entry.Probability, entry.Level, entry.Duration));          // 几率列 350(千分数)→ 槽里 35%
         Assert.Empty(strike.Value.Statuses);                                           // 这是怪物侧的载荷,不混进 .atk 里打主角用的槽
     }
 
     [Theory]
-    [InlineData(1, 10, 1000.0)]             // 数据行(第 1 到 3 级各一行):几率 10%、等级 1、持续 1000 毫秒
+    [InlineData(1, 10, 1000.0)]             // 数据行(第 1 到 3 级各一行):几率列 10(千分数,1%)、等级 1、持续 1000 毫秒
     [InlineData(2, 11, 1100.0)]
     [InlineData(3, 12, 1200.0)]
-    public void TheSkillRowOfTheCurrentLevelSuppliesChanceAndDurationAndTheChanceIsAPercentage(int skillLevel, int chancePercent, double durationMs)
+    public void TheSkillRowOfTheCurrentLevelSuppliesChanceAndDurationAndTheChanceColumnIsInThousandths(int skillLevel, int chanceColumn, double durationMs)
     {
-        double justBelow = (chancePercent - 1) / 100.0 + 0.0099;                      // 恰在几率之下:中
-        double exactly = chancePercent / 100.0;                                        // 恰等于几率:不中(严格小于)
+        double threshold = chanceColumn / 1000.0;                                      // 成功的概率:几率列 ÷ 1000(手算,不经被测的换算)
+        double justBelow = threshold - 1e-6;                                           // 恰在几率之下:中
+        double exactly = threshold + 1e-6;                                             // 恰在几率之上:不中(float 的 1.1、1.2 比十进制略大,所以不取"恰等于")
         using var hit = AttackRig.Create(2, 0, new[] { 350 }, level33: skillLevel);
         hit.S.UseStatuses(Tab);
         hit.S.MonsterStatusRandom = new ScriptedRandom(justBelow);
@@ -379,7 +381,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     [Fact]
     public void TheOtherSkillOfTheSameWorldCarriesNoStunPayload()
     {
-        using AttackRig rig = Rig(1000, 0, 500);
+        using AttackRig rig = Rig(1000, 1, 500);
         var counter = new ScriptedRandom(0.0);
         rig.S.MonsterStatusRandom = counter;
         rig.Tick(SkillKeys.A);                                                         // S58:放出子弹的技能
@@ -395,7 +397,7 @@ public sealed class MonsterStatusGunnerTests : IDisposable
     [Fact]
     public void ANormalSwingInTheSameWorldCarriesNoStunPayload()
     {
-        using AttackRig rig = Rig(1000, 0, 500);
+        using AttackRig rig = Rig(1000, 1, 500);
         var counter = new ScriptedRandom(0.0);
         rig.S.MonsterStatusRandom = counter;
         rig.Tick(press: true);                                                         // 普攻

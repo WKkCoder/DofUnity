@@ -35,8 +35,11 @@ internal static class MonsterStatusKit
             levelRateForProb, levelRateForPower, levelAbsoluteRate);
     }
 
-    /// <summary>一个状态槽(缺省:必中、不做等级差修正、持续 300 毫秒)。</summary>
-    public static ActiveStatusEntry Entry(ActiveStatusKind kind, float chance = ActiveStatusFormulas.CertainProbability, int level = 0, int duration = 300)
+    /// <summary>
+    /// 一个状态槽(缺省:必中、状态等级 1、持续 300 毫秒)。缺省等级是 1 而不是 0:状态等级不大于 0 的槽对怪物不生效(MS-1-F2 R3,N-14),
+    /// 等级 0 的槽只用在专门钉这条规则的测试里(显式传 <c>level: 0</c>)。合成状态表的等级差比率缺省全 0,所以等级 1 不改几率与时长。
+    /// </summary>
+    public static ActiveStatusEntry Entry(ActiveStatusKind kind, float chance = ActiveStatusFormulas.CertainProbability, int level = 1, int duration = 300)
     {
         return ActiveStatusEntry.Create(kind, chance, level, duration);
     }

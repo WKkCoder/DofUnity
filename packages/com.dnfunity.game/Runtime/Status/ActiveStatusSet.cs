@@ -282,8 +282,13 @@ namespace Dnf.Game
         /// 施加一个状态。<paramref name="roll"/> 是调用方掷的 [0, 1) 随机数,<paramref name="victimLevel"/> 是受害者(主角)的等级,不大于 0 表示不知道、不做等级修正。
         /// 先看种类与时长能不能生效(不能是 <see cref="ActiveStatusApply.Ignored"/>);状态等级不为 0 且概率不是"必中"时,概率先按等级差修正
         /// (加速与祝福不修正);再拿 <c>|概率| / 100</c>(必中是 100%)与随机数比较;掷中后时长与附加参数按等级差修正,修正后时长不是正数也是 Ignored。
+        /// <para>
+        /// <paramref name="resistancePercent"/> 是受害者对这种状态的抗性百分数(默认 0 = 没有抗性;怪物一侧由 <c>MonsterActor.ApplyStatus</c> 按种类取 .mob 的抗性传进来,
+        /// 主角一侧不传):不是必中又抗性不为 0 时,概率在等级差修正之后、与随机数比较之前乘 <c>(100 − 抗性) / 100</c>(<see cref="ActiveStatusFormulas.ResistedChance"/>,N-14);
+        /// 必中(1000)不折。抗性要在这里折而不能预先乘进概率:等级差修正含绝对比率项、不是线性的,必中哨兵预乘之后也不再等于 1000。
+        /// </para>
         /// </summary>
-        public ActiveStatusApply Apply(ActiveStatusEntry entry, int victimLevel, double roll)
+        public ActiveStatusApply Apply(ActiveStatusEntry entry, int victimLevel, double roll, float resistancePercent = 0f)
         {
             if (entry == null || entry.Kind == ActiveStatusKind.None || entry.Kind == ActiveStatusKind.Element)
             {
@@ -303,6 +308,10 @@ namespace Dnf.Game
                 probability = ActiveStatusFormulas.LevelAdjustedProbability(_table, probability, entry.Level, victimLevel);
             }
             double chance = certain ? 1.0 : Math.Abs(probability) / 100.0;
+            if (!certain && resistancePercent != 0f)
+            {
+                chance = ActiveStatusFormulas.ResistedChance(chance, resistancePercent);
+            }
             if (!(roll < chance))
             {
                 MissedCount++;

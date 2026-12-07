@@ -132,7 +132,7 @@ public sealed class GunnerStatusCheckRunTests
         Assert.Equal("登记:怪物载荷 4 条(2 个职业 × 2 个技能),已接线的类别词 6 个,折叠核对:通过", lines[0]);
         Assert.StartsWith("未接线项 0 个()", lines[^4]);              // 一个职业也没核对到,没有登记的未接线项可数
         Assert.Equal(GunnerStatusCheck.PlaceholderLine(), lines[^3]);
-        Assert.StartsWith("占位项 5 个(", lines[^3]);
+        Assert.StartsWith("占位项 7 个(", lines[^3]);
     }
 
     [Fact]

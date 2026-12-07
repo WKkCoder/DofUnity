@@ -59,13 +59,21 @@ namespace Dnf.Play
             RollMonsterStatuses(monster, HoldingMonsterStatuses(origin));
         }
 
-        /// <summary>每个槽各掷一次、各挂一次(没有槽时一个随机数也不抽)。</summary>
+        /// <summary>
+        /// 每个槽各掷一次、各挂一次(没有槽时一个随机数也不抽)。状态等级不大于 0 的槽(与空槽)直接跳过——不抽随机数、不计 <see cref="MonsterStatusRolls"/>:
+        /// 原版的受击入口对这样的槽先返回,到不了掷骰(N-14,与 <see cref="MonsterActor.ApplyStatus"/> 里的 Ignored 同一条规则)。
+        /// </summary>
         private void RollMonsterStatuses(MonsterActor monster, IReadOnlyList<ActiveStatusEntry> entries)
         {
             for (int i = 0; i < entries.Count; i++)
             {
+                ActiveStatusEntry entry = entries[i];
+                if (entry == null || entry.Level <= 0)
+                {
+                    continue;
+                }
                 MonsterStatusRolls++;
-                monster.ApplyStatus(entries[i], _monsterStatusTable, _monsterStatusRandom.NextDouble());
+                monster.ApplyStatus(entry, _monsterStatusTable, _monsterStatusRandom.NextDouble());
             }
         }
 

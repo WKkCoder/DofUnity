@@ -5,7 +5,8 @@ namespace Dnf.Play.Tests;
 /// <summary>
 /// 神枪手线 MS-1:把"已落表的 [level info] 列"折成怪物侧状态槽的纯函数(<see cref="MonsterStatusRules"/>)。
 /// 规则(全部是手算):(1) 六个类别词(冰冻、眩晕各自的几率、等级、持续)算"已接线";(2) 每个状态族要求三个类别词各恰一项、且都是 [level info] 的列,
-/// 缺哪项、多哪项、静态位都不产生槽;(3) 几率不是正数不产生槽;等级与持续为负按 0;(4) 几率原样进槽(百分数,1000 = 必中)、等级与持续原样进槽(毫秒);
+/// 缺哪项、多哪项、静态位都不产生槽;(3) 几率列不是正数不产生槽;等级与持续为负按 0;(4) 几率列是千分数、×0.1 进槽(百分数浮点:列值 35 进槽 3.5,列值 10000 进槽 1000 = 必中的哨兵值),
+/// 等级与持续原样进槽(毫秒)——MS-1-F2 R1 之前几率列按百分数原样进槽,换算的专门测试在 <see cref="MonsterStatusChanceColumnTests"/>;
 /// (5) 冰冻族在前、眩晕族在后;(6) 从配方取值按当前等级的行、从持有物取值用施放时记下的列表。技能号、列值全是编的。
 /// </summary>
 public class MonsterStatusRulesTests
@@ -38,7 +39,7 @@ public class MonsterStatusRulesTests
         var columns = new[] { C(UnwiredCategory.FreezeDuration, 4), C(UnwiredCategory.FreezeChance, 2), C(UnwiredCategory.FreezeLevel, 1) };
         ActiveStatusEntry entry = Assert.Single(MonsterStatusRules.Fold(columns, new[] { 800, 35, 6 }));
         Assert.Equal(ActiveStatusKind.Freeze, entry.Kind);
-        Assert.Equal(35f, entry.Probability);                                         // 几率取"几率"类别那一项的值
+        Assert.Equal(3.5f, entry.Probability);                                        // 几率取"几率"类别那一项的值(列值 35 是千分数:3.5%)
         Assert.Equal(6, entry.Level);                                                 // 等级取"等级"类别那一项的值
         Assert.Equal(800, entry.Duration);                                            // 持续取"持续"类别那一项的值
     }
@@ -49,7 +50,7 @@ public class MonsterStatusRulesTests
         var columns = new[] { C(UnwiredCategory.StunChance, 2), C(UnwiredCategory.StunLevel, 3), C(UnwiredCategory.StunDuration, 4) };
         ActiveStatusEntry entry = Assert.Single(MonsterStatusRules.Fold(columns, new[] { 12, 7, 450 }));
         Assert.Equal(ActiveStatusKind.Stun, entry.Kind);
-        Assert.Equal(12f, entry.Probability);
+        Assert.Equal(1.2f, entry.Probability);                                        // 列值 12 → 1.2%
         Assert.Equal(7, entry.Level);
         Assert.Equal(450, entry.Duration);
     }
@@ -64,8 +65,8 @@ public class MonsterStatusRulesTests
         };
         ActiveStatusEntry[] entries = MonsterStatusRules.Fold(columns, new[] { 450, 999, 40, 20, 5, 7, 800 });
         Assert.Equal(2, entries.Length);
-        Assert.Equal((ActiveStatusKind.Freeze, 40f, 5, 800), (entries[0].Kind, entries[0].Probability, entries[0].Level, entries[0].Duration));
-        Assert.Equal((ActiveStatusKind.Stun, 20f, 7, 450), (entries[1].Kind, entries[1].Probability, entries[1].Level, entries[1].Duration));
+        Assert.Equal((ActiveStatusKind.Freeze, 4f, 5, 800), (entries[0].Kind, entries[0].Probability, entries[0].Level, entries[0].Duration));       // 列值 40 → 4%
+        Assert.Equal((ActiveStatusKind.Stun, 2f, 7, 450), (entries[1].Kind, entries[1].Probability, entries[1].Level, entries[1].Duration));         // 列值 20 → 2%
     }
 
     [Theory]
@@ -81,15 +82,15 @@ public class MonsterStatusRulesTests
         };
         ActiveStatusEntry only = Assert.Single(MonsterStatusRules.Fold(columns, new[] { chance, 1, 400, 30, 2, 500 }));
         Assert.Equal(ActiveStatusKind.Stun, only.Kind);                               // 冰冻的几率不是正数:冰冻没有槽,眩晕不受影响
-        Assert.Equal(30f, only.Probability);
+        Assert.Equal(3f, only.Probability);                                           // 眩晕的列值 30 → 3%
     }
 
     [Fact]
-    public void AChanceOfOneIsTheSmallestThatMakesAnEntry()
+    public void AChanceColumnOfOneIsTheSmallestThatMakesAnEntryAndReadsAsATenthOfAPercent()
     {
         var columns = new[] { C(UnwiredCategory.StunChance, 0), C(UnwiredCategory.StunLevel, 1), C(UnwiredCategory.StunDuration, 2) };
         ActiveStatusEntry entry = Assert.Single(MonsterStatusRules.Fold(columns, new[] { 1, 0, 0 }));
-        Assert.Equal(1f, entry.Probability);
+        Assert.Equal(0.1f, entry.Probability);                                        // 列值 1 → 0.1%(千分之一的几率)
     }
 
     [Theory]
@@ -185,15 +186,15 @@ public class MonsterStatusRulesTests
     }
 
     [Theory]
-    [InlineData(1, 101, 102, 103)]
-    [InlineData(2, 201, 202, 203)]
-    [InlineData(3, 301, 302, 303)]
-    public void ARecipePayloadReadsTheColumnsOfTheCurrentLevelRow(int level, int chance, int stunLevel, int duration)
+    [InlineData(1, 10.1f, 102, 103)]          // 第 L 级第 1 列的值 = 100 × L + 1(101、201、301),×0.1 进槽
+    [InlineData(2, 20.1f, 202, 203)]
+    [InlineData(3, 30.1f, 302, 303)]
+    public void ARecipePayloadReadsTheColumnsOfTheCurrentLevelRow(int level, float expectedPercent, int stunLevel, int duration)
     {
         SkillRecipe recipe = Recipe(C(UnwiredCategory.StunChance, 1), C(UnwiredCategory.StunLevel, 2), C(UnwiredCategory.StunDuration, 3));
         ActiveStatusEntry entry = Assert.Single(MonsterStatusRules.FromRecipe(recipe, Def(), level));
         Assert.Equal(ActiveStatusKind.Stun, entry.Kind);
-        Assert.Equal((float)chance, entry.Probability);
+        Assert.Equal(expectedPercent, entry.Probability);
         Assert.Equal(stunLevel, entry.Level);
         Assert.Equal(duration, entry.Duration);
     }
@@ -204,7 +205,8 @@ public class MonsterStatusRulesTests
         // 几率登记在列 3、等级在列 1、持续在列 2:取数要照登记的列号,不是照"第几个登记项"
         SkillRecipe recipe = Recipe(C(UnwiredCategory.StunChance, 3), C(UnwiredCategory.StunLevel, 1), C(UnwiredCategory.StunDuration, 2));
         ActiveStatusEntry entry = Assert.Single(MonsterStatusRules.FromRecipe(recipe, Def(), 2));
-        Assert.Equal((203f, 201, 202), (entry.Probability, entry.Level, entry.Duration));
+        Assert.Equal(20.3, entry.Probability, 4);                                      // 几率列 3 的值是 203 → 20.3%(float 的 20.3 差一位,按四位小数比)
+        Assert.Equal((201, 202), (entry.Level, entry.Duration));
     }
 
     [Fact]
@@ -233,15 +235,15 @@ public class MonsterStatusRulesTests
     }
 
     [Theory]
-    [InlineData(1, 104, 101, 105)]
-    [InlineData(3, 304, 301, 305)]
-    public void AHoldingPayloadUsesTheListRecordedWhenItWasCastEachFieldFromItsOwnCategory(int level, int chance, int freezeLevel, int duration)
+    [InlineData(1, 10.4, 101, 105)]           // 第 L 级第 4 列的值 = 100 × L + 4(104、304),×0.1 进槽
+    [InlineData(3, 30.4, 301, 305)]
+    public void AHoldingPayloadUsesTheListRecordedWhenItWasCastEachFieldFromItsOwnCategory(int level, double expectedPercent, int freezeLevel, int duration)
     {
         // 登记顺序 等级(列 1)、几率(列 4)、持续(列 5);施放时按当时的技能等级把三列的值记进持有物
         GunnerHolding holding = Holding(level, C(UnwiredCategory.FreezeLevel, 1), C(UnwiredCategory.FreezeChance, 4), C(UnwiredCategory.FreezeDuration, 5));
         ActiveStatusEntry entry = Assert.Single(MonsterStatusRules.FromHolding(holding));
         Assert.Equal(ActiveStatusKind.Freeze, entry.Kind);
-        Assert.Equal((float)chance, entry.Probability);
+        Assert.Equal(expectedPercent, entry.Probability, 4);                           // float 的 10.4 与乘法差一位,按四位小数比;精确读法另有位级测试
         Assert.Equal(freezeLevel, entry.Level);
         Assert.Equal(duration, entry.Duration);
     }

@@ -1484,6 +1484,13 @@ namespace Dnf.Play
             }
             // 受控(冰冻、眩晕;MS-1):状态时钟按墙钟走整段,返回这一小步开头起还受控的毫秒数;没挂过状态的怪物只多这一次空判断
             double controlledMs = _status == null ? 0.0 : StepStatus(deltaMs);
+            if (controlledMs > 0 && Phase == MonsterPhase.Attack)
+            {
+                // 出招途中被控住:这一招被打断,回到站立(MS-1-F2 R4,N-14:被控的攻击者被打断,客户端受控时中断出招)。走的是受击打断出招同一条路径(EnterPhase 里收掉脚本的运行器、速度与攻击框开关,
+                // 自定义动作同样被打断);不算"出完招":不进冷却、不跑脚本的 AttackFinished、不加出招次数。受控期间怪物自己的时钟停在站立的起点,
+                // 到期之后的第一步在站立里重新决定(新的一招从阶段计时 0 起、出招次数加 1)。命中停顿重叠时也一样(先判打断,再扣停顿)
+                EnterPhase(MonsterPhase.Wait);
+            }
             if (PauseMs > 0)
             {
                 // 定住的时间先用掉;这一小步里停顿结束的话,剩下的时间照常推进
