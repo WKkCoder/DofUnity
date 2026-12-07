@@ -10,6 +10,7 @@ namespace Dnf.Play.Tests;
 /// 这里每一个门槛都配"恰好在门槛上"与"过门槛一点点"两个样例:恰好在门槛上的那个按判据的写法过关(<c>&lt;=</c> 过、<c>&gt;</c> 不过),过一点点的那个红且只红这一项。
 /// 取值要精确地落在门槛上,所以位移全部用"起点为 0 或终点为 0"的坐标摆(0 与门槛常量之间的差在浮点里是精确的),门槛常量直接引用 <see cref="MotionEpsilonPx"/>、<see cref="LungeTolerancePx"/>;
 /// 手算曲线与 <see cref="GunnerAttackCheckM5b1CriteriaTests"/> 的相同(放技能那一步是第 0 步;第 6 步是帧号 ≥ 起始帧的第一步,这一步没有位移,第 7 步起位移)。
+/// 另有几处是"计数 / 编号读数恰好是 0 / 不是 0"的判据:判据是纯函数,病态数(负数)也得按判据的写法判(负数的伤害、前冲次数、出身号都不等于 0)。
 /// </summary>
 public sealed class GunnerAttackCheckM5b1BoundaryTests
 {
@@ -266,6 +267,36 @@ public sealed class GunnerAttackCheckM5b1BoundaryTests
     }
 
     // ------------------------------------------------------------------ 借表:伤害是负数也算"没打出伤害"
+
+    // ------------------------------------------------------------------ 计数与编号读数的"恰好"口径(病态数也要按判据的写法判)
+
+    [Theory]
+    [InlineData(false, -1)]
+    [InlineData(true, -1)]
+    [InlineData(false, -7)]
+    [InlineData(true, -7)]
+    public void ANegativeLungeCountIsNotTheExpectedZeroEitherWhenNoLungeIsExpected(bool left, int slides)
+    {
+        Only(CheckNoLunge(Obs(left, 0.0, new double[10], new int[10], slides), "T"), "该原地不动却发出了前冲");
+    }
+
+    [Fact]
+    public void ANegativeSkillIdStillCountsAsHavingOneAndTheOriginIsComparedAgainstIt()
+    {
+        // 判据是"技能号不为 0":负数号也是号(只写"> 0"的判据会把它判成没有技能号)
+        var obs = new List<OriginObs> { new OriginObs("S58", 1, 0), new OriginObs("S31", -4, -4) };
+        Green(CheckOrigins(obs, new[] { "S31" }, "T"));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-4)]
+    public void ANegativeOriginIdOnASkillThatMustNotCarryOneIsRed(int origin)
+    {
+        // 判据是"出身技能号恰好为 0":负数也红(只写"≤ 0"的判据会放过)
+        var obs = new List<OriginObs> { new OriginObs("S58", 1, origin), new OriginObs("S31", 4, 4) };
+        Only(CheckOrigins(obs, new[] { "S31" }, "T"), "S58 不该带出身技能号却带了");
+    }
 
     [Fact]
     public void ANegativeDamageOnBothSidesIsRedAsNotDealtOnBothSidesAndTheyStillCompareEqual()

@@ -112,6 +112,31 @@ public sealed class GunnerAttackCheckM5b1HoldCriteriaTests
     }
 
     [Fact]
+    public void ACastThatHitMoreThanOnceStillEntersTheHoldPhaseAndIsGreen()
+    {
+        // "命中数 ≥ 1":一次施放里多段命中也算打中了(只写"恰好 1 次"的判据会把多段命中的技能判红)
+        Green(Timeline(Good() with { Hits = 2 }));
+        Green(Timeline(Good() with { Hits = 5 }));
+    }
+
+    [Fact]
+    public void ASeamThatWasNeverCalledAtAllIsRedAsMissingAndNotAsCalledAgain()
+    {
+        // 满时没调、之后的总次数也是 0(整段保持里一次都没调):只红"没有调交接缝"一项;"交接之后又调了"是 ≤ 1,0 次不红
+        Only(Timeline(Good() with { CallsAtBoundary = 0, CallsLater = 0 }), "保持满了最短毫秒却没有调交接缝");
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-100)]
+    public void ACallCountBelowZeroIsNotZeroEitherAtEntryAndBeforeTheMinimum(int count)
+    {
+        // 计数读数必须恰好是 0:负数(计数倒退,探测坏了)也红,只写"≤ 0"的判据会放过
+        Only(Timeline(Good() with { CallsAtEntry = count }), "刚进保持阶段就调了交接缝");
+        Only(Timeline(Good() with { CallsBefore = count }), "保持没满最短毫秒就调了交接缝");
+    }
+
+    [Fact]
     public void TheHoldTimeTheSeamWasToldIsCheckedAgainstTheMinimumOnBothSides()
     {
         Only(Timeline(Good() with { ElapsedAtCall = MinHold - 1 }), "交接缝收到的保持时间不足最短毫秒");
@@ -210,6 +235,17 @@ public sealed class GunnerAttackCheckM5b1HoldCriteriaTests
     public void NoHitWhereOneWasExpectedIsRedAsAMeaninglessControl()
     {
         Only(CheckNoHold(Quiet(0), true, "T"), "没有打中前方的怪,对照没有意义");
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-100)]
+    public void ANegativeCountIsNotTheExpectedZeroEitherForASkillThatMustNotHold(int count)
+    {
+        // 命中数、调用数的预期都是"恰好 0"(命中数为假时的预期):负数读数也红
+        Only(CheckNoHold(Quiet(count), false, "T"), "本该没有命中却有命中,对照没有意义");
+        Only(CheckNoHold(Quiet(1) with { CallsLater = count }, true, "T"), "不该调交接缝却调了");
+        Only(CheckHoldInterrupted(Interrupted() with { CallsLater = count }, "T"), "保持中被打断之后还调了交接缝");
     }
 
     [Fact]
