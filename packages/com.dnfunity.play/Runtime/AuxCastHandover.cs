@@ -12,6 +12,11 @@ namespace Dnf.Play
     /// M5e-1(状态 0x1a 的连射)接管时:若 <see cref="AuxCastHandoverContext.TrackedPresent"/> 就起连射状态(参数是 <see cref="AuxCastHandoverContext.Mode"/> 与 0)并返回 true,否则返回 false。
     /// </para>
     /// 调用恰好一次:一次施放的保持阶段里,会话只在"保持时间到了"的那一步调用一次;保持中被打断(受击、倒地、腾空、被强制切换)不调用。
+    /// <para>
+    /// 接手(返回 <c>true</c>)之后会话的口径:保持阶段记为 <see cref="AuxHoldPhase.TakenOver"/>,但<b>仍然</b>每一步检查主角是否还被按着——主角被打断、倒地、腾空或被换成别的状态
+    /// (<see cref="Dnf.Render.TownHero.SkillHeld"/> 变假)就清账、回到 <see cref="AuxHoldPhase.None"/>,不再调用这条缝;同时本体攻击框的命中结算(会话的 <c>EvaluateFrame</c>)<b>继续被跳过</b>
+    /// (含可破坏物件的判定),不会再有新的命中。接手方若需要别的口径(例如接手后主角的攻击框重新起效),要改的是会话里这两处,这条缝本身不管。
+    /// </para>
     /// </summary>
     public interface IAuxCastHandover
     {

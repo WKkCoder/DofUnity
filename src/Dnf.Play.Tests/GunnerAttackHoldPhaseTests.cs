@@ -57,9 +57,9 @@ public class GunnerAttackHoldPhaseTests
     /// <summary>一个装好替身的会话:S30、S31 都学了,<see cref="Press"/> 按 S31 的键(G),<see cref="RunToHold"/> 走到保持阶段开始的那一步。</summary>
     private sealed class Harness : IDisposable
     {
-        public Harness(int job, bool answer = false, int[] monsterXs = null, GunShotSpec spec = null, int level30 = 2)
+        public Harness(int job, bool answer = false, int[] monsterXs = null, GunShotSpec spec = null, int level30 = 2, int gun = 0)
         {
-            Rig = AttackRig.Create(job, 0, monsterXs ?? new[] { 350 }, spec: spec, learnS30: true, learnS31: true, level30: level30);
+            Rig = AttackRig.Create(job, gun, monsterXs ?? new[] { 350 }, spec: spec, learnS30: true, learnS31: true, level30: level30);
             Taker = new Taker(() => Rig.Steps, answer);
             Rig.S.AuxHandover = Taker;
             Job = job;
@@ -308,6 +308,41 @@ public class GunnerAttackHoldPhaseTests
 
         Assert.Equal(SeamStep, leave);                                        // 第 6 步命中 + 20 步 × 10 毫秒 = 第 26 步
         Assert.Equal(new[] { SeamStep }, h.Taker.Steps.Select(s => s - start).ToArray());
+        Assert.Equal(200, h.Taker.Contexts[0].ElapsedMs);
+    }
+
+    [Theory]
+    [InlineData(JobCombatProfile.GunnerJob)]
+    [InlineData(JobCombatProfile.FemaleGunnerJob)]
+    public void TheHoldTimerRunsOnTheSessionClockSoTheHeroHitFreezeCountsTowardTheMinimumHold(int job)
+    {
+        // 1 号枪的武器命中表一项带 44 毫秒命中停顿(主角被定住):保持计时按会话墙钟、不随主角冻结——
+        // 交接仍在命中之后第 20 步(+200 毫秒),上下文里的已保持毫秒恰为 200(按主角自己的动作计时的话会晚 44 毫秒)。
+        // 这是本批的口径:原版"状态计时"在命中停顿里是否照走没有读到,见报告"局限"。
+        using var h = new Harness(job, gun: 1);
+        h.Press(SkillKeys.G);
+        int start = h.Steps - 1;                                              // 按键那一步的步号
+        int hit = -1;
+        int leave = -1;
+        bool frozenAtHit = false;
+        for (int i = 1; i < 80; i++)
+        {
+            h.Step();
+            if (hit < 0 && h.S.AuxHoldState != AuxHoldPhase.None)
+            {
+                hit = i;
+                frozenAtHit = h.S.HeroPauseMs > 0;
+            }
+            if (leave < 0 && h.Hero.Motion != HeroMotion.Skill)
+            {
+                leave = i;
+            }
+        }
+
+        Assert.Equal(HitStep, hit);                                           // 命中的步号不受命中停顿影响(停顿从命中那一刻起)
+        Assert.True(frozenAtHit, "前提:这一把枪的命中让主角被定住");
+        Assert.Equal(hit + 20, leave);                                        // 墙钟 200 毫秒 = 20 步,命中停顿的 44 毫秒包含在内
+        Assert.Equal(new[] { hit + 20 }, h.Taker.Steps.Select(s => s - start).ToArray());
         Assert.Equal(200, h.Taker.Contexts[0].ElapsedMs);
     }
 
