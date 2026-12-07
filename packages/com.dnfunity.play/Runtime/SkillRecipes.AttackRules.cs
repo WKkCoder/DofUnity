@@ -135,5 +135,85 @@ namespace Dnf.Play
             copy.UnwiredColumns = new List<UnwiredColumn>(items ?? throw new ArgumentNullException(nameof(items))).AsReadOnly();
             return copy;
         }
+
+        /// <summary>
+        /// 借表(神枪手线 M5b-1,E-595、E-598):这条配方取"等级列"——伤害百分比、固定值、动画变速("发动速度增加率"列)、怪物状态载荷——用的是另一条技能的 .skl 与学到的等级
+        /// (状态 0x14 的 S31 直放取 S30 的技能信息与等级)。0 = 用自己的(缺省,既有配方全是,行为与以前逐位一致)。
+        /// 借表只管"等级列"这一类取数:耗蓝、冷却、被动威力倍率与自己的 .skl 无关,仍是自己的。被借的技能没学会(等级不大于 0)或读不到定义时,这条技能放不出(<see cref="SkillCastResult.NotBound"/>,推)。
+        /// </summary>
+        public int TableSkillId { get; private set; }
+
+        /// <summary>复制一份并写上借表的技能号(必须是正数、不能是自己;不影响原配方对象)。</summary>
+        public SkillRecipe WithTableSkill(int tableSkillId)
+        {
+            if (tableSkillId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(tableSkillId), "借表的技能号要是正数(不借表就不调这个方法)");
+            }
+            if (tableSkillId == SkillId)
+            {
+                throw new ArgumentException("借自己的表没有意义", nameof(tableSkillId));
+            }
+            SkillRecipe copy = (SkillRecipe)MemberwiseClone();
+            copy.TableSkillId = tableSkillId;
+            return copy;
+        }
+
+        /// <summary>
+        /// 出身技能号(神枪手线 M5b-1,E-598):这条配方放着的时候,主角<b>本体攻击框</b>的命中把这个技能号折进命中出身(<see cref="HeroShotOrigin.SkillId"/>),
+        /// M4 的技能白名单条件(<see cref="BuffCondition.SkillWhitelist"/>)因此认得它(S25 的白名单里有 S31,没有 S30、S32)。
+        /// 0 = 不记(缺省,既有配方全是,行为与以前逐位一致:技能的身体命中走缺省出身,技能号 0)。目前只有 S31 填(填它自己的号);
+        /// 技能放出去的对象与子弹有各自的出身,不受这一项影响。
+        /// </summary>
+        public int OriginSkillId { get; private set; }
+
+        /// <summary>复制一份并写上出身技能号(必须是正数,不记出身就不要调这个方法;不影响原配方对象)。</summary>
+        public SkillRecipe WithOriginSkill(int originSkillId)
+        {
+            if (originSkillId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(originSkillId), "出身技能号要是正数(不记出身就不调这个方法)");
+            }
+            SkillRecipe copy = (SkillRecipe)MemberwiseClone();
+            copy.OriginSkillId = originSkillId;
+            return copy;
+        }
+
+        /// <summary>
+        /// 保持规格(神枪手线 M5b-1,E-595、E-622):配了它的配方,放出去之后<b>本次施放的第一个被身体命中击中、命中结算后仍存活的怪物</b>会让主角进入保持阶段
+        /// (<see cref="RoomCombatSession"/> 的保持阶段机):技能的结束推迟、主角停在末帧,满了最短保持毫秒才调一次交接缝(<see cref="IAuxCastHandover"/>)。
+        /// null = 没有保持阶段(缺省,既有配方全是,行为与以前逐位一致)。目前只有 S31 配(S30 不配)。
+        /// </summary>
+        public SkillHoldSpec Hold { get; private set; }
+
+        /// <summary>复制一份并写上保持规格(不能为空;不保持就不要调这个方法;不影响原配方对象)。</summary>
+        public SkillRecipe WithHold(SkillHoldSpec hold)
+        {
+            SkillRecipe copy = (SkillRecipe)MemberwiseClone();
+            copy.Hold = hold ?? throw new ArgumentNullException(nameof(hold));
+            return copy;
+        }
+    }
+
+    /// <summary>
+    /// 技能的保持阶段规格(神枪手线 M5b-1):不可变。与 <see cref="SkillStageHold"/> 不是一回事——后者是"某一段动画播完后占着主角到状态计时器的某个毫秒数",
+    /// 这里是"整次施放里打中了东西之后,占着主角至少这么久,到点问交接缝"。
+    /// </summary>
+    public sealed class SkillHoldSpec
+    {
+        public SkillHoldSpec(int minHoldMs)
+        {
+            if (minHoldMs <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(minHoldMs), "最短保持毫秒要是正数");
+            }
+            MinHoldMs = minHoldMs;
+        }
+
+        /// <summary>
+        /// 最短保持毫秒:从进入保持阶段那一刻起(会话墙钟),过了这么久的第一步就问交接缝。S31 是 200(客户端状态 0x14 里"状态计时 ≥ 200 毫秒即离开"的代码立即数,
+        /// <see cref="GunnerAttackRules.S31MinHoldMs"/>)。
+        /// </summary>
+        public int MinHoldMs { get; }
     }
 }

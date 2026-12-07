@@ -175,6 +175,50 @@ namespace Dnf.Play
     }
 
     /// <summary>
+    /// 帧触发前冲(神枪手线 M5b-1,枪手状态 0x14 的逐帧块,E-593):这一段的动画走到第 <see cref="StartFrame"/> 帧(从 0 数)的第一步,
+    /// 若这一击开始时"已上弦"(<see cref="SkillBodyHitRules.LungeArmed"/>),就往主角身体的水平速度槽发一次:速度 <see cref="Speed"/>、减速度 <see cref="Decel"/>,
+    /// 一击只发一次;速度减到 0 就停(<see cref="TownHero.SlideDistance"/>)。两个数都是客户端代码里的立即数(像素/秒与像素/秒²,单位是推断),
+    /// 在配方里存<b>无符号</b>值(都大于 0):朝向的符号由积分处按主角朝向翻转,减速度恒与速度反向。不是 [static data],不进技能数据。
+    /// </summary>
+    public sealed class SkillFrameLunge
+    {
+        public SkillFrameLunge(int stage, int startFrame, int speed, int decel)
+        {
+            if (stage < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(stage), "段号不能为负");
+            }
+            if (startFrame < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(startFrame), "起始帧不能为负");
+            }
+            if (speed <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(speed), "前冲速度要存无符号的正数");
+            }
+            if (decel <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(decel), "前冲减速度要存无符号的正数");
+            }
+            Stage = stage;
+            StartFrame = startFrame;
+            Speed = speed;
+            Decel = decel;
+        }
+
+        public int Stage { get; }
+
+        /// <summary>前冲在动画的第几帧起发(从 0 数;"动画帧号不小于它的第一步")。</summary>
+        public int StartFrame { get; }
+
+        /// <summary>起滑速度(像素/秒,无符号,朝前为正)。</summary>
+        public int Speed { get; }
+
+        /// <summary>减速度(像素/秒²,无符号;发射时取与速度相反的符号)。</summary>
+        public int Decel { get; }
+    }
+
+    /// <summary>
     /// 线性位移:这一段里每帧把主角摆在"段起点沿朝向 ± 整数线性插值(0, 距离, 已过毫秒, 总毫秒)"的位置(0x011b98c0;客户端逐帧用带碰撞的位置函数 0x00871250 取落点)。
     /// 距离取 [static data] 第 <see cref="DistanceStaticIndex"/> 个数、总毫秒取第 <see cref="DurationStaticIndex"/> 个数。
     /// </summary>
@@ -207,10 +251,12 @@ namespace Dnf.Play
         private static readonly SkillStageHold[] NoHolds = new SkillStageHold[0];
         private static readonly SkillScriptSlide[] NoSlides = new SkillScriptSlide[0];
         private static readonly SkillTravelSpec[] NoTravels = new SkillTravelSpec[0];
+        private static readonly SkillFrameLunge[] NoLunges = new SkillFrameLunge[0];
 
         public SkillBodyHitSpec(bool horizontalHeldSlide = false, IEnumerable<SkillStageScale> scales = null, IEnumerable<SkillRearmSpec> rearms = null,
             IEnumerable<SkillKeyChain> chains = null, IEnumerable<SkillStageHold> holds = null, IEnumerable<SkillScriptSlide> scriptSlides = null,
-            IEnumerable<SkillTravelSpec> travels = null, int autoChainLastFromStage = -1, bool slideFirstStageOnly = false)
+            IEnumerable<SkillTravelSpec> travels = null, int autoChainLastFromStage = -1, bool slideFirstStageOnly = false,
+            IEnumerable<SkillFrameLunge> frameLunges = null)
         {
             HorizontalHeldSlide = horizontalHeldSlide;
             SlideFirstStageOnly = slideFirstStageOnly;
@@ -220,6 +266,7 @@ namespace Dnf.Play
             Holds = new List<SkillStageHold>(holds ?? NoHolds).AsReadOnly();
             ScriptSlides = new List<SkillScriptSlide>(scriptSlides ?? NoSlides).AsReadOnly();
             Travels = new List<SkillTravelSpec>(travels ?? NoTravels).AsReadOnly();
+            FrameLunges = new List<SkillFrameLunge>(frameLunges ?? NoLunges).AsReadOnly();
             AutoChainLastFromStage = autoChainLastFromStage;
         }
 
@@ -241,6 +288,9 @@ namespace Dnf.Play
         public IReadOnlyList<SkillScriptSlide> ScriptSlides { get; }
         public IReadOnlyList<SkillTravelSpec> Travels { get; }
 
+        /// <summary>帧触发前冲表(神枪手线 M5b-1,与 <see cref="ScriptSlides"/> 平行);没有前冲的配方为空表。</summary>
+        public IReadOnlyList<SkillFrameLunge> FrameLunges { get; }
+
         /// <summary>
         /// 自动接续只从不大于这个段号的段发生;负数表示不设上界(旧规则:每一段播完都接下一段)。设了上界时更后面的段只能靠 <see cref="Chains"/> 到达。
         /// </summary>
@@ -254,6 +304,7 @@ namespace Dnf.Play
             foreach (SkillStageHold s in Holds) { CheckStage(s.Stage, stageCount); }
             foreach (SkillScriptSlide s in ScriptSlides) { CheckStage(s.Stage, stageCount); }
             foreach (SkillTravelSpec s in Travels) { CheckStage(s.Stage, stageCount); }
+            foreach (SkillFrameLunge s in FrameLunges) { CheckStage(s.Stage, stageCount); }
             foreach (SkillKeyChain c in Chains)
             {
                 CheckStage(c.FromFirstStage, stageCount);
@@ -296,6 +347,13 @@ namespace Dnf.Play
         public SkillScriptSlide ScriptSlideAt(int stage, int flag)
         {
             foreach (SkillScriptSlide s in ScriptSlides) { if (s.Stage == stage && s.Flag == flag) { return s; } }
+            return null;
+        }
+
+        /// <summary>这一段的前冲规则;没有返回 null(同一段登记多条时取第一条)。</summary>
+        public SkillFrameLunge LungeOf(int stage)
+        {
+            foreach (SkillFrameLunge s in FrameLunges) { if (s.Stage == stage) { return s; } }
             return null;
         }
     }
@@ -418,6 +476,16 @@ namespace Dnf.Play
         {
             int held = Math.Sign(heldX);
             return held == 0 || (held < 0) == facingLeft;
+        }
+
+        /// <summary>
+        /// 帧触发前冲要不要上弦(<see cref="SkillFrameLunge"/>;E-593):新一击开始那一刻横轴按住的方向恰好是朝向一侧才上弦——没按、反着按、只按上下都不冲。
+        /// 与 <see cref="ScriptSlideStarts"/>("没按反方向就滑",没按也滑)是两条不同的规则,别互相替换;纵向键对结果没有任何影响
+        /// (同时按横与竖时取横向,与 <see cref="HeroSkills.Slide"/> 的横向优先同口径,E-129)。<paramref name="heldX"/> 只看符号。
+        /// </summary>
+        public static bool LungeArmed(int heldX, bool facingLeft)
+        {
+            return heldX != 0 && (heldX < 0) == facingLeft;
         }
 
         /// <summary>线性位移在已过 <paramref name="elapsedMs"/> 毫秒时离段起点的距离(像素,不带方向):夹住的整数线性插值(<see cref="SkillHopPlan.IntLerp"/>,0x011b98c0)。</summary>

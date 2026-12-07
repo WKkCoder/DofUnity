@@ -24,6 +24,9 @@ internal static class AttackSkillData
 
     public static int S30Id => Entry("S30", JobCombatProfile.GunnerJob).Recipe.SkillId;
 
+    /// <summary>神枪手线 M5b-1:S31 的技能号(同样按匿名号取;S31 借 S30 的表,自己只有耗蓝与冷却)。</summary>
+    public static int S31Id => Entry("S31", JobCombatProfile.GunnerJob).Recipe.SkillId;
+
     /// <summary>M4 的限时增益 S21 的技能号(默认登记表里的增益条目,按匿名号;取消口测试要一条"登记过但不走 BeginSkillMotion"的现成技能)。</summary>
     public static int S21Id => SkillRecipes.Default.AllJobBuffs.Single(e => e.Job == JobCombatProfile.GunnerJob && e.Recipe.Label == "S21").Recipe.SkillId;
 
@@ -102,6 +105,17 @@ internal static class AttackSkillData
 
     public static readonly int[][] S30Levels = { new[] { 110, 10, 5, 40 }, new[] { 130, 20, 6, 50 }, new[] { 150, 40, 7, 60 } };
 
+    /// <summary>
+    /// 神枪手线 M5b-1:S31 自己的耗蓝、冷却与 [level info]。S31 取"等级列"时借的是 S30 的表(<see cref="SkillRecipe.TableSkillId"/>),所以这里 4 列的值故意编得与 S30 的两两不同、
+    /// 且远离 S30 的值(伤害百分比 910 起、发动速度增加率 77 起、固定值 920 起):测试里一旦读错了表(拿了 S31 自己的),伤害与动画倍率会差一个数量级,一眼看得出;
+    /// 耗蓝 13、冷却 6000 毫秒也与 S30 的(9、4000)不同,证明"耗蓝与冷却仍是自己的"。
+    /// </summary>
+    public const int S31Mp = 13;
+
+    public const int S31CoolMs = 6000;
+
+    public static readonly int[][] S31Levels = { new[] { 910, 77, 8, 920 }, new[] { 930, 78, 9, 940 }, new[] { 950, 79, 10, 960 } };
+
     public const int MaxLevel = 20;
 
     /// <summary>S21(M4 增益,取消口测试里当"别的入口"的代表)的耗蓝、冷却与 [level info](7 列:持续毫秒、攻击力百分比、五个枪种的发射数上限)。</summary>
@@ -145,9 +159,10 @@ internal static class AttackSkillData
     /// <summary>
     /// 联网主角的服务端技能树:S58 进快捷格 0(键 A)、S33 进快捷格 1(键 S),等级各给 <paramref name="level58"/>、<paramref name="level33"/>;
     /// <paramref name="withBuff"/> 为真时再学一个 M4 的限时增益 S21(等级 1,进快捷格 2,键 D);
-    /// <paramref name="withS30"/> 为真时再学 S30(等级 <paramref name="level30"/>,进快捷格 3,键 F)。
+    /// <paramref name="withS30"/> 为真时再学 S30(等级 <paramref name="level30"/>,进快捷格 3,键 F);
+    /// <paramref name="withS31"/> 为真时再学 S31(等级 <paramref name="level31"/>,进快捷格 4,键 G;可以不学 S30 单独学它,测"被借的 S30 没学会")。
     /// </summary>
-    public static OnlineSkillSyncData Sync(int level58 = 2, int level33 = 2, bool withBuff = false, bool withS30 = false, int level30 = 2)
+    public static OnlineSkillSyncData Sync(int level58 = 2, int level33 = 2, bool withBuff = false, bool withS30 = false, int level30 = 2, bool withS31 = false, int level31 = 2)
     {
         var rows = new List<OnlineSkillRow> { new OnlineSkillRow(S58Id, level58, 0), new OnlineSkillRow(S33Id, level33, 1) };
         var cells = new List<int> { S58Id, S33Id };
@@ -164,6 +179,15 @@ internal static class AttackSkillData
                 cells.Add(0);
             }
             cells.Add(S30Id);
+        }
+        if (withS31)
+        {
+            rows.Add(new OnlineSkillRow(S31Id, level31, 4));    // S31 进快捷格 4(键 G)
+            while (cells.Count < 4)
+            {
+                cells.Add(0);
+            }
+            cells.Add(S31Id);
         }
         return new OnlineSkillSyncData(0, 0, rows, cells, null);
     }
@@ -255,7 +279,7 @@ internal sealed partial class GunnerShapedFixture
 
     /// <summary>
     /// M5a(只有 <see cref="GunShotSpec.WithAttackSkills"/> 一类的规格才调,在 <see cref="BuildLookGameData"/> 里):联网主角进度读的那份内存游戏数据追加两个职业的技能目录——
-    /// skilllist.lst 登记职业 2 与 5、各指向一份技能列表(都含 S58、S33、S21、S30 四个技能),四个 .skl(主动,耗蓝、冷却、S58 的 [static data]、各技能的 [level info])。
+    /// skilllist.lst 登记职业 2 与 5、各指向一份技能列表(都含 S58、S33、S21、S30、S31 五个技能),五个 .skl(主动,耗蓝、冷却、S58 的 [static data]、各技能的 [level info])。
     /// 进度的技能簿(<see cref="HeroProgress.ApplyOnlineSkills"/> 建的职业视图)与战斗里的技能槽读的都是这份;战斗用的 PVF(<see cref="AddAttackSkillData"/>)里不放技能脚本。
     /// </summary>
     private void AddAttackSkillCatalog(Func<string, int> intern, Action<string, (byte Type, int Value)[]> put)
@@ -272,7 +296,7 @@ internal sealed partial class GunnerShapedFixture
         var list = new[]
         {
             Int(AttackSkillData.S58Id), Str("gs/s_a.skl"), Int(AttackSkillData.S33Id), Str("gs/s_b.skl"), Int(AttackSkillData.S21Id), Str("gs/s_c.skl"),
-            Int(AttackSkillData.S30Id), Str("gs/s_d.skl"),
+            Int(AttackSkillData.S30Id), Str("gs/s_d.skl"), Int(AttackSkillData.S31Id), Str(S31Skl),
         };
         if (Shots.SpecialShots)
         {
@@ -339,7 +363,24 @@ internal sealed partial class GunnerShapedFixture
             d.AddRange(row.Select((v, i) => Int(i == 2 ? v * unwired : v)));             // 第 2 列(没读通的字段)是未接线的
         }
         put("skill/gs/s_d.skl", d.ToArray());
+
+        // 神枪手线 M5b-1:S31 自己的 .skl(耗蓝、冷却与一张故意与 S30 不同的 [level info];借表的 S31 不读这张表的列,只用它的耗蓝与冷却)
+        var e = new List<(byte Type, int Value)>
+        {
+            Tag("[type]"), Str("[active]"), Tag("[maximum level]"), Int(AttackSkillData.MaxLevel),
+            Tag("[consume MP]"), Int(AttackSkillData.S31Mp), Int(AttackSkillData.S31Mp),
+            Tag("[cool time]"), Int(AttackSkillData.S31CoolMs), Int(AttackSkillData.S31CoolMs),
+            Tag("[level info]"), Int(4),
+        };
+        foreach (int[] row in AttackSkillData.S31Levels)
+        {
+            e.AddRange(row.Select((v, i) => Int(i == 2 ? v * unwired : v)));             // 第 2 列(没读通的字段)是未接线的,与 S30 同
+        }
+        put("skill/" + S31Skl, e.ToArray());
     }
+
+    /// <summary>S31 的 .skl 路径(技能列表里的相对路径):故意不用 s_e 到 s_h 那一串——单发特殊射击的合成数据(<c>SpecialShotData</c>)占着它们。</summary>
+    private const string S31Skl = "gs/s_attack31.skl";
 
     /// <summary>
     /// M5a:把角色脚本 <c>[etc motion]</c> 的路径表(下标 0 到 8 已有)补到 S58 的动作下标(<see cref="GunnerAttackRules.S58MotionIndex"/>):

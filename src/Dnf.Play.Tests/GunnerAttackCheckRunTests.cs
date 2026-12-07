@@ -50,11 +50,18 @@ public sealed class GunnerAttackCheckRunTests
         return lines.Where(l => l.StartsWith(prefix, StringComparison.Ordinal)).Select(l => l.Substring(prefix.Length)).ToArray();
     }
 
-    /// <summary>登记核对本身产生的判据个数(与命令里第一步同一份采样):读不到数据时汇总里的"核对 N 项"至少有这么多。</summary>
+    /// <summary>
+    /// 登记核对本身产生的判据个数(与命令里第一步、第一步补充同一份采样):读不到数据时汇总里的"核对 N 项"至少有这么多。
+    /// M5b-1 起多了"登记补充"(取消类别与部分实现集合)那一批判据,登记那一批也从三个技能变成四个
+    /// (旧值:只有登记那一批、三个技能,19 项;新值:四个技能的登记 23 项 + 取消类别 16 项 + 部分实现集合 4 项 = 43 项;为什么:S31 进了登记表,命令在读数据之前多做了一步纯登记核对)。
+    /// </summary>
     private static int RegistrationChecks()
     {
+        int[] jobs = { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob };
         (List<GunnerAttackCheck.RegisteredEntry> entries, GunnerAttackCheck.ScopeProbe probe) = GunnerAttackCheck.SampleRegistration(SkillRecipes.Default);
-        return GunnerAttackCheck.CheckRegistration(entries, new[] { JobCombatProfile.GunnerJob, JobCombatProfile.FemaleGunnerJob }, GunnerAttackCheck.MemberLabels, probe).Count;
+        return GunnerAttackCheck.CheckRegistration(entries, jobs, GunnerAttackCheck.RegisteredLabels, probe).Count
+            + GunnerAttackCheck.CheckClasses(GunnerAttackCheck.SampleClasses(SkillRecipes.Default), jobs, GunnerAttackCheck.RegisteredLabels, GunnerShotCancelClass.Unconditional).Count
+            + GunnerAttackCheck.CheckPartialLabels(GunnerAttackRules.PartialSkillLabels, GunnerAttackCheck.ExpectedPartialLabels, GunnerAttackCheck.RegisteredLabels).Count;
     }
 
     // ------------------------------------------------------------------ 参数与分发
@@ -144,9 +151,13 @@ public sealed class GunnerAttackCheckRunTests
     {
         using var fx = new AvatarFixture();
         (int _, string[] lines) = Capture(() => GunnerAttackCheck.Run(Location(fx.Root), new Options()));
-        Assert.Equal("登记:本批 6 条(2 个职业 × 3 个技能),越界 0 条,作用域探测:通过", lines[0]);
-        Assert.StartsWith("未接线数据项 0 个", lines[^3]);            // 一个职业也没核对到,没有登记的占位可数
-        Assert.Contains("只计数不取数", lines[^3]);
+        Assert.Equal("登记:本批 8 条(2 个职业 × 4 个技能),越界 0 条,作用域探测:通过", lines[0]);
+        Assert.Equal("登记补充:每条登记的取消类别都是无条件取消 通过;部分实现的集合恰为预期 通过", lines[1]);
+        // 末尾五行(旧:末三行是"未接线数据项"、汇总、结论;新:未接线数据项之后多了"占位行为"与"部分实现"两行——M5b-1 的 F.8)
+        Assert.StartsWith("未接线数据项 0 个", lines[^5]);            // 一个职业也没核对到,没有登记的占位可数
+        Assert.Contains("只计数不取数", lines[^5]);
+        Assert.StartsWith("占位行为 ", lines[^4]);
+        Assert.Equal("部分实现 1 条(缺连射:S31)", lines[^3]);
     }
 
     [Fact]

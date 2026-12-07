@@ -4,7 +4,10 @@ using Dnf.Game;
 
 // 神枪手线 M5a(枪手主动技能第一批,机制类 ③ 定点 / 身体命中):枪手系两个职业(神枪手、女神枪手)的普通配方登记。
 // 匿名号 S58(枪手系状态 0x1f:定点放一个带攻击框的被动对象,身体不打人)与 S33(枪手系状态 0x17:身体动画带攻击框,命中一次,无对象);
-// 第二优先的 S30(枪手系状态 0x14:同属身体命中,另有一段前冲这一版不做)在 S58、S33 的规则与测试全绿之后一并登记。枪手系的状态号与剑魂的编号不是一套,别拿去对。
+// 第二优先的 S30(枪手系状态 0x14:同属身体命中)在 S58、S33 的规则与测试全绿之后一并登记;神枪手线 M5b-1 起 S30 另带一段帧触发的前冲(E-593)。
+// M5b-1 同批登记 S31(同一个状态 0x14 的另一个入口,"部分实现(缺连射)"):它不是自己的技能信息,而是借 S30 的 .skl 与等级(SkillRecipe.TableSkillId,E-595),不位移,
+// 命中后进一段"保持"(抓取 ≥ 200 毫秒,E-595、E-622)再交给 AuxCastHandover 接口——连射阶段(状态 0x1a)归 M5e-1,默认交接口直接结束技能。
+// 枪手系的状态号与剑魂的编号不是一套,别拿去对。
 //
 // 这个文件与 SkillRecipes.Gunner.cs 一样,是仓库里仅有的出现真实 (职业, 技能号) 键与真实被动对象编号的地方(GunnerAttackKeys);
 // 每一条登记都带匿名号备注与机器可读的 Label 字段,别处(其他源码、测试、检查命令的输出)只用匿名号。
@@ -16,8 +19,11 @@ using Dnf.Game;
 //   · 眩晕几率/等级/持续、击退时间比率、敌人僵直时间比率:只落表(UnwiredColumns),命中侧没有消费者,怪物侧也没有眩晕机制;
 //   · 屏幕闪白;技能结束时挂的被动附加物(0x00bfcc90);
 //   · S58 放对象时的 [static data] 第 1、2 项(对象创建参数)与另一条分支;对象的运动与行为(对象类在受保护区,项目里只放不动的带攻击框的动画);
-//   · S30 的前冲位移(不滑行,按 slides:false 原地)、第 2 列的去向(原版存进一个没读通的字段,只落表,类别 ReservedColumn);
-//   · 把技能号写进 HeroShotOrigin.SkillId(射击链的子弹出身)——取消链放技能不改子弹出身;
+//   · S30 前冲的速度类千分(原版乘一个约等于攻速倍率的系数,这一版不乘,占位)、前冲期间的怪物碰撞(只查可走区)、联网远端主角的前冲;S30 第 2 列的去向(原版存进枪手侧没有读者的参数格,只落表,类别 ReservedColumn);
+//   · 把技能号写进射击链子弹的出身(HeroShotOrigin.SkillId)——取消链放技能不改子弹出身。M5b-1 起只有 S31 的身体命中带出身技能号(SkillRecipe.OriginSkillId = 它自己的号,E-598,
+//     S25 的技能白名单里有它);S58、S33、S30 的命中仍走缺省出身(技能号 0),技能放出去的对象与子弹也不受影响;
+//   · S31 保持阶段里的怪物控制(按进状态 9、两个受保护字节标志、松开时 200 毫秒的位置补间与放回受击状态 4、辅助体挂接、动作第 2 帧重播)与连射(状态 0x1a):占位,只记账;
+//     "吃控制类、不免疫"两条判断取"命中后仍存活";被动附加体(叠层增益)不做,它只在离开 0x1a 时才挂(M5e-1);
 //   · 技能栏图标在链里亮起(界面仍按 TownHero.CanBeginSkill 变灰);音效、枪口火光与特效图层(S58 对象自己的动画照常播)。
 namespace Dnf.Play
 {
@@ -79,8 +85,37 @@ namespace Dnf.Play
         /// <summary>S30 的"发动速度增加率"列(动画变速 = 1 + 列值 × 0.01)。</summary>
         public const int S30RateColumn = 1;
 
-        /// <summary>S30 的第 2 列:原版把它存进一个没读通的字段(只落表,不接线)。</summary>
+        /// <summary>
+        /// S30 的第 2 列:原版把它存进攻击者身上的"第二个攻击效果参数"格(受保护的整数格,与相邻一格成对),枪手两个类的可读代码里没有任何读者,
+        /// 所以只落表、不接线(<see cref="UnwiredCategory.ReservedColumn"/>;E-594)。
+        /// </summary>
         public const int S30ReservedColumn = 2;
+
+        /// <summary>
+        /// 第一批里"只做了一部分"的技能匿名号(神枪手线 M5b-1):S31 的抓取保持与交接口已做,连射阶段(状态 0x1a)没做(归 M5e-1)。
+        /// 命令行检查按这张表打"部分实现 K 条(缺连射:S31)"。内容字面钉在测试里,改这里要有意识地同步改测试。
+        /// </summary>
+        public static IReadOnlyList<string> PartialSkillLabels { get; } = Array.AsReadOnly(new[] { "S31" });
+
+        /// <summary>
+        /// S31 保持阶段的最短保持毫秒:状态 0x14 里"状态计时 ≥ 200 毫秒即离开"的代码立即数(E-595、E-622;M5b-1,<see cref="SkillHoldSpec.MinHoldMs"/>)。
+        /// S30 不挂保持规格,不用它。
+        /// </summary>
+        public const int S31MinHoldMs = 200;
+
+        /// <summary>S30 前冲所在的段(单段配方,第 0 段)。</summary>
+        public const int S30LungeStage = 0;
+
+        /// <summary>
+        /// S30 前冲的起始帧:状态 0x14 的逐帧块在"主动画帧号不小于 1"的第一步发一次(M5b-1,E-593;客户端代码立即数)。
+        /// </summary>
+        public const int S30LungeStartFrame = 1;
+
+        /// <summary>S30 前冲的起滑速度(像素/秒,客户端代码立即数,存无符号;单位是推断;原版再乘一个速度类系数,这一版不乘,占位)。</summary>
+        public const int S30LungeSpeed = 600;
+
+        /// <summary>S30 前冲的减速度(像素/秒²,客户端代码立即数,存无符号,发射时取与速度相反的符号):速度 ÷ 减速度 = 停止时刻 75 毫秒,总位移 22.5 像素(中性速度类下)。</summary>
+        public const int S30LungeDecel = 8000;
 
         /// <summary>
         /// S58 放的对象离地高度按性别取(状态码里的旗标:男 0、女非 0)。
@@ -130,8 +165,11 @@ namespace Dnf.Play
             // ---- 枪手系状态 0x17:身体命中 ----
             public const int S33 = 7;
 
-            // ---- 枪手系状态 0x14:身体命中(另有前冲,这一版不做) ----
+            // ---- 枪手系状态 0x14:身体命中(另有帧触发的前冲) ----
             public const int S30 = 4;
+
+            // ---- 枪手系状态 0x14 的另一个入口(S31:同一个状态,模式不同;技能信息与等级借 S30 的) ----
+            public const int S31 = 14;
         }
 
         /// <summary>
@@ -148,6 +186,7 @@ namespace Dnf.Play
                 recipes.Add(new JobRecipeEntry(job, GunnerAttackS58(GunnerAttackKeys.S58, GunnerAttackKeys.S58Object, female), "S58", GunnerShotCancelClass.Unconditional));
                 recipes.Add(new JobRecipeEntry(job, GunnerAttackS33(GunnerAttackKeys.S33), "S33", GunnerShotCancelClass.Unconditional));
                 recipes.Add(new JobRecipeEntry(job, GunnerAttackS30(GunnerAttackKeys.S30), "S30", GunnerShotCancelClass.Unconditional));
+                recipes.Add(new JobRecipeEntry(job, GunnerAttackS31(GunnerAttackKeys.S31, GunnerAttackKeys.S30), "S31", GunnerShotCancelClass.Unconditional));      // M5b-1:S31,借 S30 的表
             }
             return baseRecipes.WithJobScoped(jobRecipes: recipes);
         }
@@ -213,9 +252,13 @@ namespace Dnf.Play
 
         /// <summary>
         /// S30(枪手系状态 0x14,单段身体命中):施放动作是 [etc motion] 第 11 项,攻击信息取 [etc attack info] 第 1 项,伤害取 [level info] 的百分比第 0 列与固定值第 3 列;
-        /// 身体动画自带攻击框,命中一次(同一目标只打一次);没有放出的对象、不滑行(原版有一段前冲,这一版不做)、不放特效。
+        /// 身体动画自带攻击框,命中一次(同一目标只打一次);没有放出的对象、不放特效。
+        /// 不走通用起滑(<c>slides: false</c>,两个滑行下标都是 -1),唯一的位移来源是 M5b-1 加上的帧触发前冲(<see cref="SkillBodyHitSpec.FrameLunges"/>,E-593):
+        /// 放技能那一步按着朝向一侧的方向键,动画走到第 <see cref="GunnerAttackRules.S30LungeStartFrame"/> 帧的第一步往前冲一次
+        /// (速度 <see cref="GunnerAttackRules.S30LungeSpeed"/>、减速度 <see cref="GunnerAttackRules.S30LungeDecel"/>,中性速度类下总位移 22.5 像素);没按、反着按、只按上下都原地。
         /// 动画播放倍率 = 1 + [level info] 第 1 列 × 0.01(<see cref="SkillRateSource.FromLevelColumn"/>,同 S33)。没有 [static data]。
-        /// 未接线项:第 2 列(原版存进一个没读通的字段,<see cref="UnwiredCategory.ReservedColumn"/>);技能结束时的被动附加体也不做。
+        /// 未接线项:第 2 列(原版存进"第二个攻击效果参数"格,枪手侧没有读者,<see cref="UnwiredCategory.ReservedColumn"/>)。
+        /// 不做:前冲的速度类千分(原版乘一个约等于攻速倍率的系数,占位)、技能结束时的被动附加体(0x14 的离开块传的是 S30 的号,不在白名单表里,本来就是空操作,E-596)。
         /// </summary>
         public static SkillRecipe GunnerAttackS30(int skillId)
         {
@@ -226,9 +269,42 @@ namespace Dnf.Play
                             damageRateColumn: GunnerAttackRules.S30DamageRateColumn, damageFixedColumn: GunnerAttackRules.S30DamageFixedColumn,
                             effectIndex: -1, effectFrame: 0, slides: false),
                     },
-                    slideSpeedIndex: -1, slideAccelIndex: -1, forwardSpeedIndex: -1, forwardAccelIndex: -1, chainFromFrame: int.MaxValue, slideFollowsHeldDirection: false)
+                    slideSpeedIndex: -1, slideAccelIndex: -1, forwardSpeedIndex: -1, forwardAccelIndex: -1, chainFromFrame: int.MaxValue, slideFollowsHeldDirection: false,
+                    bodyHit: new SkillBodyHitSpec(frameLunges: new[]
+                    {
+                        new SkillFrameLunge(stage: GunnerAttackRules.S30LungeStage, startFrame: GunnerAttackRules.S30LungeStartFrame,
+                            speed: GunnerAttackRules.S30LungeSpeed, decel: GunnerAttackRules.S30LungeDecel),
+                    }))
                 .WithRateSource(SkillRateSource.FromLevelColumn(GunnerAttackRules.S30RateColumn))
                 .WithUnwired(new UnwiredColumn(false, GunnerAttackRules.S30ReservedColumn, UnwiredCategory.ReservedColumn));
+        }
+
+        /// <summary>
+        /// S31(枪手系状态 0x14 的另一个入口,"部分实现(缺连射)",神枪手线 M5b-1,E-595):动作、攻击信息、伤害百分比与固定值列、动画变速列、未接线的第 2 列都与 S30 同形
+        /// (原版里它直接取 S30 的技能信息与等级,不是自己的),<b>没有前冲</b>(S31 从不位移);所以配方是 S30 的形状 + <see cref="SkillRecipe.TableSkillId"/> = S30 的技能号:
+        /// 所有"等级列"取数(伤害、动画变速、怪物状态载荷)用 S30 的 .skl 与 S30 学到的等级,耗蓝与冷却是 S31 自己的;S30 没学会时 S31 放不出(<see cref="SkillCastResult.NotBound"/>)。
+        /// 身体命中带出身技能号(<see cref="SkillRecipe.OriginSkillId"/> = S31 自己的号,E-598):S25 的技能白名单里有 S31,M4 的白名单条件因此对它的命中生效(S30、S58、S33 不记)。
+        /// 带保持规格(<see cref="SkillRecipe.Hold"/>,最短 <see cref="GunnerAttackRules.S31MinHoldMs"/> 毫秒):打中了仍存活的怪物就进保持阶段,满时间后问交接缝(<see cref="IAuxCastHandover"/>),
+        /// 默认交接口(<see cref="AuxCastHandovers.EndDirectly"/>)不接手、直接结束技能回站立——连射(状态 0x1a)接上之前,这就是 S31 的全部效果。
+        /// <paramref name="skillId"/> 是 S31 自己的技能号,<paramref name="tableSkillId"/> 是被借的 S30 的技能号。
+        /// 不做:连射阶段(状态 0x1a,归神枪手线 M5e-1)、技能结束时的被动附加体(叠层增益,归统一钩子批,M5e-1;被动附加体只在离开 0x1a 时才挂,所以保持满了直接结束的这条路上本来就没有它)。
+        /// 保持阶段里怪物被按进状态 9、两个受保护字节标志、松开时的目标补间与放回受击状态、辅助体挂接、动作第 2 帧重播都是占位(只记账,不碰怪物与动画)。
+        /// </summary>
+        public static SkillRecipe GunnerAttackS31(int skillId, int tableSkillId)
+        {
+            return new SkillRecipe(skillId,
+                    new[]
+                    {
+                        new SkillStageSpec(motionIndex: GunnerAttackRules.S30MotionIndex, attackInfoIndex: GunnerAttackRules.S30AttackInfoIndex,
+                            damageRateColumn: GunnerAttackRules.S30DamageRateColumn, damageFixedColumn: GunnerAttackRules.S30DamageFixedColumn,
+                            effectIndex: -1, effectFrame: 0, slides: false),
+                    },
+                    slideSpeedIndex: -1, slideAccelIndex: -1, forwardSpeedIndex: -1, forwardAccelIndex: -1, chainFromFrame: int.MaxValue, slideFollowsHeldDirection: false)
+                .WithRateSource(SkillRateSource.FromLevelColumn(GunnerAttackRules.S30RateColumn))
+                .WithUnwired(new UnwiredColumn(false, GunnerAttackRules.S30ReservedColumn, UnwiredCategory.ReservedColumn))
+                .WithTableSkill(tableSkillId)
+                .WithOriginSkill(skillId)
+                .WithHold(new SkillHoldSpec(GunnerAttackRules.S31MinHoldMs));
         }
     }
 }

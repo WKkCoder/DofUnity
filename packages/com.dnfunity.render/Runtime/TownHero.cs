@@ -1625,6 +1625,42 @@ namespace Dnf.Render
         public Func<TownHero, bool> SkillFollowUp { get; set; }
 
         /// <summary>
+        /// 玩法层把这一次放技能"按住"了(神枪手线 M5b-1,技能的保持阶段):动画播完也不结束技能、也不再问 <see cref="SkillFollowUp"/>,主角停在末帧
+        /// (<see cref="Motion"/> 仍是技能),直到 <see cref="ReleaseSkill"/>。不在放技能时恒为假;技能被别的原因结束(被打断、换成别的技能、<see cref="FinishSkill"/>)时一并放下。
+        /// </summary>
+        public bool SkillHeld => Motion == HeroMotion.Skill && _skillHeld;
+
+        private bool _skillHeld;
+
+        /// <summary>
+        /// 要求把正在放的技能按住(见 <see cref="SkillHeld"/>);只对"主体阶段、播一段动画"的技能有效:不在放技能、还在起手阶段、防御姿态与悬停俯冲(它们各有自己的结束)返回 false,不改变状态。
+        /// 已经按住时再调用仍返回 true(幂等)。按住并不暂停动画与位移:只是动画播完不再结束技能。
+        /// </summary>
+        public bool HoldSkill()
+        {
+            if (Motion != HeroMotion.Skill || _skillWindupStage >= 0 || _guard || _dive != null)
+            {
+                return false;
+            }
+            _skillHeld = true;
+            return true;
+        }
+
+        /// <summary>
+        /// 放下按住的技能并马上结束它、回到站立(与动画播完时的结束同一条路径:升空中结束照常落地,清滑行与多段命中计时器),不管动画有没有播完。
+        /// 没有按住(没在放技能,或没按过)返回 false,什么也不做。
+        /// </summary>
+        public bool ReleaseSkill()
+        {
+            if (!SkillHeld)
+            {
+                return false;
+            }
+            FinishSkill();
+            return true;
+        }
+
+        /// <summary>
         /// 空中攻击开始时问一下"这一击要不要换成技能"(M56,证据 E-150):返回 true 就是换,<paramref name="skillId"/> 是技能编号,
         /// <paramref name="etcIndex"/> 是 [etc motion] 里这一击播的动作的下标;返回 false(或这个动作读不到)就是普通的空中攻击。
         /// 回调只在这一击确实要开始的那一刻调用(腾空、这一跳还没用过空中攻击、攻击键按下),所以可以在里面扣魔法值、翻交替模式;
@@ -1916,6 +1952,7 @@ namespace Dnf.Render
         private void StartSkill(int skillId, int windupStage, int untilFrame, EtcMotion motion, double slideSpeed, double slideAccel)
         {
             Motion = HeroMotion.Skill;
+            _skillHeld = false;       // 按住只属于一次放技能(M5b-1)
             SkillId = skillId;
             _skillStage = 0;
             AttackStage = windupStage < 0 ? 0 : windupStage;
@@ -1988,6 +2025,7 @@ namespace Dnf.Render
             Y = y;
             FacingLeft = facingLeft;
             Motion = HeroMotion.Skill;
+            _skillHeld = false;
             SkillId = skillId;
             _skillStage = 0;
             AttackStage = 0;
@@ -2075,9 +2113,9 @@ namespace Dnf.Render
                 StepRise((int)_motionMs);
             }
             StepKeyFlags(Math.Min(_motionMs, duration));
-            if (_motionMs >= duration && (SkillFollowUp == null || !SkillFollowUp(this)))
+            if (_motionMs >= duration && !_skillHeld && (SkillFollowUp == null || !SkillFollowUp(this)))
             {
-                FinishSkill();     // 动画播完:自动接续的技能先问一下有没有下一段(证据 E-154),没有才结束
+                FinishSkill();     // 动画播完:自动接续的技能先问一下有没有下一段(证据 E-154),没有才结束;被玩法层按住的(M5b-1)不结束、也不问,等 ReleaseSkill
             }
         }
 
@@ -2252,6 +2290,7 @@ namespace Dnf.Render
             }
             ClearDive();
             Motion = HeroMotion.Rest;
+            _skillHeld = false;
             AttackStage = 0;
             SkillId = 0;
             _skillStage = 0;

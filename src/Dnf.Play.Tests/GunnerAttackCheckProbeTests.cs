@@ -327,4 +327,46 @@ public sealed class GunnerAttackCheckProbeTests : IDisposable
         Assert.Equal(0f, near.Z);
         Assert.Equal(0f, far.Z);
     }
+
+    // ------------------------------------------------------------------ (13) 命中停顿:保持中按键要等主角不再被定住
+
+    /// <summary>直接给会话的主角一段命中停顿(私有字段;真实的停顿来自一次命中,这里只要它有这么长)。</summary>
+    private static void FreezeHero(RoomCombatSession session, double ms)
+    {
+        System.Reflection.FieldInfo field = typeof(RoomCombatSession).GetField("_heroPauseMs", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        field.SetValue(session, ms);
+        Assert.Equal(ms, session.HeroPauseMs);
+    }
+
+    [Theory]
+    [InlineData(0.0, 0)]
+    [InlineData(10.0, 1)]
+    [InlineData(44.0, 5)]
+    [InlineData(100.0, 10)]
+    public void WaitingOutTheHeroPauseWalksExactlyAsManyStepsAsTheFreezeNeedsAndLeavesNothingFrozen(double freezeMs, int expectedSteps)
+    {
+        RoomCombatSession session = World().Make(new AttackSessionRequest(false, new[] { 160 }));
+        var probe = new Probe(session);
+        FreezeHero(session, freezeMs);
+
+        int steps = WaitOutHeroPause(probe, "x");
+
+        Assert.Equal(expectedSteps, steps);
+        Assert.Equal(0.0, session.HeroPauseMs);
+    }
+
+    [Fact]
+    public void WaitingOutTheHeroPauseGivesUpAfterTheStepCapAndReportsTheSampleAsNotSetUp()
+    {
+        RoomCombatSession session = World().Make(new AttackSessionRequest(false, new[] { 160 }));
+        var probe = new Probe(session);
+        double forever = 1_000_000_000.0;
+        FreezeHero(session, forever);
+
+        Exception e = Assert.ThrowsAny<Exception>(() => WaitOutHeroPause(probe, "S31"));
+
+        Assert.Contains("S31 的命中停顿一直没有结束", e.Message, StringComparison.Ordinal);
+        Assert.Equal(forever - HoldCap * StepMs, session.HeroPauseMs);        // 恰好走了 HoldCap 步才放弃,不多不少
+    }
 }

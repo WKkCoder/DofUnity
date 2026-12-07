@@ -41,6 +41,8 @@ internal sealed class AttackRig : IDisposable
 
     public HeroSkillSlot Slot30 => S.Skills.SlotOfSkill(AttackSkillData.S30Id);
 
+    public HeroSkillSlot Slot31 => S.Skills.SlotOfSkill(AttackSkillData.S31Id);
+
     /// <param name="job">枪手系职业号(2 或 5)。</param>
     /// <param name="gun">合成枪的下标(<see cref="GunnerShapedFixture.ShotGuns"/>,0 到 4);负数不穿枪。</param>
     /// <param name="monsterXs">怪物的横坐标(站在主角同一深度 y = 100)。</param>
@@ -51,20 +53,26 @@ internal sealed class AttackRig : IDisposable
     /// <param name="spec">合成世界的规格,缺省 <see cref="GunShotSpec.WithAttackSkills"/>。</param>
     /// <param name="quickGun">为真时穿带攻速的快枪(要用 <see cref="GunShotSpec.WithAttackSkillsAndAttackSpeed"/> 的世界)。</param>
     /// <param name="sync">M5c-1:自己给的服务端技能树(<see cref="SpecialShotData.Sync"/>);给了就不用上面的 learn 系列参数摆技能(<paramref name="learn"/> 为假时仍然不学)。</param>
+    /// <param name="map">M5b-1:房间地图,缺省是 <see cref="GunnerLookWorld.EmptyMap()"/>(主角站的 y = 100 在通行表外,一步也走不动);测水平位移的给 <see cref="GunnerLookWorld.WalkableMap"/>。</param>
+    /// <param name="learnS31">M5b-1:为真时另学 S31(键 G),等级 <paramref name="level31"/>;可以不学 S30 单独学它(测"被借的 S30 没学会")。</param>
+    /// <param name="damageModel">M5b-1:为真时战斗会话走原版伤害公式(<see cref="GunnerLookWorld"/> 的同名选项;出身与白名单增益只在公式路径里看得见);缺省为假(占位伤害,数字与以前逐位一致)。</param>
     public static AttackRig Create(int job, int gun = 0, int[] monsterXs = null, int level58 = 2, int level33 = 2, bool learn = true, bool vitals = true,
-        GunShotSpec spec = null, bool quickGun = false, bool learnBuff = false, bool learnS30 = false, int level30 = 2, OnlineSkillSyncData sync = null)
+        GunShotSpec spec = null, bool quickGun = false, bool learnBuff = false, bool learnS30 = false, int level30 = 2, OnlineSkillSyncData sync = null,
+        RoomMap map = null, bool learnS31 = false, int level31 = 2, bool damageModel = false)
     {
-        var world = new GunnerLookWorld(spec ?? GunShotSpec.WithAttackSkills, job);
+        var world = new GunnerLookWorld(spec ?? GunShotSpec.WithAttackSkills, job, damageModel: damageModel);
         try
         {
             GunnerShapedFixture.LookItem weapon = quickGun ? world.Fx.ShotGunQuick : gun < 0 ? null : world.Fx.ShotGuns[gun];
             HeroProgress progress = weapon == null ? world.NewHero() : world.NewHeroWearing(weapon);
             if (learn)
             {
-                OnlineSkillSyncReport report = progress.ApplyOnlineSkills(sync ?? AttackSkillData.Sync(level58, level33, learnBuff, learnS30, level30));
+                OnlineSkillSyncReport report = progress.ApplyOnlineSkills(sync ?? AttackSkillData.Sync(level58, level33, learnBuff, learnS30, level30, learnS31, level31));
                 Assert.True(report.Applied, "合成的技能同步数据没有落下");
             }
-            RoomCombatSession session = world.CreateSession(progress, vitals, monsterXs ?? Array.Empty<int>());
+            RoomCombatSession session = map == null
+                ? world.CreateSession(progress, vitals, monsterXs ?? Array.Empty<int>())
+                : world.CreateSessionOn(map, progress, vitals, monsterXs ?? Array.Empty<int>());
             return new AttackRig(world, session, progress);
         }
         catch

@@ -21,16 +21,17 @@ public class GunnerAttackRegistryTests
     // ------------------------------------------------------------------ 登记集合
 
     [Fact]
-    public void TheDefaultRegistryHoldsExactlyS30S33AndS58ForEachGunnerJob()
+    public void TheDefaultRegistryHoldsExactlyS30S31S33AndS58ForEachGunnerJob()
     {
+        // M5b-1 起每个枪手职业多登记一条 S31(旧值:三条、共 6 条;新值:四条、共 8 条——字面集合,多一条或少一条都红)
         var actual = Registry.AllJobRecipes.Select(e => (e.Job, e.Label)).OrderBy(x => x.Job).ThenBy(x => x.Label, StringComparer.Ordinal).ToArray();
         var expected = new[]
         {
-            (JobCombatProfile.GunnerJob, "S30"), (JobCombatProfile.GunnerJob, "S33"), (JobCombatProfile.GunnerJob, "S58"),
-            (JobCombatProfile.FemaleGunnerJob, "S30"), (JobCombatProfile.FemaleGunnerJob, "S33"), (JobCombatProfile.FemaleGunnerJob, "S58"),
+            (JobCombatProfile.GunnerJob, "S30"), (JobCombatProfile.GunnerJob, "S31"), (JobCombatProfile.GunnerJob, "S33"), (JobCombatProfile.GunnerJob, "S58"),
+            (JobCombatProfile.FemaleGunnerJob, "S30"), (JobCombatProfile.FemaleGunnerJob, "S31"), (JobCombatProfile.FemaleGunnerJob, "S33"), (JobCombatProfile.FemaleGunnerJob, "S58"),
         };
         Assert.Equal(expected, actual);
-        Assert.Equal(6, Registry.JobRecipeCount);
+        Assert.Equal(8, Registry.JobRecipeCount);
     }
 
     [Fact]
@@ -56,27 +57,31 @@ public class GunnerAttackRegistryTests
     [Fact]
     public void BothGunnerJobsShareTheLocalSkillIdsAndTheIdsDifferAcrossLabels()
     {
-        foreach (string label in new[] { "S58", "S33", "S30" })
+        foreach (string label in new[] { "S58", "S33", "S30", "S31" })
         {
             Assert.Equal(Entry(JobCombatProfile.GunnerJob, label).Recipe.SkillId, Entry(JobCombatProfile.FemaleGunnerJob, label).Recipe.SkillId);
         }
-        int[] ids = { Entry(JobCombatProfile.GunnerJob, "S58").Recipe.SkillId, Entry(JobCombatProfile.GunnerJob, "S33").Recipe.SkillId, Entry(JobCombatProfile.GunnerJob, "S30").Recipe.SkillId };
-        Assert.Equal(3, ids.Distinct().Count());
+        int[] ids =
+        {
+            Entry(JobCombatProfile.GunnerJob, "S58").Recipe.SkillId, Entry(JobCombatProfile.GunnerJob, "S33").Recipe.SkillId,
+            Entry(JobCombatProfile.GunnerJob, "S30").Recipe.SkillId, Entry(JobCombatProfile.GunnerJob, "S31").Recipe.SkillId,
+        };
+        Assert.Equal(4, ids.Distinct().Count());
     }
 
     [Fact]
-    public void TheThreeSkillsOfAJobCannotBeMistakenForEachOther()
+    public void TheFourSkillsOfAJobCannotBeMistakenForEachOther()
     {
         foreach (int job in GunnerJobs)
         {
             var recipes = new List<SkillRecipe>();
-            foreach (string label in new[] { "S58", "S33", "S30" })
+            foreach (string label in new[] { "S58", "S33", "S30", "S31" })
             {
                 SkillRecipe own = Entry(job, label).Recipe;
                 Assert.Same(own, Registry.Find(job, own.SkillId));
                 recipes.Add(Registry.Find(job, own.SkillId));
             }
-            Assert.Equal(3, recipes.Distinct().Count());
+            Assert.Equal(4, recipes.Distinct().Count());
         }
     }
 
@@ -269,7 +274,7 @@ public class GunnerAttackRegistryTests
             Assert.Equal(1, stage.AttackInfoIndex);
             Assert.Equal(0, stage.DamageRateColumn);
             Assert.Equal(3, stage.DamageFixedColumn);
-            Assert.False(stage.Slides);                             // 原版有一段前冲,这一版不做
+            Assert.False(stage.Slides);                             // 前冲不走通用起滑:它是配方上的帧触发前冲(BodyHit.FrameLunges,字面值在 GunnerAttackLungeRulesTests 里钉),不是这一段的起滑
             Assert.Equal(-1, stage.EffectIndex);
             Assert.Equal(0, stage.EffectFrame);
             Assert.Empty(r.Objects);                                // 不放对象

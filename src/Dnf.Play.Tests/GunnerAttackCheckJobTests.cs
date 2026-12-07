@@ -98,7 +98,8 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
             Assert.StartsWith("    S58:放出 通过、对象 通过、命中 通过、时长 通过", lines[head + 1]);
             Assert.StartsWith("    S33:放出 通过、对象 通过、命中 通过", lines[head + 2]);
             Assert.StartsWith("    S30:放出 通过、对象 通过、命中 通过", lines[head + 3]);
-            Assert.StartsWith("    取消(链五步):成员 S58 S33 S30 允许 通过;非成员 S21 被挡 通过;成员被冷却或蓝量挡住时链继续 通过", lines[head + 4]);
+            Assert.StartsWith("    S31:放出 通过、对象 通过、命中 通过", lines[head + 4]);          // M5b-1 起 S31 也是本命令的成员(借 S30 的表,所以同一轮里 S30 要学会)
+            Assert.StartsWith("    取消(链五步):成员 S58 S33 S30 S31 允许 通过;非成员 S21 被挡 通过;成员被冷却或蓝量挡住时链继续 通过", lines[head + 5]);
         }
         // 总计数里有每把枪各自那一整套(几百项),失败只有职业层面的两条:S04 找不到、没有数据的那种枪没有武器
         Assert.True(tally.Checks > 200, "核对项数 " + tally.Checks);
@@ -279,5 +280,92 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
             Assert.Equal(Math.Round(rig.StartY), session.Monsters[i].Y);
             Assert.Equal(0, session.Monsters[i].Z);                       // 站在地上,不是摆在半空
         }
+    }
+
+    [Fact]
+    public void ASessionRequestIsNotToughUnlessItAsksToBe()
+    {
+        Assert.False(new AttackSessionRequest(true, new[] { 100 }).Tough);
+        Assert.False(new AttackSessionRequest(false, new[] { 100 }, SessionCut.LenderZero).Tough);
+        Assert.True(new AttackSessionRequest(false, new[] { 100 }, Tough: true).Tough);
+        Assert.True(new AttackSessionRequest(false, new[] { 100 }, SessionCut.None, true).Tough);
+    }
+
+    [Fact]
+    public void AToughRequestRaisesOnlyTheHealthOfEveryMonsterAndFillsItUp()
+    {
+        GunnerWireCheck.Rig rig = RigOfGun(KindA);
+        int[] distances = { 120, 260 };
+        RoomCombatSession plain = MakeSession(rig, Picks(), new AttackSessionRequest(false, distances));
+        RoomCombatSession tough = MakeSession(rig, Picks(), new AttackSessionRequest(false, distances, Tough: true));
+        Assert.NotNull(plain);
+        Assert.NotNull(tough);
+        Assert.Equal(distances.Length, plain.Monsters.Count);
+        Assert.Equal(distances.Length, tough.Monsters.Count);
+
+        for (int i = 0; i < distances.Length; i++)
+        {
+            MonsterActor p = plain.Monsters[i];
+            MonsterActor t = tough.Monsters[i];
+            // 普通的怪:房间里原来的血量,远小于加的点数(否则两种请求分不出来)
+            Assert.Equal(p.HpMax, p.Hp);
+            Assert.True(p.HpMax < ToughHpBonus, "普通怪的生命上限 " + p.HpMax);
+            // 要挨得住的怪:生命上限正好多出 ToughHpBonus 点,当前生命补满
+            Assert.Equal(p.HpMax + ToughHpBonus, t.HpMax);
+            Assert.Equal(t.HpMax, t.Hp);
+            // 只改血量:同一种怪、同一个位置、同一个类别
+            Assert.Equal((p.Spawn.Code, p.Spawn.Class, p.IsBoss, p.X, p.Y, p.Z), (t.Spawn.Code, t.Spawn.Class, t.IsBoss, t.X, t.Y, t.Z));
+            Assert.Equal(p.Level, t.Level);
+        }
+    }
+
+    [Fact]
+    public void AToughMonsterSurvivesAHitThatKillsAnOrdinaryOne()
+    {
+        GunnerWireCheck.Rig rig = RigOfGun(KindA);
+        RoomCombatSession plain = MakeSession(rig, Picks(), new AttackSessionRequest(false, new[] { 120 }));
+        RoomCombatSession tough = MakeSession(rig, Picks(), new AttackSessionRequest(false, new[] { 120 }, Tough: true));
+        MonsterActor p = plain.Monsters.Single();
+        MonsterActor t = tough.Monsters.Single();
+        int big = p.Hp;                                          // 恰好够打死普通怪的一击
+
+        p.ApplyHit(big, false, 0.0, false);
+        t.ApplyHit(big, false, 0.0, false);
+        Assert.False(p.IsAlive);
+        Assert.True(t.IsAlive);
+
+        t.ApplyHit(10_000_000, false, 0.0, false);              // 占位伤害一击远打不到的数:仍活着
+        Assert.True(t.IsAlive);
+    }
+
+    [Fact]
+    public void AToughMonstersExtraHealthHasNoTimeLimitWhileTheSessionRuns()
+    {
+        // 属性附体没有时限(时限参数 0):会话走几秒墙钟,上限一点不少、没有附体到期。限时的写法(哪怕只有 1 毫秒)到期后上限会掉回原值,
+        // 而"当前生命保持不动"(SetHpMaxKeepingHp),采样里看不出来,但"整段核对期间一直皮"这个口径就丢了。
+        GunnerWireCheck.Rig rig = RigOfGun(KindA);
+        RoomCombatSession plain = MakeSession(rig, Picks(), new AttackSessionRequest(false, new[] { 120 }));
+        RoomCombatSession tough = MakeSession(rig, Picks(), new AttackSessionRequest(false, new[] { 120 }, Tough: true));
+        int ordinaryMax = plain.Monsters.Single().HpMax;
+        MonsterActor t = tough.Monsters.Single();
+        Assert.Equal(0, t.StatAppendagesExpired);
+        for (int i = 0; i < 300; i++)
+        {
+            tough.Update(StepMs, 0, 0, false, false);
+        }
+        Assert.Equal(0, t.StatAppendagesExpired);
+        Assert.Equal(ordinaryMax + ToughHpBonus, t.HpMax);
+        Assert.Equal(1, t.StatAppendagesAdded);
+    }
+
+    [Fact]
+    public void ARequestThatIsNotToughLeavesTheMonstersExactlyAsTheRoomMadeThem()
+    {
+        GunnerWireCheck.Rig rig = RigOfGun(KindA);
+        RoomCombatSession first = MakeSession(rig, Picks(), new AttackSessionRequest(false, new[] { 120 }, SessionCut.None, false));
+        RoomCombatSession second = MakeSession(rig, Picks(), new AttackSessionRequest(true, new[] { 120 }));
+        Assert.Equal(first.Monsters.Single().HpMax, second.Monsters.Single().HpMax);
+        Assert.True(first.Monsters.Single().HpMax < ToughHpBonus);
+        Assert.Empty(first.Monsters.Single().StatAppendages.Items);
     }
 }

@@ -23,15 +23,22 @@ namespace Dnf.Cli.Analysis;
 /// <item>取消:开枪链的五步(挥击 1、连发、挥击 2、终结弹、换弹)每一步按成员技能键 → 技能开始、链作废、耗蓝一次、技能结束后攻击键从第 1 步重新起手;
 /// 按非成员(限时增益 S21 与弹药制增益 S04)→ 挡住、蓝不变、链继续;成员被冷却或蓝量挡住 → 链继续。允许与拒绝两侧、五步每一步都覆盖。</item>
 /// </list>
+/// 神枪手线 M5b-1 在同一条命令里(不新增子命令)又加了 S30 前冲与 S31(借 S30 的表、部分实现)的八类核对,采样与判据在同一个静态类的第二个文件
+/// <c>GunnerAttackCheck.M5b1.cs</c> 里(<see cref="CheckWorldM5b1"/>):登记补充(S31 的取消类别与"部分实现集合"恰为字面预期)、前冲(S30 顺按朝向一侧的方向键:起始帧前不动、
+/// 朝向一侧单调前进到配方常量积分出的总位移后停住、一击只一次;不按、反按、只按上下都不动;换击重判;S31 从不位移)、借表(S31 的动画时长与伤害等于 S30 的;S30 槽缺失或 0 级时 S31 放不出、
+/// 魔法与冷却不动)、出身(S31 带自己的号,其余缺省)、保持阶段与交接缝(命中后恰在最短保持毫秒到点时调一次、在场与否如实告知、接手与否决定技能结束与否、没命中与被打断都不调、S30 从不保持)、
+/// 互斥(S30 与 S31 进行中、S31 保持中按任何技能键被挡,同键是冷却;腾空、受伤、倒地时不放宽)与回归(S58、S33、S30 的放出与命中不因 S31 学没学而变)。
 /// 任何一项不满足退出码为 1。只输出个数、匿名号(S58 等)与"通过 / 失败"这类布尔词;不输出技能号、任何数值(伤害、帧时长、位置、冷却、蓝耗)、枪表整数或怪物编号。
-/// 末尾打一行"未接线数据项 N 个(眩晕、击退、僵直……)":已落表、还没有消费者的数据位的个数(<see cref="GunnerAttackRules.PlaceholderCount"/>),让占位可见。
+/// 末尾三行:"未接线数据项 N 个(眩晕、击退、僵直……)"(已落表、还没有消费者的数据位的个数,<see cref="GunnerAttackRules.PlaceholderCount"/>)、
+/// "占位行为 M 个(声音、特效、对象、保持阶段的怪物控制……)"(已知没做的行为的字面清单,<see cref="PlaceholderBehaviors"/>)与"部分实现 K 条(缺连射:S31)"
+/// (<see cref="GunnerAttackRules.PartialSkillLabels"/> 的个数),让占位与半截都看得见。
 /// 判据全是不依赖游戏数据的纯函数(<see cref="CheckRegistration"/>、<see cref="CheckCast"/>、<see cref="CheckRefusal"/>、<see cref="CheckObjects"/>、<see cref="CheckHits"/>、
-/// <see cref="CheckDuration"/>、<see cref="CheckCancelAllowed"/>、<see cref="CheckCancelDenied"/>),测试用合成采样记录直接驱动;采样器只依赖"造会话"的委托(<see cref="AttackWorld"/>),
-/// 所以同一套采样加判据也能在测试的合成世界里整条跑通(<see cref="CheckWorld"/>)。
-/// 期望值的来源:高度、前向像素、帧号、动作下标取自引擎常量(<see cref="GunnerAttackRules"/>,按职业独立推出,不回头读登记表自证),耗蓝与冷却取自技能槽(技能数据),
-/// 对象帧的墙钟起点与恢复值取自动画与技能数据。S58 的保持公式里"恢复值 × 1000 ÷ 千分"在这里独立算一遍,不调生产代码的同一个函数。
+/// <see cref="CheckDuration"/>、<see cref="CheckCancelAllowed"/>、<see cref="CheckCancelDenied"/>,以及第二个文件里的 <see cref="CheckLunge"/>、<see cref="CheckHoldTimeline"/> 等),
+/// 测试用合成采样记录直接驱动;采样器只依赖"造会话"的委托(<see cref="AttackWorld"/>),所以同一套采样加判据也能在测试的合成世界里整条跑通(<see cref="CheckWorld"/>、<see cref="CheckWorldM5b1"/>)。
+/// 期望值的来源:高度、前向像素、帧号、动作下标、前冲的速度与减速度、最短保持毫秒取自引擎常量(<see cref="GunnerAttackRules"/>,按职业独立推出,不回头读登记表自证),耗蓝与冷却取自技能槽(技能数据),
+/// 对象帧的墙钟起点与恢复值取自动画与技能数据。S58 的保持公式里"恢复值 × 1000 ÷ 千分"、S30 前冲的总位移"速度² ÷ (2 × 减速度)"在这里独立算一遍,不调生产代码的同一个函数。
 /// </summary>
-internal static class GunnerAttackCheck
+internal static partial class GunnerAttackCheck
 {
     /// <summary>探测时每步推进多少毫秒(与会话内部的切片同大)。</summary>
     internal const int StepMs = 10;
@@ -50,6 +57,12 @@ internal static class GunnerAttackCheck
 
     /// <summary>怪物离主角多远(像素)才算"范围之外":远到技能与子弹都够不着,放技能与开枪链期间它不动、也不挨打。</summary>
     internal const int FarDistance = 600;
+
+    /// <summary>
+    /// 要挨得住一击的怪(<see cref="AttackSessionRequest.Tough"/>)的生命上限加多少点:远大于主角任何一击能打出的数(占位伤害一击只有几百),
+    /// 走怪物脚本里 [APPENDAGE] 改生命上限的同一条路(<see cref="MonsterActor.AddStatAppendage"/>),不依赖房间里是哪种怪、基础属性表怎么写。
+    /// </summary>
+    internal const int ToughHpBonus = 1_000_000_000;
 
     /// <summary>位置比较的容差(像素):对象的前向距离与高度都用整数像素,浮点往返最多差到这个量级。</summary>
     internal const int PositionTolerancePx = 1;
@@ -74,8 +87,17 @@ internal static class GunnerAttackCheck
     /// </summary>
     internal const int DurationWindowMs = StepMs;
 
-    /// <summary>本批登记的主动技能(预期集合,按匿名号);每个枪手职业登记同一份。</summary>
+    /// <summary>
+    /// M5a 登记的三条主动技能(按匿名号)。别的检查命令(<c>gunner-check special</c>)借它当"其他技能键"用,所以神枪手线 M5b-1 加 S31 时这一张表<b>保持原样</b>
+    /// (special 的输出与测试都不动);本命令自己的成员表是 <see cref="RegisteredLabels"/>。
+    /// </summary>
     internal static readonly string[] MemberLabels = { "S58", "S33", "S30" };
+
+    /// <summary>
+    /// 本命令核对的全部登记项(预期集合,按匿名号;每个枪手职业登记同一份):M5a 的 <see cref="MemberLabels"/> 加上 M5b-1 的 S31(借 S30 的表、部分实现)。
+    /// 登记、放出、对象、命中、取消各组都按这一张表走;字面集合在测试里钉死。
+    /// </summary>
+    internal static readonly string[] RegisteredLabels = { "S58", "S33", "S30", "S31" };
 
     /// <summary>开枪链里要被挡住的非成员:M4 的限时增益 S21 与弹药制增益 S04 各一条。</summary>
     internal static readonly string[] OutsiderLabels = { "S21", "S04" };
@@ -298,8 +320,24 @@ internal static class GunnerAttackCheck
 
     // ------------------------------------------------------------------ 采样:会话来源与操作
 
-    /// <summary>造会话的请求:主角有没有生命魔法;怪物摆在主角出生点朝向一侧的哪些距离上(像素,同一深度)。</summary>
-    internal readonly record struct AttackSessionRequest(bool Vitals, IReadOnlyList<int> MonsterDx);
+    /// <summary>
+    /// 造会话时少学哪些技能(神枪手线 M5b-1 的借表与回归核对用;缺省都学):<see cref="WithoutS31"/> 不学 S31(回归核对:别的技能不因 S31 学没学而变);
+    /// <see cref="LenderMissing"/> 不学 S30(S31 借的那条技能槽缺失);<see cref="LenderZero"/> 学了 S30 但等级是 0(借表读到的等级不是正数)。
+    /// </summary>
+    internal enum SessionCut
+    {
+        None = 0,
+        WithoutS31 = 1,
+        LenderMissing = 2,
+        LenderZero = 3,
+    }
+
+    /// <summary>
+    /// 造会话的请求:主角有没有生命魔法;怪物摆在主角出生点朝向一侧的哪些距离上(像素,同一深度);少学哪些技能(缺省都学);
+    /// Tough 为真时怪物要挨得住主角的一击(保持阶段只对仍存活的目标触发,核对要有活着的目标:本机数据里主角取等级上限,普通怪一击就死,
+    /// 房间里的首领类怪物也一样;命令行里这样的怪把生命上限加到 <see cref="ToughHpBonus"/> 点并补满血;缺省是房间里原来的怪)。
+    /// </summary>
+    internal readonly record struct AttackSessionRequest(bool Vitals, IReadOnlyList<int> MonsterDx, SessionCut Cut = SessionCut.None, bool Tough = false);
 
     /// <summary>
     /// 一个(职业 × 枪)格子的会话来源:<see cref="Make"/> 造会话(联网主角穿这把枪、学会本批全部技能与两个非成员,各占一个快捷格),
@@ -347,14 +385,35 @@ internal static class GunnerAttackCheck
 
         public TownHero Hero => S.Hero;
 
-        public void Tick(SkillKeys cast = SkillKeys.None, bool press = false, bool held = false)
+        /// <summary>
+        /// 推进一步(<see cref="StepMs"/> 毫秒)。<paramref name="dirX"/>、<paramref name="dirY"/> 是这一步按着的方向键(-1、0、1),<paramref name="jump"/> 是这一步按下跳跃键
+        /// (神枪手线 M5b-1 起:前冲核对要在放技能那一步按着方向键,互斥核对要把主角弄到空中);缺省都不按,与以前的调用逐位一致。
+        /// </summary>
+        public void Tick(SkillKeys cast = SkillKeys.None, bool press = false, bool held = false, int dirX = 0, int dirY = 0, bool jump = false)
+        {
+            Pin();
+            S.SkillsHeld = held ? SkillKeys.Attack : SkillKeys.None;
+            S.Update(StepMs, dirX, dirY, press, jump, cast);
+        }
+
+        /// <summary>把怪物钉回出生位置(每步推进之前做一次)。</summary>
+        public void Pin()
         {
             foreach ((IActEntity entity, float x, float y) in _pins)
             {
                 entity.ForcePosition(x, y, 0f);
             }
-            S.SkillsHeld = held ? SkillKeys.Attack : SkillKeys.None;
-            S.Update(StepMs, 0, 0, press, false, cast);
+        }
+
+        /// <summary>
+        /// 不按任何键、只推进 <paramref name="ms"/> 毫秒(会话自己切成不超过一步的小步;怪物先钉回原位,但这一段之内不再钉):
+        /// 保持阶段的最短毫秒要核对到 1 毫秒的边界,一步一步走只能分辨到 <see cref="StepMs"/>。
+        /// </summary>
+        public void Advance(double ms)
+        {
+            Pin();
+            S.SkillsHeld = SkillKeys.None;
+            S.Update(ms, 0, 0, false, false, SkillKeys.None);
         }
 
         public void Idle(int steps, bool held = false)
@@ -368,7 +427,12 @@ internal static class GunnerAttackCheck
 
     private static Probe Open(AttackWorld w, bool vitals, params int[] monsterDx)
     {
-        RoomCombatSession? s = w.Make(new AttackSessionRequest(vitals, monsterDx));
+        return Open(w, new AttackSessionRequest(vitals, monsterDx));
+    }
+
+    private static Probe Open(AttackWorld w, AttackSessionRequest request)
+    {
+        RoomCombatSession? s = w.Make(request);
         if (s == null)
         {
             throw new SampleFailed("带怪物的会话造不出");
@@ -707,7 +771,7 @@ internal static class GunnerAttackCheck
     internal static void CheckWorld(AttackWorld w, GunnerShoot.Tally tally, Action<string>? log = null)
     {
         log ??= Console.WriteLine;
-        foreach (string label in MemberLabels)
+        foreach (string label in RegisteredLabels)
         {
             if (!w.Ids.ContainsKey(label))
             {
@@ -757,7 +821,7 @@ internal static class GunnerAttackCheck
             log("    " + label + ":" + string.Join("、", words));
         }
 
-        var present = MemberLabels.Where(l => w.Ids.ContainsKey(l)).ToList();
+        var present = RegisteredLabels.Where(l => w.Ids.ContainsKey(l)).ToList();
         var outsiders = OutsiderLabels.Where(l => w.Ids.ContainsKey(l)).ToList();
         string firstMember = present.Count > 0 ? present[0] : "";
         bool allowed = true;
@@ -845,15 +909,8 @@ internal static class GunnerAttackCheck
         var watch = Stopwatch.StartNew();
         var tally = new GunnerShoot.Tally();
 
-        // 1. 登记(两个职业都核对,不受 --only-job 影响)
-        (List<RegisteredEntry> entries, ScopeProbe probe) = SampleRegistration(SkillRecipes.Default);
-        int before = tally.Failures;
-        foreach ((bool ok, string what) in CheckRegistration(entries, GunnerJobs, MemberLabels, probe))
-        {
-            tally.Check(ok, what);
-        }
-        Console.WriteLine("登记:本批 " + entries.Count + " 条(" + GunnerJobs.Length + " 个职业 × " + MemberLabels.Length + " 个技能),越界 "
-            + entries.Count(e => !GunnerJobs.Contains(e.Job)) + " 条,作用域探测:" + Word(tally.Failures == before));
+        // 1. 登记与登记补充(两个职业都核对,不受 --only-job 影响)
+        CheckRegistrationPhase(SkillRecipes.Default, GunnerAttackRules.PartialSkillLabels, tally, Console.WriteLine);
 
         // 2. 本机数据:每个职业 × 每种枪
         int placeholders = 0;
@@ -901,9 +958,50 @@ internal static class GunnerAttackCheck
                 placeholders = SumPlaceholders(SelectedJobs(opts.JobFilter), job => AttackJob(assets, data, table, gear, mapPath, sample.Value, job, opts, tally));
             }
         }
-        Console.WriteLine(UnwiredLine(placeholders));
-        Console.WriteLine("核对 " + tally.Checks + " 项,失败 " + tally.Failures + " 项(用时 " + watch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " 秒)");
-        Console.WriteLine(tally.Failures == 0 ? "全部通过" : "有 " + tally.Failures + " 项失败");
+        return Conclude(tally, watch.Elapsed, placeholders, GunnerAttackRules.PartialSkillLabels, Console.WriteLine);
+    }
+
+    /// <summary>
+    /// 命令的第一步(两个职业都核对):登记(集合恰为预期、作用域探测)与登记补充(M5b-1:每条登记的取消类别都是无条件取消——S31 与 S30 互换类别会红;
+    /// "部分实现集合"恰等于字面预期),各写一行;失败项记进 <paramref name="tally"/>。从 <see cref="Run"/> 里拎出来:测试把登记表与部分实现集合换成故意做错的,
+    /// 钉住"采样真的喂给了各自的判据、结果真的进了汇总"(接线)。
+    /// </summary>
+    internal static void CheckRegistrationPhase(SkillRecipes recipes, IReadOnlyList<string> partialLabels, GunnerShoot.Tally tally, Action<string> log)
+    {
+        (List<RegisteredEntry> entries, ScopeProbe probe) = SampleRegistration(recipes);
+        int before = tally.Failures;
+        foreach ((bool ok, string what) in CheckRegistration(entries, GunnerJobs, RegisteredLabels, probe))
+        {
+            tally.Check(ok, what);
+        }
+        log("登记:本批 " + entries.Count + " 条(" + GunnerJobs.Length + " 个职业 × " + RegisteredLabels.Length + " 个技能),越界 "
+            + entries.Count(e => !GunnerJobs.Contains(e.Job)) + " 条,作用域探测:" + Word(tally.Failures == before));
+
+        int beforeClasses = tally.Failures;
+        foreach ((bool ok, string what) in CheckClasses(SampleClasses(recipes), GunnerJobs, RegisteredLabels, GunnerShotCancelClass.Unconditional))
+        {
+            tally.Check(ok, what);
+        }
+        bool classesOk = tally.Failures == beforeClasses;
+        int beforePartial = tally.Failures;
+        foreach ((bool ok, string what) in CheckPartialLabels(partialLabels, ExpectedPartialLabels, RegisteredLabels))
+        {
+            tally.Check(ok, what);
+        }
+        log("登记补充:每条登记的取消类别都是无条件取消 " + Word(classesOk) + ";部分实现的集合恰为预期 " + Word(tally.Failures == beforePartial));
+    }
+
+    /// <summary>
+    /// 命令的收尾(退出码规则):依次写"未接线数据项 N 个"、"占位行为 M 个"、"部分实现 K 条"、汇总行与结论行;有一项失败退出码为 1,否则 0。
+    /// 从 <see cref="Run"/> 里拎出来:测试直接喂一个有/没有失败的汇总,钉住五行的顺序、三个数各自的来源与退出码规则(真数据上才有"全部通过"那一支)。
+    /// </summary>
+    internal static int Conclude(GunnerShoot.Tally tally, TimeSpan elapsed, int placeholders, IReadOnlyList<string> partialLabels, Action<string> log)
+    {
+        log(UnwiredLine(placeholders));
+        log(PlaceholderBehaviorLine());
+        log(PartialLine(partialLabels));
+        log("核对 " + tally.Checks + " 项,失败 " + tally.Failures + " 项(用时 " + elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " 秒)");
+        log(tally.Failures == 0 ? "全部通过" : "有 " + tally.Failures + " 项失败");
         return tally.Failures == 0 ? 0 : 1;
     }
 
@@ -963,7 +1061,7 @@ internal static class GunnerAttackCheck
         Console.WriteLine("  未接线数据项 " + placeholders + " 个");
 
         var picks = new List<GunnerWireCheck.Pick>();
-        foreach (string label in MemberLabels)
+        foreach (string label in RegisteredLabels)
         {
             JobRecipeEntry? entry = SkillRecipes.Default.AllJobRecipes.FirstOrDefault(e => e.Job == job && e.Label == label);
             SkillDef? def = entry == null ? null : skills.Find(entry.Recipe.SkillId);
@@ -1024,6 +1122,7 @@ internal static class GunnerAttackCheck
                 Make = request => MakeSession(rig, picks, request),
             };
             CheckWorld(world, tally);
+            CheckWorldM5b1(world, tally);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -1033,7 +1132,8 @@ internal static class GunnerAttackCheck
 
     /// <summary>
     /// 联网主角进度穿上 <paramref name="rig"/> 的武器、经服务端技能树把 <paramref name="picks"/> 全部学到并依次放进快捷格 0、1、2……,
-    /// 怪物摆在出生点朝向一侧(与 <see cref="GunnerWireCheck.Rig.FarPlan"/> 同一个摆法),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
+    /// 怪物摆在出生点朝向一侧(与 <see cref="GunnerWireCheck.Rig.FarPlan"/> 同一个摆法;请求里 <see cref="AttackSessionRequest.Tough"/> 为真时再让怪物挨得住一击,
+    /// 见 <see cref="MakeMonstersTough"/>),用职业档案造副本房间会话(与联网副本宿主同一个入口)。
     /// </summary>
     internal static RoomCombatSession? MakeSession(GunnerWireCheck.Rig rig, List<GunnerWireCheck.Pick> picks, AttackSessionRequest request)
     {
@@ -1048,7 +1148,14 @@ internal static class GunnerAttackCheck
         var quick = new List<int>();
         for (int i = 0; i < picks.Count; i++)
         {
-            rows.Add(new OnlineSkillRow(picks[i].SkillId, picks[i].Level, i));
+            string label = picks[i].Label;
+            if ((request.Cut == SessionCut.WithoutS31 && label == BorrowerLabel) || (request.Cut == SessionCut.LenderMissing && label == LenderLabel))
+            {
+                quick.Add(0);                    // 没学:这一格空着,别的技能的格号不变
+                continue;
+            }
+            int level = request.Cut == SessionCut.LenderZero && label == LenderLabel ? 0 : picks[i].Level;
+            rows.Add(new OnlineSkillRow(picks[i].SkillId, level, i));
             quick.Add(picks[i].SkillId);
         }
         progress.ApplyOnlineSkills(new OnlineSkillSyncData(0, 0, rows, quick, null));
@@ -1067,7 +1174,24 @@ internal static class GunnerAttackCheck
         if (session != null)
         {
             GunnerShoot.ApplyScatterPolicy(session, false);
+            if (request.Tough)
+            {
+                MakeMonstersTough(session);
+            }
         }
         return session;
+    }
+
+    /// <summary>
+    /// 让会话里的每只怪物挨得住主角的一击:生命上限加 <see cref="ToughHpBonus"/> 点(怪物脚本 [APPENDAGE] 改 [hp max] 的同一条路,来源是它自己),再把当前生命补满
+    /// (加上限不会自己补当前生命)。只改血量,不动位置、类别、动作与别的数值。
+    /// </summary>
+    internal static void MakeMonstersTough(RoomCombatSession session)
+    {
+        foreach (MonsterActor m in session.Monsters)
+        {
+            m.AddStatAppendage(new StatChange(StatChangeTypes.HpMax, false, ToughHpBonus), 0, m.ActSelf);
+            m.ActSelf.SetHp(m.HpMax);
+        }
     }
 }
