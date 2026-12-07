@@ -1,5 +1,7 @@
+using Dnf.Cli.Analysis;
 using Dnf.Game;
 using Dnf.Render;
+using static Dnf.Cli.Analysis.GunnerAttackCheck;
 using static Dnf.Play.Tests.GunnerRecipeVariants;
 
 namespace Dnf.Play.Tests;
@@ -10,7 +12,8 @@ namespace Dnf.Play.Tests;
 /// 这里造"各次采样彼此不同"的世界,并且点名失败原因里的采样名与失败条数:
 /// (1)S31 只在顺按时才冲——五个不前冲的采样里只有顺按那一个红,不能是第一个采样的记录喂了五遍;
 /// (2)S30 的前冲在第二击放完之后失灵——换击重判里只有第 3 击红,不能是第一击的记录被判了两遍;
-/// (3)S31 哪里都打不到——借表采样量的是 S31 自己够得着的距离(量不出就是"探测没跑成"),不是被借的 S30 的距离(那样会变成"S31 打出 0 伤害")。
+/// (3)S31 哪里都打不到——借表采样量的是 S31 自己够得着的距离(量不出就是"探测没跑成"),不是被借的 S30 的距离(那样会变成"S31 打出 0 伤害");
+/// (4)"没学 S31"的对照会话里 S31 其实还学着——回归对照拿两个一模一样的会话互比,恒绿;回归采样的前提(对照会话里 S31 没有技能槽)不成立要红(真数据变异 MK05 活下来的那一处)。
 /// </summary>
 public sealed partial class GunnerAttackCheckM5b1WorldTests
 {
@@ -64,5 +67,15 @@ public sealed partial class GunnerAttackCheckM5b1WorldTests
         Assert.Contains(o.Failures, f => f.Contains("S31 借表", StringComparison.Ordinal) && f.Contains("的探测没跑成:", StringComparison.Ordinal)
             && f.Contains("在前方的每个候选距离上都打不到", StringComparison.Ordinal));
         Assert.DoesNotContain(o.Failures, f => f.Contains("借表的一方没打出伤害", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AWorldWhoseWithoutS31SessionStillHasS31IsAProbeFailureInEachOfTheThreeRegressionItemsAndNowhereElse()
+    {
+        // "没学 S31"的请求被世界照"都学了"造:两边会话逐位相同,回归判据互比必然全绿——所以前提不成立本身要红,而且是"探测没跑成"(不是判据的话)
+        Outcome o = Run(World(Gunner, cutOf: cut => cut == SessionCut.WithoutS31 ? SessionCut.None : cut));
+        AssertReds(o, RegS58, RegS33, RegS30);
+        AssertReasons(o, "的探测没跑成:S31 本该没学的对照会话里还有它的技能槽,回归对照没有意义");
+        Assert.Equal(3, o.Tally.Failures);                       // S58、S33、S30 各一条;别的行一项不红
     }
 }

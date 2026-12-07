@@ -877,10 +877,15 @@ internal static partial class GunnerAttackCheck
 
     /// <summary>
     /// 回归采样:按 <paramref name="cut"/> 造会话,所有候选距离上各摆一个怪(主角没有生命魔法值),站稳,放一次 <paramref name="label"/>,走到技能与对象结束。
+    /// 前提:被截成"没学 S31"的会话里 S31 真的没有技能槽(否则两边会话一模一样,回归对照恒绿);不成立记成探测没跑成,不改健康运行的核对项数。
     /// </summary>
     internal static RegressionObs SampleRegression(AttackWorld w, string label, SessionCut cut)
     {
         Probe p = Open(w, new AttackSessionRequest(false, w.HitGaps.ToArray(), cut));
+        if (cut == SessionCut.WithoutS31 && w.Ids.TryGetValue(BorrowerLabel, out int borrowerId) && p.S.Skills.SlotOfSkill(borrowerId) != null)
+        {
+            throw new SampleFailed(BorrowerLabel + " 本该没学的对照会话里还有它的技能槽,回归对照没有意义");
+        }
         HeroSkillSlot slot = SlotOf(p, w, label);
         p.Idle(HitSettleSteps);
         int hits0 = p.S.Hits;
