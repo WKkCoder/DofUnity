@@ -339,6 +339,26 @@ public sealed class GunnerAttackCheckJobTests : IDisposable
     }
 
     [Fact]
+    public void AToughMonstersExtraHealthHasNoTimeLimitWhileTheSessionRuns()
+    {
+        // 属性附体没有时限(时限参数 0):会话走几秒墙钟,上限一点不少、没有附体到期。限时的写法(哪怕只有 1 毫秒)到期后上限会掉回原值,
+        // 而"当前生命保持不动"(SetHpMaxKeepingHp),采样里看不出来,但"整段核对期间一直皮"这个口径就丢了。
+        GunnerWireCheck.Rig rig = RigOfGun(KindA);
+        RoomCombatSession plain = MakeSession(rig, Picks(), new AttackSessionRequest(false, new[] { 120 }));
+        RoomCombatSession tough = MakeSession(rig, Picks(), new AttackSessionRequest(false, new[] { 120 }, Tough: true));
+        int ordinaryMax = plain.Monsters.Single().HpMax;
+        MonsterActor t = tough.Monsters.Single();
+        Assert.Equal(0, t.StatAppendagesExpired);
+        for (int i = 0; i < 300; i++)
+        {
+            tough.Update(StepMs, 0, 0, false, false);
+        }
+        Assert.Equal(0, t.StatAppendagesExpired);
+        Assert.Equal(ordinaryMax + ToughHpBonus, t.HpMax);
+        Assert.Equal(1, t.StatAppendagesAdded);
+    }
+
+    [Fact]
     public void ARequestThatIsNotToughLeavesTheMonstersExactlyAsTheRoomMadeThem()
     {
         GunnerWireCheck.Rig rig = RigOfGun(KindA);

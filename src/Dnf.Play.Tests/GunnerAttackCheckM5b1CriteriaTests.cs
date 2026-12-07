@@ -287,6 +287,17 @@ public sealed class GunnerAttackCheckM5b1CriteriaTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void AHeroThatMovedWhileTheAnimationNeverReachedTheStartFrameIsRedAsEarlyToo(bool left)
+    {
+        // 动画一直在第 0 帧、主角却照常位移:"没走到起始帧"之外,所有步都算"起始帧之前",位移本身就是早冲,两项都红(只查到起始帧为止的写法会漏掉第二项)
+        Exactly(CheckL(Lunge(left, frames: new int[19])), "动画一直没有走到前冲的起始帧", "在起始帧之前就已经位移了");
+        // 对照:动画没走到、主角也没动 → 只有"没走到"和"没发射、总位移小"这些(没有早冲)
+        Exactly(CheckL(Lunge(left, new double[19], new int[19], slides: 0)), "动画一直没有走到前冲的起始帧", "前冲的总位移比配方常量积分出来的小", "一次前冲也没有发出");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void AFrameNumberThatJumpsOverTheStartFrameStillCountsAsHavingReachedIt(bool left)
     {
         // 帧号 0 直接变 2(一步跨过 1):"不小于起始帧"的第一步就是起冲那一步;写成"恰等于起始帧"会找不到而红
@@ -511,6 +522,22 @@ public sealed class GunnerAttackCheckM5b1CriteriaTests
     {
         double[] offsets = Offsets();
         offsets[18] = 22.5 + 2e-6;           // 总位移仍在容差内,只有"还在位移"一项红
+        Only(CheckL(Lunge(left, offsets)), "动作结束时还在位移");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATotalIsTakenAtTheLastStepEvenWhenTheHeroOnlyReachesItOnThatStep(bool left)
+    {
+        // 倒数第二步还差 0.1(22.4,超出下限 22.45 的容差),最后一步才到 22.5:总位移取最后一步 → 在容差内;只有"最后一步还在位移"一项红。
+        // (总位移若取倒数第二步,会多出一项"总位移太小";取到更早的步更不对)
+        double[] offsets = Offsets();
+        for (int i = 14; i <= 17; i++)
+        {
+            offsets[i] = 22.4;
+        }
+        offsets[18] = 22.5;
         Only(CheckL(Lunge(left, offsets)), "动作结束时还在位移");
     }
 
