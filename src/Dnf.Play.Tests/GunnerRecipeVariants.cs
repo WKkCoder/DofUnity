@@ -17,10 +17,11 @@ internal static class GunnerRecipeVariants
     /// S30 / S31 同形的配方,四样东西各自可选:
     /// <paramref name="lungeStartFrame"/> 不是 <see cref="NoLunge"/> 时挂一个帧触发前冲(速度 <paramref name="lungeSpeed"/>,减速度取登记的常量);
     /// <paramref name="tableSkillId"/> 大于 0 时借这个技能的表;<paramref name="originSkillId"/> 大于 0 时记这个出身;<paramref name="holdMs"/> 大于 0 时配这么长的最短保持;
-    /// <paramref name="rateColumn"/> 是动画变速读的"等级列"(缺省是登记的那一列;换一列就是动画时长变快或变慢,借表对照的时长项抓它)。
+    /// <paramref name="rateColumn"/> 是动画变速读的"等级列"(缺省是登记的那一列;换一列就是动画时长变快或变慢,借表对照的时长项抓它);
+    /// <paramref name="motionIndex"/> 是那一段的动作下标(缺省是 S30 的动作;换成没有攻击框的动作——例如 S58 的——这条技能就哪里都打不到,够得着距离的探测抓它)。
     /// </summary>
     public static SkillRecipe Shape(int skillId, int lungeStartFrame = NoLunge, int lungeSpeed = GunnerAttackRules.S30LungeSpeed, int tableSkillId = 0, int originSkillId = 0, int holdMs = 0,
-        int rateColumn = GunnerAttackRules.S30RateColumn)
+        int rateColumn = GunnerAttackRules.S30RateColumn, int motionIndex = GunnerAttackRules.S30MotionIndex)
     {
         SkillBodyHitSpec bodyHit = lungeStartFrame == NoLunge
             ? null
@@ -31,7 +32,7 @@ internal static class GunnerRecipeVariants
         SkillRecipe recipe = new SkillRecipe(skillId,
                 new[]
                 {
-                    new SkillStageSpec(motionIndex: GunnerAttackRules.S30MotionIndex, attackInfoIndex: GunnerAttackRules.S30AttackInfoIndex,
+                    new SkillStageSpec(motionIndex: motionIndex, attackInfoIndex: GunnerAttackRules.S30AttackInfoIndex,
                         damageRateColumn: GunnerAttackRules.S30DamageRateColumn, damageFixedColumn: GunnerAttackRules.S30DamageFixedColumn,
                         effectIndex: -1, effectFrame: 0, slides: false),
                 },

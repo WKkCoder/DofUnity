@@ -22,7 +22,7 @@ namespace Dnf.Play.Tests;
 /// </para>
 /// </summary>
 [Collection(GlobalStateCollection.Name)]
-public sealed class GunnerAttackCheckM5b1WorldTests : IDisposable
+public sealed partial class GunnerAttackCheckM5b1WorldTests : IDisposable
 {
     private const int Gunner = JobCombatProfile.GunnerJob;
 
